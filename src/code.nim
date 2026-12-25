@@ -153,6 +153,7 @@ type
     slotLo*, slotHi*: int32  ## registers of variables in memory
     tempLo*, tempHi*: int32
     nregs*: int32
+    clearLo*, clearHi*: int32  ## the registers that lose their old value when the proc is called
     address*: Pointer        ## when the address of the proc was taken
   Proc* = ref ProcObj
   ProcPtr* = ptr ProcObj     ## of a proc in `procs`, without reference counting
@@ -178,6 +179,7 @@ type
     globals*: Table[SymId, GlobalVar]
     globalIds*: seq[Pointer]    ## the memory of all globals
     environ*: Pointer          ## the C variable of this name
+    clearsAll*: bool           ## for `--leaks`: no register keeps the value of an earlier call
     hooks*: HookMap            ## for `--costs`
     notesTouches*: bool        ## fill `touches`
     touches*: seq[Touch]
@@ -240,7 +242,7 @@ proc instr*(op: Op; a, b, c: int32; imm: int64 = 0'i64; k = 0'u8; x = 0'i16): In
 proc newMachine*(prog: Program; seed: int): Machine =
   Machine(prog: prog, layout: initLayout(prog), mem: initMemory(seed), heapRoom: -1, procs: @[],
           procIds: initTable[SymId, int32](), globalIds: @[], environ: nilPointer(),
-          hooks: initHookMap(),
+          clearsAll: false, hooks: initHookMap(),
           notesTouches: false, touches: @[], trackName: "",
           procOfAlloc: initTable[int32, int32](),
           globals: initTable[SymId, GlobalVar](), threadVars: @[], strings: initTable[string, Pointer](),

@@ -53,8 +53,10 @@ type
     kind: int
 
   RwLock = object
+    place: Pointer
     writer: int              ## -1: none
     readers: seq[int]
+    sites: seq[Site]         ## where each reader took it, or the writer
     destroyed: bool
 
   Threads* = object
@@ -499,28 +501,32 @@ proc condWait(t: var Threads; m: Machine; a: Regs; wakeAt: int64; site: Site; co
       code = if t.list[me].phase == TimedOut: ETIMEDOUT else: 0
       t.list[me].phase = Fresh
 
-proc freeRwLock(): RwLock = RwLock(writer: -1, readers: @[], destroyed: false)
+proc freeRwLock(): RwLock = RwLock(place: nilPointer(), writer: -1, readers: @[], sites: @[], destroyed: false)
 
 proc readersOf(address: uint64): uint64 {.inline.} =
   ## What readers release goes only to the next writer, so it has a place of its own.
   address + 1'u64
 
-proc readLock(t: var Threads; p: Pointer; code: var int) =
+proc readLock(t: var Threads; p: Pointer; site: Site; code: var int) =
   var x = t.rwLocks.getOrDefault(p.address, freeRwLock())
   if x.writer == t.current: code = EDEADLK
   elif x.writer >= 0: code = -1
   else:
     x.readers.add t.current
+    x.sites.add site
+    x.place = p
     code = 0
     acquire t.races, t.current, p.address
     t.rwLocks[p.address] = x
 
-proc writeLock(t: var Threads; p: Pointer; code: var int) =
+proc writeLock(t: var Threads; p: Pointer; site: Site; code: var int) =
   var x = t.rwLocks.getOrDefault(p.address, freeRwLock())
   if x.writer == t.current: code = EDEADLK
   elif x.writer >= 0 or x.readers.len > 0: code = -1
   else:
     x.writer = t.current
+    x.sites = @[site]
+    x.place = p
     code = 0
     acquire t.races, t.current, p.address
     acquire t.races, t.current, readersOf(p.address)
@@ -531,6 +537,7 @@ proc rwUnlock(t: var Threads; p: Pointer): Failure =
   result = ok()
   if x.writer == t.current:
     x.writer = -1
+    x.sites = @[]
     release t.races, t.current, p.address
   else:
     var i = 0
@@ -538,9 +545,20 @@ proc rwUnlock(t: var Threads; p: Pointer): Failure =
     if i == x.readers.len:
       return failure(BadCall, "unlock of a read-write lock that this thread does not hold", p.prov)
     x.readers.del i
+    x.sites.del i
     release t.races, t.current, readersOf(p.address)
   t.rwLocks[p.address] = x
   discard wake(t, OnRwLock, p.address, high(int))
+
+proc ownLocks*(t: Threads): seq[HeldLock] =
+  ## The locks of the C library that the running thread holds. Only this thread can release them.
+  result = @[]
+  for h in locksOf(t.races.order, t.current):
+    if t.mutexes.getOrDefault(h.lock.address, Mutex(owner: -1, count: 0, kind: 0)).owner == t.current: result.add h
+  for x in values(t.rwLocks):
+    for i in 0 ..< x.sites.len:
+      if x.writer == t.current or x.writer < 0 and x.readers[i] == t.current:
+        result.add HeldLock(lock: x.place, site: x.sites[i])
 
 proc rwDestroy(t: var Threads; m: Machine; p: Pointer): Failure =
   var x = t.rwLocks.getOrDefault(p.address, freeRwLock())
@@ -549,7 +567,7 @@ proc rwDestroy(t: var Threads; m: Machine; p: Pointer): Failure =
   t.rwLocks[p.address] = x
   result = storeScalar(m.mem, p + MarkPlace, 4, 4, number(DestroyedMark))
 
-proc rwLockCall(t: var Threads; m: Machine; f: CFn; p: Pointer; code: var int; act: var Action): Failure =
+proc rwLockCall(t: var Threads; m: Machine; f: CFn; p: Pointer; site: Site; code: var int; act: var Action): Failure =
   if f == FnRwLockInit:
     t.rwLocks[p.address] = freeRwLock()
     return setUp(m, p, RwLockSize, RwLockSigns)
@@ -559,8 +577,8 @@ proc rwLockCall(t: var Threads; m: Machine; f: CFn; p: Pointer; code: var int; a
   result = usable(m, p, "the read-write lock", RwLockSize, RwLockSigns)
   if result.failed: return
   case f
-  of FnRwLockRead, FnRwLockTryRead: readLock t, p, code
-  of FnRwLockWrite, FnRwLockTryWrite: writeLock t, p, code
+  of FnRwLockRead, FnRwLockTryRead: readLock t, p, site, code
+  of FnRwLockWrite, FnRwLockTryWrite: writeLock t, p, site, code
   of FnRwLockUnlock: result = rwUnlock(t, p)
   else: result = rwDestroy(t, m, p)
   if f == FnRwLockTryRead and code == EDEADLK: code = OwnWriteLock
@@ -855,6 +873,6 @@ proc threadCall*(t: var Threads; m: Machine; h: var Host; f: CFn; a: Regs; n: in
   of FnCondInit, FnCondDestroy, FnCondSignal, FnCondBroadcast, FnCondWait, FnCondTimedWait:
     result = conditionCall(t, m, h, f, a, now, code, act)
   of FnRwLockInit, FnRwLockDestroy, FnRwLockRead, FnRwLockTryRead, FnRwLockWrite, FnRwLockTryWrite, FnRwLockUnlock:
-    result = rwLockCall(t, m, f, p, code, act)
+    result = rwLockCall(t, m, f, p, h.site, code, act)
   else: result = failure(Unsupported, "C function " & $f)
   dest = number(code)

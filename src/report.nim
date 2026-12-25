@@ -81,15 +81,21 @@ const
     DivByZero: "test the divisor before the division. C does not define the result, and x86 " &
       "processors stop the program.",
     BadShift: "the amount must be from 0 to the number of bits minus 1. Test it, or mask it with `and`.",
+    BadConversion: "C does not define the result, and processors give different ones. Test the range before the " &
+      "conversion, NaN is outside of every range.",
     Unreachable: "the Leng code of a proc with a result ends without `ret`. This is a mistake in the compiler, or a " &
       "{.noreturn.} proc came back.",
     StepLimit: "the limit of --max-steps was reached. Raise it if the program just needs longer.",
+    TooDeep: "does every path of the recursion come to an end? lengi does not know the size of the real stack, " &
+      "often it is 8 MB for the main thread and less for others. The compiled program can stop earlier than lengi.",
     Overlap: "the bytes may be copied in any order, so some can be overwritten before they are read. Use moveMem, for " &
       "C strings with the length plus 1, or copy to another place first.",
     DataRace: "protect the variable with a lock, make both accesses atomic, or join the thread first.",
     Deadlock: "take several locks always in the same order, do not lock a non-recursive mutex that the thread already " &
       "holds, and check the condition in a loop when waiting.",
     LockOrder: "take these locks in the same order in all threads. This run did not hang, which depends on the timing.",
+    LockKept: "release the lock on every way out, `withLock` does that. A thread that waits for this lock later " &
+      "waits forever.",
     UnfinishedThread: "join the thread before the main thread ends. If it may stop anywhere, detach it or end the " &
       "program with `quit`.",
     Leak: "the program cannot reach this block any more. Free it on every way out, or let a ref, seq or =destroy " &

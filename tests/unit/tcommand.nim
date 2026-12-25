@@ -143,6 +143,12 @@ lengi: error: leak: heap block of 8 bytes is not reachable and was not freed
   called from tests/bad/leak_loop.nim(13, 7)
   called from tests/bad/leak_loop.nim(16, 1)
 """
+check "leaks before quit", linesOf("tests/bad/leak_quit.nim", "--leaks", ["lengi: "]), """
+lengi: error: leak: heap block of 8 bytes is not reachable and was not freed; 2 more leaks of the same origin, 16 bytes in total
+"""
+check "deadlock after the end of a thread with a lock", linesOf("tests/bad/deadlock_held_lock.nim", "", ["  thread 1"]), """
+  thread 1 ended without releasing global guard of 24 bytes, taken at tests/bad/deadlock_held_lock.nim(11, 3)
+"""
 check "leak of a thread variable", linesOf("tests/bad/leak_thread_var.nim", "--leaks", ["lengi: ", "  help"]), """
 lengi: error: leak: heap block of 78 bytes is not reachable and was not freed; 1 more leak of the same origin, 78 bytes in total
   help: the thread variable line had this block when its thread ended, and Nimony does not destroy thread variables. Empty it or set it to nil before the thread ends.

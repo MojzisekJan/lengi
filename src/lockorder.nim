@@ -132,15 +132,26 @@ proc take*(o: var LockGraph; me: int; lock: Pointer; site: Site) =
   o.locks.incl lock.address
   o.held[me].add HeldLock(lock: lock, site: site)
 
-proc give*(o: var LockGraph; me: int; address: uint64) =
+proc drop(o: var LockGraph; thread: int; address: uint64): bool =
   ## A lock taken twice has two entries.
-  for i in countdown(o.held[me].len - 1, 0):
-    if o.held[me][i].lock.address == address:
-      o.held[me].delete i
-      return
+  result = false
+  for i in countdown(o.held[thread].len - 1, 0):
+    if o.held[thread][i].lock.address == address:
+      o.held[thread].delete i
+      return true
+
+proc give*(o: var LockGraph; me: int; address: uint64) =
+  ## A lock of the standard library may be released by another thread than the one that took it.
+  if drop(o, me, address): return
+  for thread in 0 ..< o.held.len:
+    if drop(o, thread, address): return
+
+proc locksOf*(o: LockGraph; thread: int): seq[HeldLock] = o.held[thread]
 
 proc destroyed*(o: var LockGraph; address: uint64) =
   ## Another lock may get this address.
   for i in countdown(o.requests.len - 1, 0):
     if o.requests[i].held.lock.address == address or o.requests[i].wanted.lock.address == address:
       o.requests.delete i
+  for thread in 0 ..< o.held.len:
+    while drop(o, thread, address): discard

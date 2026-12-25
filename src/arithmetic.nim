@@ -53,31 +53,26 @@ proc fused*(x, y, z: Scalar; signs: uint8; size: int16): Scalar =
     let c = if (signs and 2'u8) != 0'u8: -asF64(z) else: asF64(z)
     result = ofF64(hostFma(a, asF64(y), c))
 
-proc truncated(x: float64; size: int64): uint64 =
-  ## As the SSE instructions GCC takes for it: a value that does not fit gives the smallest integer.
-  const Smallest = 0x8000000000000000'u64
-  let limit = 9223372036854775808.0
-  if size == -8'i64 and x >= limit:
-    if x < 2.0 * limit: cast[uint64](int64(x - limit)) xor Smallest else: 0'u64
-  elif size == 8'i64 or size == -8'i64 or size == -4'i64:
-    if x >= -limit and x < limit: cast[uint64](int64(x)) else: Smallest
-  elif x > -2147483649.0 and x < 2147483648.0: cast[uint64](int64(x))
-  else: cast[uint64](-2147483648'i64)
+proc asFloat(v: Scalar; size: int16): float64 =
+  if size == 4'i16: float64(asF32(v)) else: asF64(v)
 
-proc saturated(x: float64; size: int64): uint64 =
-  ## As the instructions of ARM64: a value that does not fit gives the nearest integer, and no number gives 0.
-  if x != x: return 0'u64
-  let isLong = size == 8'i64 or size == -8'i64
-  if size == -8'i64 or size == -4'i64:
-    let limit = if isLong: 18446744073709551616.0 else: 4294967296.0
-    if x <= 0.0: 0'u64
-    elif x < limit: truncated(x, -8'i64)
-    else: 0xffffffffffffffff'u64
-  else:
-    let limit = if isLong: 9223372036854775808.0 else: 2147483648.0
-    if x >= limit: (if isLong: 0x7fffffffffffffff'u64 else: 0x7fffffff'u64)
-    elif x < -limit: cast[uint64](if isLong: low(int64) else: -2147483648'i64)
-    else: cast[uint64](int64(x))
+proc conversionProblem*(v: Scalar; size: int16; to: int64): string =
+  ## Of a float to an integer of `to` bytes, negative: unsigned. "" if the integer can hold the value. C cuts off the
+  ## fraction before it looks at the range.
+  let x = asFloat(v, size)
+  let bits = 8'i64 * abs(to)
+  let half = float64(1'u64 shl uint64(bits - 1'i64))
+  let fits = if to < 0'i64: x > -1.0 and x < 2.0 * half
+             else: x < half and (x >= -half or x > -half - 1.0)
+  result = if fits: ""
+           else: "conversion of " & $x & " to " & (if to < 0'i64: "an unsigned" else: "a signed") & " integer of " &
+             $bits & " bits, which cannot hold it"
+
+proc truncated(x: float64): uint64 =
+  ## `x` fits into a signed or an unsigned integer of 64 bits.
+  const Half = 9223372036854775808.0
+  if x >= Half: cast[uint64](int64(x - Half)) xor 0x8000000000000000'u64
+  else: cast[uint64](int64(x))
 
 proc floatConv*(k: FloatConv; v: Scalar; size: int16; to: int64): Scalar =
   let i = cast[int64](v.bits)
@@ -88,10 +83,8 @@ proc floatConv*(k: FloatConv; v: Scalar; size: int16; to: int64): Scalar =
   of UIntToF32: result = ofF32(float32(v.bits))
   of F32ToF64: result = ofF64(float64(asF32(v)))
   of F64ToF32: result = ofF32(float32(asF64(v)))
-  of FloatToInt:
-    let x = if size == 4'i16: float64(asF32(v)) else: asF64(v)
-    let i = when defined(macosx): saturated(x, to) else: truncated(x, to)
-    result = Scalar(bits: canonical(i, int(to)), prov: NoAlloc, init: true)
+  of FloatToInt:   # after `conversionProblem`
+    result = Scalar(bits: canonical(truncated(asFloat(v, size)), int(to)), prov: NoAlloc, init: true)
 
 proc mulHigh(a, b: uint64): uint64 =
   ## The upper half of the product.

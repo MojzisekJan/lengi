@@ -385,4 +385,9 @@ proc finish*(c: var Lower) =
   resolveJumps c
   c.p.slotHi = c.slot
   c.p.tempHi = c.temp
+  c.p.clearLo = c.p.slotLo
+  c.p.clearHi = c.p.tempHi
+  if c.m.clearsAll:
+    c.p.clearLo = if c.p.sig.ret.kind == TAgg: c.retReg + 1'i32 else: c.retReg
+    c.p.clearHi = c.p.nregs
   c.p.ready = true

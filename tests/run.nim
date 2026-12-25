@@ -180,7 +180,7 @@ proc parsePosition(line: string; file: var string; number: var int): bool =
   if start < 0: return
   let words = line.substr(0, start).strip()
   for c in words:
-    if c notin {'a'..'z', ' '}: return
+    if c notin {'a'..'z', '0'..'9', ' '}: return
   file = line.substr(start + 1, open - 1)
   result = words.len > 0 and words != "freed at" and file.len > 0
 

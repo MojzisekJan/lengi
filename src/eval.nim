@@ -54,6 +54,12 @@ type
     count: int
     last: seq[string]    ## as printed
 
+  Abandoned = object
+    ## A thread ended with a lock of the standard library, and any other thread may still release it.
+    thread: int
+    held: HeldLock
+    report: Report
+
   Vm = object
     m: Machine
     host: Host
@@ -79,13 +85,15 @@ type
     raced: Failure       ## found while variables were released
     writes: seq[Writes]
     other: Access        ## the access that a data race conflicts with
+    abandoned: seq[Abandoned]
+    heldAtEnd: HeldLock          ## for the report `held-lock`
     endedVars: Table[int, int]   ## with `--leaks`: the thread variables of ended threads, by the blocks they had
 
 proc tracks*(t: Track): bool = t.heapBlock > 0 or t.name.len > 0
 
 const
   RegCount = 16 * 1024 * 1024
-  ThreadRegCount = 512 * 1024
+  ThreadRegCount = 2 * 1024 * 1024   ## more than a stack of 8 MB needs. Only what is used takes memory
   HandlerDest = -2'i32       ## in `Frame.dest`: the frame belongs to the handler of a signal
   WeakFailure = 8        ## one weak compare-exchange in this many fails without a reason
   AtomicSwitch = 4       ## one atomic operation in this many lets another thread run first
@@ -490,14 +498,14 @@ proc hasRoom(vm: Vm; p: ProcPtr; base: int): bool {.inline.} =
   base + int(p.nregs) + 1024 <= vm.regCount and vm.frames.len < MaxFrames
 
 proc addFrame(vm: var Vm; p: ProcPtr; r: Regs; base, pc: int; dest: int32) {.inline.} =
-  for i in p.slotLo ..< p.slotHi: r[int(i)] = unset()
-  for i in p.tempLo ..< p.tempHi: r[int(i)] = unset()
+  for i in p.clearLo ..< p.clearHi: r[int(i)] = unset()
   goOnAt vm, pc + 1
   vm.frames.add Frame(p: p, base: base, pc: 0, dest: dest)
 
 proc enter(vm: var Vm; p: ProcPtr; base, pc: int; dest: int32): Failure =
   ## Makes the frame of `p`, its arguments are at `base`.
-  if not hasRoom(vm, p, base): return failure(Unsupported, "recursion deeper than lengi can run")
+  if not hasRoom(vm, p, base):
+    return failure(TooDeep, "the calls are " & $vm.frames.len & " deep, lengi cannot run more")
   let r = offset(vm.regs, base)
   result = ok()
   if hasAggregates(p): result = takeAggregates(vm, p, r, pc)
@@ -669,6 +677,32 @@ proc noteThreadVars(vm: var Vm) =
       let blocks = references(vm.m.mem, variable, seen)
       for k in 0 ..< blocks.len: vm.endedVars[blockNumber(vm.m.mem, blocks[k])] = i
 
+proc makeReport(vm: Vm): Report {.noinline.}
+
+proc heldLock(vm: var Vm; held: HeldLock): Failure =
+  vm.heldAtEnd = held
+  result = failure(LockKept, threadName(vm.threads.current) & " ends and still holds " &
+                             title(vm.m.mem, held.lock.prov), held.lock.prov)
+
+proc checkLocks(vm: var Vm; pc: int): Failure {.noinline.} =
+  ## Before the running thread ends, its frames are still there. A lock whose memory is gone blocks nobody.
+  result = ok()
+  let me = vm.threads.current
+  let own = ownLocks(vm.threads)
+  for held in own:
+    if isAlive(vm.m.mem, held.lock.prov): return heldLock(vm, held)
+  goOnAt vm, pc + 1
+  for held in locksOf(vm.threads.races.order, me):
+    vm.failure = heldLock(vm, held)
+    vm.abandoned.add Abandoned(thread: me, held: held, report: makeReport(vm))
+  vm.failure = ok()
+
+proc isAbandoned(vm: Vm; a: Abandoned): bool =
+  result = false
+  if not isAlive(vm.m.mem, a.held.lock.prov): return
+  for held in locksOf(vm.threads.races.order, a.thread):
+    if held.lock.address == a.held.lock.address: return true
+
 proc leaveThread(vm: var Vm; value: Scalar) =
   ## The end of a thread that is not the main one. Its thread variables are gone.
   let me = vm.threads.current
@@ -704,7 +738,7 @@ proc findRunnable(vm: var Vm; value: Scalar; sig: Sig; user: string; id: var int
 
 proc clearVariables(p: ProcPtr; r: Regs) =
   ## Those in memory do not exist yet.
-  for i in p.slotLo ..< p.tempHi: r[int(i)] = unset()
+  for i in p.clearLo ..< p.clearHi: r[int(i)] = unset()
 
 proc createThread(vm: var Vm; a: Regs; pc: int): Failure =
   result = checkArgs(FnPthreadCreate, a, 4)
@@ -763,10 +797,11 @@ proc runOnce(vm: var Vm; a: Regs; pc: int; act: var Action): Failure =
   if runPending(vm, free) != Done: return vm.failure
   result = enter(vm, p, free, pc - 1, -1'i32)   # it does the call again after the proc
 
-proc exitThread(vm: var Vm; a: Regs; act: var Action): Failure =
+proc exitThread(vm: var Vm; a: Regs; pc: int; act: var Action): Failure =
   if vm.threads.current == 0: return failure(Unsupported, "pthread_exit in the main thread")
   if vm.fixed > 0: return failure(Unsupported, "pthread_exit while lengi sets an initial value")
   result = checkArgs(FnPthreadExit, a, 1)
+  if not result.failed: result = checkLocks(vm, pc)
   if result.failed: return
   for i in countdown(vm.frames.len - 1, 0):
     let f = vm.frames[i]
@@ -845,7 +880,7 @@ proc blockingCall(vm: var Vm; fn: CCall; a: Regs; n, pc: int; dest: var Scalar; 
     result = createThread(vm, a, pc)
     act = Pass
   of FnPthreadOnce: result = runOnce(vm, a, pc, act)
-  of FnPthreadExit: result = exitThread(vm, a, act)
+  of FnPthreadExit: result = exitThread(vm, a, pc, act)
   else:
     result = checkArgs(f, a, checkedArgCount(f))
     if result.failed: return
@@ -1082,6 +1117,7 @@ template watched(p: Pointer; size: int; write: bool) {.untyped.} =
 template finish(value: Scalar) {.untyped.} =
   ## Leaves the running proc.
   let res = value
+  if vm.frames.len == 1 and vm.threads.current != owner: check checkLocks(vm, pc)
   if hasVars(p):
     leave vm, p, r, pc
     noRaced
@@ -1279,6 +1315,9 @@ proc exec(vm: var Vm): Outcome =
     of OpFloatConv:
       let x = r[int(i.b)]
       if not x.init: return uninit(vm, pc, "a conversion")
+      if FloatConv(i.k) == FloatToInt:
+        let problem = conversionProblem(x, i.x, i.imm)
+        if problem.len > 0: return stop(vm, pc, failure(BadConversion, problem))
       r[int(i.a)] = floatConv(FloatConv(i.k), x, i.x, i.imm)
     of OpJmp: jumpTo i.a
     of OpJmpOut:
@@ -1469,6 +1508,17 @@ proc addCircle(vm: Vm; r: var Report) =
     r.steps.add Step(text: "and then asked for " & title(vm.m.mem, q.wanted.lock.prov),
                      pos: sitePos(vm.m.mem, q.wanted.site))
 
+proc addHeld(vm: Vm; r: var Report; thread: int; held: HeldLock) =
+  r.steps.add Step(text: threadName(thread) & " took " & title(vm.m.mem, held.lock.prov),
+                   pos: sitePos(vm.m.mem, held.site))
+
+proc addAbandoned(vm: Vm; r: var Report) =
+  ## A deadlock may wait for one of these locks.
+  for a in vm.abandoned:
+    if isAbandoned(vm, a):
+      r.steps.add Step(text: threadName(a.thread) & " ended without releasing " &
+                             title(vm.m.mem, a.held.lock.prov) & ", taken", pos: sitePos(vm.m.mem, a.held.site))
+
 proc addWaiting(vm: Vm; r: var Report) =
   ## A deadlock: where each thread waits, the main thread first.
   for i in 0 ..< vm.threads.list.len:
@@ -1654,6 +1704,7 @@ proc rejectedPlace(vm: Vm): string =
     if i.op == OpCallPtr: reg = i.a
   of DivByZero:
     if i.op in {OpDivS, OpDivU, OpModS, OpModU}: reg = i.c
+  of BadConversion: reg = i.b
   else: discard
   if reg >= 0'i32:
     let isAddress = f.kind == OutOfBounds and i.op != OpBound and i.op != OpExtern
@@ -1723,7 +1774,7 @@ proc shownHistory(o: Options): int =
   ## The number of the heap block, 0 if `--track` asks for a place.
   if o.track.offset < 0: o.track.heapBlock else: 0
 
-proc report(vm: Vm) =
+proc makeReport(vm: Vm): Report {.noinline.} =
   let f = vm.failure
   let me = vm.threads.current
   var r = Report(kind: f.kind, msg: f.msg, stack: @[], omitted: 0, origins: origins(vm.m.mem, f.alloc),
@@ -1737,6 +1788,8 @@ proc report(vm: Vm) =
     r.unsetName = siteName(vm.m.mem, vm.unset)
     addOrigin vm.m.mem, Allocated, vm.unset, r.unset
   if f.kind == LockOrder: addCircle vm, r
+  if f.kind == Deadlock: addAbandoned vm, r
+  if f.kind == LockKept: addHeld vm, r, me, vm.heldAtEnd
   if f.kind == DataRace:
     r.other = accessName(vm)
     r.otherPos = sitePos(vm.m.mem, vm.other.site)
@@ -1745,7 +1798,7 @@ proc report(vm: Vm) =
   let p = vm.threads.list[me].creator
   if p != nil and r.threads.len == 0:
     r.created = p.positions[positionIndex(vm.m, p, vm.threads.list[me].creatorPc)].userPos
-  print r, vm.opts.style
+  result = r
 
 proc callFromHost(vm: var Vm; id: int32; free: int): Outcome =
   ## Calls a proc without parameters. Its registers begin at `free`.
@@ -1778,10 +1831,20 @@ proc flushProgram(vm: var Vm) =
   vm.frames = frames
   vm.failure = failed
 
-proc addRoots(frames: Frames; regs: Regs; roots: var seq[Pointer]) =
+proc usedRegisters(frames: Frames; i: int; exits: bool): int =
+  ## Those behind the arguments of a call are free in the caller, but they keep the values of earlier calls. `exits`:
+  ## the frame on top called `exit`. Of another thread it is not known whether the last instruction was the call before.
+  let f = frames[i]
+  result = int(f.p.nregs)
+  if i + 1 < frames.len: result = min(result, frames[i+1].base - f.base + int(frames[i+1].p.sig.params.len))
+  elif exits and f.pc > 0 and f.p.code[f.pc-1].op == OpExtern:
+    let call = f.p.code[f.pc-1]
+    result = min(result, int(call.b) + int(call.imm))
+
+proc addRoots(frames: Frames; regs: Regs; exits: bool; roots: var seq[Pointer]) =
   for i in 0 ..< frames.len:
     let r = offset(regs, frames[i].base)
-    for k in 0 ..< int(frames[i].p.nregs):
+    for k in 0 ..< usedRegisters(frames, i, exits):
       if r[k].prov != NoAlloc: roots.add toPointer(r[k])
 
 proc leakReport(m: Machine; g: LeakGroup; tracked: int): Report =
@@ -1824,8 +1887,8 @@ proc reportLeaks(vm: var Vm): bool =
   for i in 0 ..< vm.m.globalIds.len: roots.add vm.m.globalIds[i]
   for i in 0 ..< vm.threads.list.len:
     for k in 0 ..< vm.threads.list[i].tls.len: roots.add vm.threads.list[i].tls[k]
-    if i == vm.threads.current: addRoots vm.frames, vm.regs, roots
-    elif not isEnded(vm.threads, i): addRoots vm.stacks[i].frames, vm.stacks[i].regs, roots
+    if i == vm.threads.current: addRoots vm.frames, vm.regs, true, roots
+    elif not isEnded(vm.threads, i): addRoots vm.stacks[i].frames, vm.stacks[i].regs, false, roots
   var lost: seq[AllocId] = @[]
   for id in leaks(vm.m.mem, roots):
     # The start of a library module allocates once, and the program cannot free that.
@@ -1836,6 +1899,14 @@ proc reportLeaks(vm: var Vm): bool =
   let shown = if vm.opts.style.json: groups.len else: min(groups.len, 20)
   for i in 0 ..< shown: print leakReport(vm.m, groups[i], shownHistory(vm.opts)), vm.opts.style
   if groups.len > shown: writeMessage "lengi: ... and " & plural(groups.len - shown, "more leak") & "\n"
+
+proc reportAbandoned(vm: Vm): bool =
+  ## The first lock that nobody released after its thread had ended.
+  result = false
+  for a in vm.abandoned:
+    if isAbandoned(vm, a):
+      print a.report, vm.opts.style
+      return true
 
 proc showWrites(vm: Vm; site: Site; size: int) =
   for w in vm.writes:
@@ -1925,7 +1996,8 @@ proc newVm(prog: Program; opts: Options; regs: Regs): Vm =
               stacks: @[Stack(frames: noFrames(), regs: nil)], spareStacks: @[], stopped: @[],
               regCount: RegCount, family: initFamily(), signals: initSignals(), forkedAt: noPos(), fixed: 0,
               pauseNow: false, atomicNow: false, watch: false, raced: ok(), writes: @[],
-              other: default(Access), endedVars: initTable[int, int]())
+              other: default(Access), abandoned: @[], heldAtEnd: default(HeldLock), endedVars: initTable[int, int]())
+  result.m.clearsAll = opts.leaks
   if opts.maxHeap > 0: result.m.heapRoom = opts.maxHeap * 1024 * 1024
 
 proc checkThreads(vm: var Vm): Outcome =
@@ -2009,10 +2081,12 @@ proc run*(prog: Program; args: seq[string]; opts: Options): Ending =
   of Exited: result.code = vm.host.exitCode
   of Failed:
     flushProgram vm
-    report vm
+    print makeReport(vm), vm.opts.style
     result = endingWith(if vm.failure.kind == Unsupported: UnsupportedFound else: ErrorFound)
+  let abandoned = last != Failed and reportAbandoned(vm)
+  if abandoned: result = endingWith(ErrorFound)
   if tracks(opts.track): endHistory vm, last
-  if last != Failed and opts.leaks and reportLeaks(vm): result = endingWith(LeaksFound)
+  if last != Failed and not abandoned and opts.leaks and reportLeaks(vm): result = endingWith(LeaksFound)
   if opts.costs and not vm.family.isChild: printCosts costs(vm.m.mem), opts.style
   result = endProcess(vm, result)
   clear vm.threads.races

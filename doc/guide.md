@@ -22,12 +22,15 @@ another is not reported. The program is stopped at the first error, and the repo
 | [`bad-call`](#bad-call) | a call through a wrong proc pointer, or one that the called function does not allow |
 | [`div-by-zero`](#div-by-zero) | a division by 0 |
 | [`bad-shift`](#bad-shift) | the shift amount is negative, or not less than the number of bits |
+| [`bad-conversion`](#bad-conversion) | a float is converted to an integer type that cannot hold its value |
 | [`unreachable`](#unreachable) | a proc that must return a value ended without one |
 | [`step-limit`](#step-limit) | the program reached the limit of `--max-steps` |
+| [`stack-overflow`](#stack-overflow) | the calls are too deep, most likely an endless recursion |
 | [`overlap`](#overlap) | `copyMem` or a string function of C copies between two overlapping parts of the same block |
 | [`data-race`](#data-race) | two threads access the same bytes and nothing puts these accesses in an order. At least one is a write, and at least one is not atomic |
 | [`deadlock`](#deadlock) | all threads wait for something that only another waiting thread can do |
 | [`lock-order`](#lock-order) | threads acquire the same locks in different orders, which can end in a deadlock |
+| [`held-lock`](#held-lock) | a thread ends without releasing a lock |
 | [`unfinished-thread`](#unfinished-thread) | the program ends before a thread that it created |
 | [`leak`](#leak) | at the end the program cannot reach a heap block that was not freed, only with `--leaks` |
 | [`unsupported`](#unsupported) | the program needs a feature that is not implemented in lengi, this is not an error in the program |
@@ -365,6 +368,28 @@ lengi: error: bad-shift: shift of a 64 bit value by 64
   called from bad_shift.nim(3, 6) in the top level of bad_shift.nim
 ```
 
+### bad-conversion
+
+```nim
+import std/syncio
+proc percent(part, whole: float): int = int(100.0 * part / whole)
+echo percent(1.0, 4.0)
+echo percent(0.0, 0.0)
+```
+
+```
+$ lengi bad_conversion.nim
+25
+lengi: error: bad-conversion: conversion of nan to a signed integer of 64 bits, which cannot hold it
+  at bad_conversion.nim(2, 58) in percent
+    2 | proc percent(part, whole: float): int = int(100.0 * part / whole)
+      |                                                          ^
+  called from bad_conversion.nim(4, 6) in the top level of bad_conversion.nim
+```
+
+The fraction is cut off first, so -0.5 can be converted to `uint8` and -1.0 cannot. If the value does not fit,
+C does not define the result. It then depends on the processor, and on how far the C compiler computes the value itself.
+
 ### unreachable
 
 This error is not expected in a program compiled from Nim and would indicate a bug in the compiler. The example is a
@@ -393,6 +418,27 @@ lengi: error: step-limit: stopped after 1000 steps
       |            ^
     inlined from std/system/comparisons.nim(105, 10)
 ```
+
+### stack-overflow
+
+```nim
+import std/syncio
+proc sum(n: int): int = n + sum(n - 1)
+echo sum(10)
+```
+
+```
+$ lengi stack_overflow.nim
+lengi: error: stack-overflow: the calls are 1200000 deep, lengi cannot run more
+  at stack_overflow.nim(2, 29) in sum
+    2 | proc sum(n: int): int = n + sum(n - 1)
+      |                             ^
+  ... 49 more calls from the same line
+  ... and 1199950 more callers
+```
+
+lengi does not know the size of the real stack and does not measure the frames of the compiled program. The limit of lengi is
+about a million calls. A recursion that ends before it is not reported, even if the compiled program would run out of stack.
 
 ### overlap
 
@@ -572,6 +618,54 @@ There is no report if the threads hold a common outer lock, if they use `tryAcqu
 creation, `join`, atomic variables and wake-ups are taken into account for the last case. An order that follows only from a
 variable read under a lock is not recognised, so such a program can be reported although it cannot hang.
 
+### held-lock
+
+```nim
+{.feature: "assumeSync".}
+import std / [rawthreads, locks, syncio]
+var guard: Lock
+var worker: RawThread
+var total = 0
+
+proc add(arg: pointer) {.nimcall.} =
+  acquire guard
+  let n = cast[int](arg)
+  if n == 0: return
+  total = total + n
+  release guard
+
+proc main() {.raises.} =
+  create worker, add, nil
+  join worker
+  echo total
+
+try: main()
+except: discard
+```
+
+```
+$ lengi held_lock.nim
+0
+lengi: error: held-lock: thread 1 ends and still holds global guard of 24 bytes
+  at std/rawthreads.nim(355, 5) in threadProcWrapper
+  355 |     result = nil
+      |     ^
+  thread 1 took global guard of 24 bytes at held_lock.nim(8, 3)
+    8 |   acquire guard
+      |   ^
+  allocated at held_lock.nim(3, 5)
+    3 | var guard: Lock
+      |     ^
+  in thread 1, created at held_lock.nim(15, 3)
+  this run had --seed:0
+```
+
+Mutexes and read-write locks of the C library belong to the thread that acquired them, so the report comes when this thread ends.
+A lock of `std/locks` or `std/rlocks` may be released by another thread later. The report then comes at the end of the
+program, and only if no thread released the lock. If another thread waits for it forever, the report is
+[`deadlock`](#deadlock) and names the thread that ended with the lock. A lock whose memory was freed is not reported, and neither
+is one that the main thread holds at the end of the program.
+
 ### unfinished-thread
 
 The main thread returns while another thread runs or waits. The end of the process stops that thread at an arbitrary point, so
@@ -727,6 +821,7 @@ parent object, nested anonymous objects or bit fields in the declaration.
 With `--leaks` the heap is checked when the program ends normally. All pointers are followed, starting with the global
 variables, the thread variables, and the variables of the threads that still run. A block that cannot be reached is a leak. Blocks
 that the start of a module of the standard library allocates are left out, because the program cannot free them.
+After `quit` the variables of all procs that have not returned count too, so a block that one of them refers to is not a leak.
 All leaks are reported together, the first 20 as text or all of them with `--format:json`.
 
 ## History of a block
@@ -947,7 +1042,8 @@ If several threads wait for each other, `stack` is empty. `threads` then has an 
 and `omitted`. If only one thread is left, its calls are in `stack` as usual.
 
 `lock-order` has `steps`: for each thread the lock that it held and the one that it asked for next. A step has `text`, `file`,
-`line` and `col`. A `leak` of a cycle has `steps` too, one for each block that is shown:
+`line` and `col`. `held-lock` has one step, where the thread acquired the lock, and `deadlock` one for each lock with which a
+thread ended. A `leak` of a cycle has `steps` too, one for each block that is shown:
 
 ```
 {"text":"block 4 refers to block 5","file":"cycle.nim","line":8,"col":15,"callers":[{"file":"cycle.nim","line":13,"col":1}],"fromBlock":4,"toBlock":5}

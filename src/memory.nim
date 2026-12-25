@@ -997,6 +997,9 @@ proc blockNumber*(m: Memory; id: AllocId): int =
   ## For `--track`, 0 if it is no heap block.
   if known(m, id): int(m.infos[int(id)].number) else: 0
 
+proc isAlive*(m: Memory; id: AllocId): bool =
+  int(id) > 0 and int(id) < m.allocs.len and m.allocs[int(id)].live
+
 proc isLive*(m: Memory; number: int): bool =
   ## Of the tracked block.
   result = false

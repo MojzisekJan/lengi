@@ -24,12 +24,15 @@ type
     BadCall = "bad-call"          ## a call through a wrong proc pointer, or one that a C function does not allow
     DivByZero = "div-by-zero"
     BadShift = "bad-shift"        ## shift by a negative amount or by the bit width or more
+    BadConversion = "bad-conversion"   ## a float that the integer type cannot hold
     Unreachable = "unreachable"   ## falling off a proc that must return a value
     StepLimit = "step-limit"
+    TooDeep = "stack-overflow"     ## more calls inside each other than lengi can run
     Overlap = "overlap"           ## memcpy inside one block
     DataRace = "data-race"
     Deadlock = "deadlock"         ## all threads wait for each other
     LockOrder = "lock-order"      ## threads take locks in different orders, which can end in a deadlock
+    LockKept = "held-lock"        ## a thread ends without releasing a lock
     UnfinishedThread = "unfinished-thread"   ## the program ends before a thread it created
     Leak = "leak"
     Unsupported = "unsupported"
