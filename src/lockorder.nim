@@ -1,0 +1,146 @@
+## Locks that threads take in different orders. One thread holds A and asks for B, another one holds B and asks for A:
+## with bad luck both wait forever. The run that is checked does not have to hang for that.
+##
+## Every request while other locks are held is remembered. A new one is reported when it closes a circle of requests
+## that could wait at the same time, so
+##
+## - each of them is by another thread,
+## - no two of these threads held the same lock, which would keep them apart,
+## - nothing orders two of them: neither the start and end of threads nor atomic variables and wake-ups. The locks
+##   themselves do not count, which thread comes first there is luck.
+##
+## `tryAcquire` cannot wait, so it adds a held lock but no request. An order that comes from a variable the threads
+## read under a lock is not seen. Requests of a program with one thread do not count, it has seen their end.
+
+import std / [tables, sets]
+import values, memory, stores
+
+type
+  HeldLock* = object
+    lock*: Pointer
+    site*: Site
+
+  Request* = object
+    ## A thread waited for `wanted` while it held `held` and the other locks in `all`.
+    thread*: int
+    held*, wanted*: HeldLock
+    all: seq[uint64]
+    clock: Clock
+
+  LockGraph* = object
+    held: seq[seq[HeldLock]]   ## by thread, in the order they were taken
+    requests: seq[Request]
+    clocks: seq[Clock]         ## of the threads, without the order that locks make
+    released: Table[uint64, Clock]   ## by the address of an atomic variable
+    locks: HashSet[uint64]     ## their addresses, which also are atomic variables of the library
+
+proc initLockGraph*(): LockGraph =
+  LockGraph(held: @[newSeq[HeldLock](0)], requests: @[], clocks: @[@[1'u32]], released: initTable[uint64, Clock](),
+            locks: initHashSet[uint64]())
+
+proc addThread*(o: var LockGraph; parent: int) =
+  ## The new thread has the next number.
+  let child = o.clocks.len
+  var c = o.clocks[parent]
+  while c.len <= child: c.add 0'u32
+  c[child] = 1'u32
+  o.clocks.add c
+  o.clocks[parent][parent] += 1'u32
+  o.held.add newSeq[HeldLock](0)
+
+proc joined*(o: var LockGraph; me, other: int; alone: bool) =
+  let c = o.clocks[other]
+  join o.clocks[me], c
+  if alone:
+    o.requests = @[]
+    o.released = initTable[uint64, Clock]()
+
+proc isPartOfLock(o: LockGraph; address: uint64): bool =
+  ## The highest bit marks the wake-ups of a futex, see `wakeOf`.
+  o.locks.contains(address and 0x7fff_ffff_ffff_ffff'u64)
+
+proc release*(o: var LockGraph; me: int; address: uint64) =
+  ## The running thread writes an atomic variable or wakes another one.
+  if isPartOfLock(o, address): return
+  var c = o.released.getOrDefault(address, newSeq[uint32](0))
+  join c, o.clocks[me]
+  o.released[address] = c
+  o.clocks[me][me] += 1'u32
+
+proc acquire*(o: var LockGraph; me: int; address: uint64) =
+  if isPartOfLock(o, address) or not o.released.hasKey(address): return
+  let c = o.released.getOrDefault(address, newSeq[uint32](0))
+  join o.clocks[me], c
+
+proc orders(a, b: Request): bool =
+  ## Whatever thread `a` did before its request, thread `b` had seen the request.
+  a.clock[a.thread] <= seen(b.clock, a.thread)
+
+proc canMeet(a, b: Request): bool =
+  result = a.thread != b.thread and not orders(a, b) and not orders(b, a)
+  if not result: return
+  for lock in a.all:
+    if b.all.find(lock) >= 0: return false
+
+proc closes(o: LockGraph; path: var seq[Request]): bool =
+  ## The last request waits for a lock. Is there a thread that holds it and waits for the next one, up to the lock that
+  ## the first thread holds?
+  let last = path[path.len-1]
+  if last.wanted.lock.address == path[0].held.lock.address: return true
+  result = false
+  for r in o.requests:
+    if r.held.lock.address != last.wanted.lock.address: continue
+    var fits = true
+    for p in path: fits = fits and canMeet(p, r)
+    if fits:
+      path.add r
+      if closes(o, path): return true
+      discard path.pop()
+
+proc sameRequest(a, b: Request): bool =
+  a.thread == b.thread and a.held.lock.address == b.held.lock.address and
+    a.wanted.lock.address == b.wanted.lock.address and a.all == b.all
+
+proc remember(o: var LockGraph; r: Request) =
+  ## Of equal ones the newest is enough.
+  for i in 0 ..< o.requests.len:
+    if sameRequest(o.requests[i], r):
+      o.requests[i] = r
+      return
+  o.requests.add r
+
+proc isHeld*(o: LockGraph; me: int; address: uint64): bool =
+  result = false
+  for h in o.held[me]:
+    if h.lock.address == address: return true
+
+proc request*(o: var LockGraph; me: int; lock: Pointer; site: Site; threaded: bool): seq[Request] =
+  ## Before the running thread waits for the lock. The result is the circle, empty if there is none. The first request
+  ## is the new one.
+  result = @[]
+  let wanted = HeldLock(lock: lock, site: site)
+  if not threaded or isHeld(o, me, lock.address): return
+  var all: seq[uint64] = @[]
+  for h in o.held[me]: all.add h.lock.address
+  for i in 0 ..< o.held[me].len:
+    let r = Request(thread: me, held: o.held[me][i], wanted: wanted, all: all, clock: o.clocks[me])
+    remember o, r
+    var path = @[r]
+    if closes(o, path): return path
+
+proc take*(o: var LockGraph; me: int; lock: Pointer; site: Site) =
+  o.locks.incl lock.address
+  o.held[me].add HeldLock(lock: lock, site: site)
+
+proc give*(o: var LockGraph; me: int; address: uint64) =
+  ## A lock taken twice has two entries.
+  for i in countdown(o.held[me].len - 1, 0):
+    if o.held[me][i].lock.address == address:
+      o.held[me].delete i
+      return
+
+proc destroyed*(o: var LockGraph; address: uint64) =
+  ## Another lock may get this address.
+  for i in countdown(o.requests.len - 1, 0):
+    if o.requests[i].held.lock.address == address or o.requests[i].wanted.lock.address == address:
+      o.requests.delete i

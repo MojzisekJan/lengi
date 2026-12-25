@@ -1,0 +1,1 @@
+pointer_steps.nim 10

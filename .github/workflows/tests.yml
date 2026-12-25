@@ -1,0 +1,52 @@
+name: tests
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+env:
+  NIMONY_COMMIT: 6ad2c13
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Restore Nimony
+        id: nimony
+        uses: actions/cache@v5
+        with:
+          path: nimony
+          key: nimony-${{ runner.os }}-${{ env.NIMONY_COMMIT }}
+
+      - name: Install Nim
+        if: steps.nimony.outputs.cache-hit != 'true'
+        uses: jiro4989/setup-nim-action@v2
+        with:
+          nim-version: '2.4.2'
+          repo-token: ${{ github.token }}
+
+      - name: Build Nimony
+        if: steps.nimony.outputs.cache-hit != 'true'
+        run: |
+          git clone --quiet https://github.com/nim-lang/nimony.git
+          cd nimony
+          git checkout --quiet "$NIMONY_COMMIT"
+          git submodule update --init --quiet
+          nim c -r src/hastur/hastur build all
+
+      - name: Build lengi
+        run: ./build.sh "$PWD/nimony" && bin/lengi --version
+
+      - name: Test programs
+        run: nimony/bin/nimony c --nimcache:nimcache/run -r tests/run.nim
+
+      - name: Unit tests
+        run: |
+          export NIMONY="$PWD/nimony/bin/nimony"
+          for t in tmemory treport tcommand tsandbox; do
+            "$NIMONY" c -d:useMimalloc --nimcache:nimcache/$t -r tests/unit/$t.nim
+          done

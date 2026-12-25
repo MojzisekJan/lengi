@@ -1,0 +1,517 @@
+## What the user sees when an error is found: the text with source lines, or one JSON object per line.
+
+import std / [syncio, envvars, strutils]
+import values, messages
+
+type
+  Place* = object
+    ## One line of the call stack.
+    pos*: SrcPos          ## in the program if a template or inline proc of the library was used there
+    inlinedFrom*: SrcPos  ## the position in the library then, else without a file
+    procName*: string     ## as in the Leng file
+
+  ThreadStack* = object
+    ## What another thread does.
+    title*: string
+    stack*: seq[Place]
+    omitted*: int
+
+  Step* = object
+    ## What a thread did before, for a report about several threads.
+    text*: string
+    pos*: SrcPos
+    callers*: seq[SrcPos]   ## of an allocation
+    fromBlock*, toBlock*: int   ## in a cycle of `leak`: the numbers for `--track`
+
+  Report* = object
+    kind*: ErrorKind
+    msg*: string
+    stack*: seq[Place]      ## the innermost first
+    omitted*: int          ## callers that are not in `stack`
+    origins*: seq[Origin]  ## of the allocation it is about
+    unsetName*: string     ## the variable where the bytes without a value began, "" for a heap block
+    unset*: seq[Origin]    ## where that is, empty if it is not known
+    heapBlock*: int        ## its number for `--track`, or 0
+    showsHistory*: bool    ## this was the run with `--track`
+    place*: string         ## for `--track` too: where the value was read that a check did not accept, or ""
+    other*: string         ## "write by thread 1", the access that a data race conflicts with
+    otherPos*: SrcPos
+    steps*: seq[Step]       ## the ways to the locks of `lock-order`, the blocks of a cycle of `leak`
+    omittedSteps*: int
+    count*: int            ## leaks of the same origin that this report stands for, or 0
+    help*: string          ## "" for that of the kind
+    threads*: seq[ThreadStack]   ## all of them for a deadlock of several threads, `stack` is empty then
+    thread*: int           ## where the error happened, 0 is the main thread
+    created*: SrcPos       ## of that thread, without a file for the main thread
+    forkedAt*: SrcPos      ## the `fork` that made this process, without a file for the first one
+    threaded*: bool        ## the program has started threads, so the seed matters
+    seed*: int
+
+  ColorMode* = enum
+    AutoColor, AlwaysColor, NoColor
+
+  Style* = object
+    json*: bool
+    color*: ColorMode
+
+  Paint = object
+    on: bool
+
+const
+  Help*: array[ErrorKind, string] = [
+    NullAccess: "the pointer is nil. Was it ever set, or did a call that returns nil on failure go unchecked?",
+    InvalidPointer: "no data has this address. Perhaps it was computed, cast from a number, or it is the " &
+      "address of a proc.",
+    UseAfterFree: "a raw pointer does not keep its target alive. A seq or string may move to a new block when it " &
+      "grows, so take the address again after that, or keep an index.",
+    OutOfBounds: "check the index and the size that was allocated. Raw pointers and slices of them have no " &
+      "bounds checks.",
+    Misaligned: "a value of this type must start at a multiple of its alignment. Use copyMem to read it from a " &
+      "byte buffer.",
+    WriteToConst: "constants and string literals are read-only. Copy the value to a variable first.",
+    UninitUse: "alloc and {.noinit.} variables start without a value. Set every byte before it is read, or use alloc0.",
+    InvalidValue: "the memory does not hold a value of this type. Look for a cast, a copyMem or a C function that " &
+      "wrote it, or a pointer cast to the wrong type.",
+    DoubleFree: "the block was already freed at the place shown above. If two objects own it, their " &
+      "type probably has a =destroy hook but no =copy or =wasMoved hook.",
+    InvalidFree: "only the start of a block from alloc, alloc0 or realloc can be freed, not a place inside of it, a " &
+      "variable or a literal.",
+    BadCall: "the called proc or C function does not allow this call. If it was made through a proc pointer, compare " &
+      "the types. For a C function, the manual lists the allowed arguments and the order of the calls.",
+    DivByZero: "test the divisor before the division. C does not define the result, and x86 " &
+      "processors stop the program.",
+    BadShift: "the amount must be from 0 to the number of bits minus 1. Test it, or mask it with `and`.",
+    Unreachable: "the Leng code of a proc with a result ends without `ret`. This is a mistake in the compiler, or a " &
+      "{.noreturn.} proc came back.",
+    StepLimit: "the limit of --max-steps was reached. Raise it if the program just needs longer.",
+    Overlap: "the bytes may be copied in any order, so some can be overwritten before they are read. Use moveMem, for " &
+      "C strings with the length plus 1, or copy to another place first.",
+    DataRace: "protect the variable with a lock, make both accesses atomic, or join the thread first.",
+    Deadlock: "take several locks always in the same order, do not lock a non-recursive mutex that the thread already " &
+      "holds, and check the condition in a loop when waiting.",
+    LockOrder: "take these locks in the same order in all threads. This run did not hang, which depends on the timing.",
+    UnfinishedThread: "join the thread before the main thread ends. If it may stop anywhere, detach it or end the " &
+      "program with `quit`.",
+    Leak: "the program cannot reach this block any more. Free it on every way out, or let a ref, seq or =destroy " &
+      "hook own it.",
+    Unsupported: "this is a limit of lengi and says nothing about your program. See the limits in doc/guide.md."]
+
+  CycleHelp* = "reference counting never frees refs that refer to each other. Set one of these fields to nil when " &
+    "the objects are no longer needed, or declare it {.cursor.} if another ref keeps its target alive for as long " &
+    "as the field is used. If the blocks are from alloc, free each of them with dealloc."
+
+proc threadVarHelp*(name: string; pos: SrcPos): string =
+  let ofLibrary = libraryPart(pos.file) >= 0
+  result = "the thread variable " & name & (if ofLibrary: " of the standard library" else: "") &
+    " had this block when its thread ended, and Nimony does not destroy thread variables. " &
+    (if ofLibrary: "The program cannot free it." else: "Empty it or set it to nil before the thread ends.")
+
+proc shortFile(file: string): string =
+  ## `std/syncio.nim` for a file of the standard library.
+  file.substr(max(libraryPart(file), 0))
+
+proc baseName(file: string): string =
+  file.substr(file.rfind('/') + 1)
+
+proc hexDigit(c: char): int =
+  case c
+  of '0'..'9': ord(c) - ord('0')
+  of 'a'..'f': ord(c) - ord('a') + 10
+  else: -1
+
+proc decodeKey(key: string): string =
+  ## `X4eode` is `Node`: the compiler writes some characters as X and two hex digits.
+  result = ""
+  var i = 0
+  while i < key.len:
+    if key[i] == 'X' and i + 2 < key.len and hexDigit(key[i+1]) >= 0 and hexDigit(key[i+2]) >= 0:
+      result.add chr((hexDigit(key[i+1]) * 16 + hexDigit(key[i+2])) and 255)
+      i += 3
+    else:
+      result.add key[i]
+      inc i
+
+proc typeOfHook(key: string): string =
+  ## The type in the name of a generated hook, `ArefSX4eodeX2e0X2eabc` is `ref Node`. "" when it is not a plain name.
+  var rest = key
+  var prefix = ""
+  if rest.startsWith("Aref"):
+    prefix = "ref "
+    rest = rest.substr(4)
+  if not rest.startsWith("S"): return ""
+  let sym = decodeKey(rest.substr(1))
+  var i = 0
+  while i + 1 < sym.len and not (sym[i] == '.' and sym[i+1] in {'0'..'9'}): inc i
+  if i + 1 < sym.len: prefix & sym.substr(0, i - 1) else: ""
+
+proc quoted(name: string): string =
+  ## Operators in backticks, as in the source.
+  if name.len == 0 or name[0] in {'a'..'z', 'A'..'Z', '_', '='}: name else: "`" & name & "`"
+
+proc stateName(owner, part: string): string =
+  ## Iterators and passive procs are cut into one proc for each part between two stops.
+  if part == "init": owner & " (creation)"
+  elif part.len > 1 and part[0] == 's' and part[1] in {'0'..'9'}: owner & " (part " & part.substr(1) & ")"
+  else: owner
+
+proc prettyName*(name, file: string): string =
+  ## A name of the compiler in words. `file` is the one the code is in.
+  let hook = name.find('_')
+  if name == "`ini": result = "the top level of " & baseName(file)
+  elif name == "`main": result = "the start of the program"
+  elif name.startsWith("`anonproc"): result = "an anonymous proc"
+  elif name.startsWith("`cthunk"): result = "a proc made for a closure"
+  elif name.startsWith("`"): result = "a proc made by the compiler"
+  elif name.startsWith("=") and hook > 0:
+    let typ = typeOfHook(name.substr(hook + 1))
+    result = name.substr(0, hook - 1) & (if typ.len > 0: " of " & typ else: "")
+  else:
+    let i = name.rfind('`')
+    if i > 0: result = stateName(quoted(name.substr(0, i - 1)), name.substr(i + 1))
+    else: result = quoted(name)
+  if name.startsWith("`anonproc"):
+    let i = name.rfind('`')
+    if i > 0: result = stateName(result, name.substr(i + 1))
+
+proc prettyMessage(msg: string): string =
+  ## Messages hold names of variables and procs too.
+  result = ""
+  for word in msg.split(' '):
+    if result.len > 0: result.add ' '
+    if word.startsWith("`"): result.add "(made by the compiler)"
+    elif word.startsWith("=") and word.find('_') > 0: result.add prettyName(word, "")
+    else: result.add word
+
+proc show*(pos: SrcPos): string =
+  if pos.file.len == 0: "?"
+  else: shortFile(pos.file) & "(" & $pos.line & ", " & $pos.col & ")"
+
+proc sourceLine(pos: SrcPos; dest: var string): bool =
+  ## False when the file cannot be read or has no such line.
+  if pos.file.len == 0 or pos.line < 1'i32: return false
+  var text = ""
+  try: text = readFile(pos.file)
+  except: return false
+  dest = ""
+  var line = 1'i32
+  for c in text:
+    if c == '\n':
+      if line == pos.line: break
+      inc line
+    elif line == pos.line: dest.add c
+  result = dest.len > 0
+
+proc paint(p: Paint; code, s: string): string =
+  if p.on: "\e[" & code & "m" & s & "\e[0m" else: s
+
+proc red(p: Paint; s: string): string = paint(p, "1;31", s)
+proc blue(p: Paint; s: string): string = paint(p, "1;34", s)
+proc cyan(p: Paint; s: string): string = paint(p, "1;36", s)
+
+proc isContinuation(c: char): bool {.inline.} = (ord(c) and 0xC0) == 0x80
+
+proc window(line: var string; col: var int) =
+  ## Cuts a very long line around the column.
+  const Width = 150
+  if line.len <= Width: return
+  var first = max(0, min(col - 1 - Width div 2, line.len - Width))
+  while first < line.len and isContinuation(line[first]): inc first
+  var last = min(line.len, first + Width)
+  while last < line.len and isContinuation(line[last]): inc last
+  let head = if first > 0: "..." else: ""
+  let tail = if last < line.len: "..." else: ""
+  line = head & line.substr(first, last - 1) & tail
+  col = col - first + head.len
+
+proc addSnippet(s: var string; p: Paint; pos: SrcPos) =
+  ## The source line with a caret under the column.
+  var line = ""
+  if not sourceLine(pos, line): return
+  var col = int(pos.col)
+  while line.len > 0 and line[line.len-1] in {'\r', ' ', '\t'}: line.setLen line.len - 1
+  if line.len == 0: return
+  window line, col
+  var shown = ""
+  var below = ""
+  for i in 0 ..< line.len:
+    let c = line[i]
+    if c == '\t':
+      shown.add "  "
+      if i < col - 1: below.add "  "
+    else:
+      shown.add (if c < ' ': '?' else: c)
+      if i < col - 1 and not isContinuation(c): below.add ' '
+  let number = align($pos.line, 5)
+  s.add blue(p, number & " |") & " " & shown & "\n"
+  s.add blue(p, repeat(' ', number.len) & " |") & " " & below & red(p, "^") & "\n"
+
+proc sameCall(a, b: Place): bool =
+  a.procName == b.procName and a.pos.line == b.pos.line and a.pos.file == b.pos.file
+
+proc isLibrary(s: Place): bool = libraryPart(s.pos.file) >= 0
+
+proc snippetSite(stack: seq[Place]): int =
+  ## The innermost call in the program itself: its source line is what the user can change.
+  for i in 0 ..< stack.len:
+    if not isLibrary(stack[i]): return i
+  result = 0
+
+proc addStack(s: var string; p: Paint; stack: seq[Place]; omitted: int) =
+  let marked = snippetSite(stack)
+  var i = 0
+  while i < stack.len:
+    let site = stack[i]
+    var next = i + 1
+    if i > 0 and site.procName == "`main": discard   # its position says nothing
+    else:
+      if i > 0 and isLibrary(site):
+        while next < stack.len and isLibrary(stack[next]): inc next
+      if next > i + 1: s.add "  ... " & $(next - i) & " calls inside the standard library\n"
+      else:
+        s.add (if i == 0: "  at " else: "  called from ") & show(site.pos) & " in " &
+          prettyName(site.procName, site.pos.file) & "\n"
+        if i == marked: addSnippet s, p, site.pos
+        if site.inlinedFrom.file.len > 0: s.add "    inlined from " & show(site.inlinedFrom) & "\n"
+        while next < stack.len and sameCall(site, stack[next]): inc next
+        if next > i + 1: s.add "  ... " & plural(next - i - 1, "more call") & " from the same line\n"
+    i = next
+  if omitted > 0: s.add "  ... and " & plural(omitted, "more caller") & "\n"
+
+proc sameLine(a, b: SrcPos): bool = a.line == b.line and a.file == b.file
+
+proc hasLine(places: seq[SrcPos]; pos: SrcPos): bool =
+  result = false
+  for p in places:
+    if sameLine(p, pos): return true
+
+proc originPlaces(stack: seq[Place]; origin: Origin): seq[SrcPos] =
+  ## Without the outer callers that are in the stack of the error too.
+  result = @[origin.pos]
+  for c in origin.callers: result.add c
+  var known: seq[SrcPos] = @[]
+  for site in stack: known.add site.pos
+  while result.len > 1 and hasLine(known, result[result.len-1]): result.shrink result.len - 1
+
+proc tellingPlace(places, others, shown: seq[SrcPos]): int =
+  ## The one that gets the source line: not shown before, and if possible no part of the other origin. -1 for none.
+  result = -1
+  for i in 0 ..< places.len:
+    if libraryPart(places[i].file) < 0 and not hasLine(shown, places[i]):
+      if not hasLine(others, places[i]): return i
+      if result < 0: result = i
+
+proc addOrigins(s: var string; p: Paint; stack: seq[Place]; origins: seq[Origin]; titles: seq[string] = @[]) =
+  ## Each origin below its title, if there are titles.
+  var shown: seq[SrcPos] = @[]
+  if stack.len > 0: shown.add stack[snippetSite(stack)].pos
+  for i in 0 ..< origins.len:
+    if i < titles.len: s.add "  " & titles[i] & "\n"
+    let places = originPlaces(stack, origins[i])
+    var others: seq[SrcPos] = @[]
+    for k in 0 ..< origins.len:
+      if k != i:
+        for pos in originPlaces(stack, origins[k]): others.add pos
+    let marked = tellingPlace(places, others, shown)
+    for k in 0 ..< places.len:
+      s.add (if k == 0: "  " & $origins[i].event & " at " else: "  called from ") & show(places[k]) & "\n"
+      if k == marked: addSnippet s, p, places[k]
+    if marked >= 0: shown.add places[marked]
+
+proc addCycle(s: var string; p: Paint; blocks: seq[Step]) =
+  var origins: seq[Origin] = @[]
+  var titles: seq[string] = @[]
+  for b in blocks:
+    origins.add Origin(event: Allocated, pos: b.pos, callers: b.callers)
+    titles.add b.text
+  addOrigins s, p, @[], origins, titles
+
+proc helpOf(r: Report): string = (if r.help.len > 0: r.help else: Help[r.kind])
+
+proc isTemporary(name: string): bool = name == "temporary" or name.find('`') >= 0
+
+proc addUnset(s: var string; p: Paint; r: Report) =
+  if r.unset.len == 0: return
+  let places = originPlaces(r.stack, r.unset[0])
+  for origin in r.origins:
+    if origin.event == Allocated and origin.pos.col == places[0].col and sameLine(origin.pos, places[0]):
+      return     # the report names this place already
+  let what = if r.unsetName.len == 0: "the heap block allocated"
+             elif isTemporary(r.unsetName): "the value created"
+             else: "variable " & r.unsetName
+  s.add "  the unset bytes come from " & what & " at " & show(places[0]) & "\n"
+  if libraryPart(places[0].file) < 0: addSnippet s, p, places[0]
+  for i in 1 ..< places.len: s.add "  called from " & show(places[i]) & "\n"
+
+proc text*(r: Report; color: bool): string =
+  ## Ends with a newline. The first line and the lines with a position keep their form, other programs read them.
+  let p = Paint(on: color)
+  result = red(p, "lengi: error: " & $r.kind) & ": " & prettyMessage(r.msg) & "\n"
+  addStack result, p, r.stack, r.omitted
+  if r.other.len > 0:
+    result.add "  the " & r.other & " was at " & show(r.otherPos) & "\n"
+    addSnippet result, p, r.otherPos
+  if r.kind == Leak: addCycle result, p, r.steps
+  else:
+    for step in r.steps:
+      result.add "  " & step.text & " at " & show(step.pos) & "\n"
+      addSnippet result, p, step.pos
+  if r.omittedSteps > 0: result.add "  ... and " & plural(r.omittedSteps, "more block") & "\n"
+  for t in r.threads:
+    result.add "  " & t.title & "\n"
+    addStack result, p, t.stack, t.omitted
+  addUnset result, p, r
+  addOrigins result, p, r.stack, r.origins
+  if r.created.file.len > 0: result.add "  in thread " & $r.thread & ", created at " & show(r.created) & "\n"
+  if r.forkedAt.file.len > 0: result.add "  in the child process made by fork at " & show(r.forkedAt) & "\n"
+  if r.threaded: result.add "  this run had --seed:" & $r.seed & "\n"
+  if r.place.len > 0: result.add "  see who wrote the value with --track:" & r.place & "\n"
+  if r.heapBlock > 0 and not r.showsHistory: result.add "  see its history with --track:" & $r.heapBlock & "\n"
+  result.add "  " & cyan(p, "help:") & " " & helpOf(r) & "\n"
+
+proc addJson(s: var string; value: string) =
+  const Hex = "0123456789abcdef"
+  s.add '"'
+  for c in value:
+    case c
+    of '"': s.add "\\\""
+    of '\\': s.add "\\\\"
+    of '\n': s.add "\\n"
+    of '\t': s.add "\\t"
+    else:
+      if c < ' ':
+        s.add "\\u00"
+        s.add Hex[ord(c) shr 4]
+        s.add Hex[ord(c) and 15]
+      else: s.add c
+  s.add '"'
+
+proc addPos(s: var string; pos: SrcPos) =
+  s.add "\"file\":"
+  addJson s, pos.file
+  s.add ",\"line\":" & $pos.line & ",\"col\":" & $pos.col
+
+proc addCallers(s: var string; callers: seq[SrcPos]) =
+  if callers.len == 0: return
+  s.add ",\"callers\":["
+  for i in 0 ..< callers.len:
+    s.add (if i > 0: ",{" else: "{")
+    addPos s, callers[i]
+    s.add '}'
+  s.add ']'
+
+proc addStackJson(s: var string; stack: seq[Place]; omitted: int) =
+  s.add ",\"stack\":["
+  for i in 0 ..< stack.len:
+    let site = stack[i]
+    s.add (if i > 0: ",{" else: "{")
+    addPos s, site.pos
+    s.add ",\"proc\":"
+    addJson s, prettyName(site.procName, site.pos.file)
+    s.add ",\"library\":" & (if isLibrary(site): "true" else: "false")
+    if site.inlinedFrom.file.len > 0:
+      s.add ",\"inlinedFrom\":{"
+      addPos s, site.inlinedFrom
+      s.add '}'
+    s.add '}'
+  s.add "],\"omitted\":" & $omitted
+
+proc addPlace(s: var string; name: string; pos: SrcPos; callers: seq[SrcPos] = @[]) =
+  s.add ",\"" & name & "\":{"
+  addPos s, pos
+  addCallers s, callers
+  s.add '}'
+
+proc addConflict(s: var string; r: Report) =
+  if r.other.len == 0: return
+  s.add ",\"conflict\":{\"access\":"
+  addJson s, r.other
+  s.add ','
+  addPos s, r.otherPos
+  s.add '}'
+
+proc addSteps(s: var string; r: Report) =
+  if r.steps.len > 0:
+    s.add ",\"steps\":["
+    for i in 0 ..< r.steps.len:
+      s.add (if i > 0: ",{\"text\":" else: "{\"text\":")
+      addJson s, r.steps[i].text
+      s.add ','
+      addPos s, r.steps[i].pos
+      addCallers s, r.steps[i].callers
+      if r.steps[i].fromBlock > 0:
+        s.add ",\"fromBlock\":" & $r.steps[i].fromBlock & ",\"toBlock\":" & $r.steps[i].toBlock
+      s.add '}'
+    s.add ']'
+  if r.omittedSteps > 0: s.add ",\"omittedSteps\":" & $r.omittedSteps
+  if r.count > 1: s.add ",\"count\":" & $r.count
+
+proc addThreads(s: var string; r: Report) =
+  if r.threads.len == 0: return
+  s.add ",\"threads\":["
+  for i in 0 ..< r.threads.len:
+    s.add (if i > 0: ",{\"title\":" else: "{\"title\":")
+    addJson s, r.threads[i].title
+    addStackJson s, r.threads[i].stack, r.threads[i].omitted
+    s.add '}'
+  s.add ']'
+
+proc json*(r: Report): string =
+  ## One object on one line, with a newline. Nothing is shortened: files are whole paths.
+  result = "{\"kind\":"
+  addJson result, $r.kind
+  result.add ",\"message\":"
+  addJson result, prettyMessage(r.msg)
+  addStackJson result, r.stack, r.omitted
+  addConflict result, r
+  addSteps result, r
+  addThreads result, r
+  if r.threaded: result.add ",\"thread\":" & $r.thread & ",\"seed\":" & $r.seed
+  if r.created.file.len > 0: addPlace result, "created", r.created
+  if r.forkedAt.file.len > 0: addPlace result, "forked", r.forkedAt
+  if r.unset.len > 0:
+    result.add ",\"unset\":{\"variable\":"
+    addJson result, (if isTemporary(r.unsetName): "" else: r.unsetName)
+    result.add ','
+    addPos result, r.unset[0].pos
+    addCallers result, r.unset[0].callers
+    result.add '}'
+  for origin in r.origins: addPlace result, $origin.event, origin.pos, origin.callers
+  if r.heapBlock > 0: result.add ",\"block\":" & $r.heapBlock
+  if r.place.len > 0:
+    result.add ",\"place\":"
+    addJson result, r.place
+  result.add ",\"help\":"
+  addJson result, helpOf(r)
+  result.add "}\n"
+
+proc eventLine*(what: string; stack: seq[Place]): string =
+  ## One event in the history of a heap block or a variable: the place in the program, and up to nine callers on
+  ## lines of their own. A place without a name is in a proc that was inlined.
+  const Places = 10
+  result = "lengi: " & what
+  var last = -1
+  var count = 0
+  for i in 0 ..< stack.len:
+    if count == 0 and stack[i].procName == "`ini" and isLibrary(stack[i]):
+      # The start of a library module. Its caller is only an `import`.
+      result.add " at " & show(stack[i].pos) & " in " & prettyName("`ini", stack[i].pos.file)
+      break
+    if isLibrary(stack[i]) or stack[i].procName == "`main" or count == Places: continue
+    if last >= 0 and sameCall(stack[last], stack[i]): continue
+    result.add (if count == 0: " at " else: "\n  called from ") & show(stack[i].pos)
+    if stack[i].procName.len > 0: result.add " in " & prettyName(stack[i].procName, stack[i].pos.file)
+    last = i
+    inc count
+  result.add "\n"
+
+proc useColor*(mode: ColorMode): bool =
+  case mode
+  of AlwaysColor: true
+  of NoColor: false
+  of AutoColor: messagesOnTerminal() and getEnv("NO_COLOR").len == 0 and getEnv("TERM") != "dumb"
+
+proc print*(r: Report; style: Style) =
+  if style.json: writeMessage json(r)
+  else:
+    if messagesOnTerminal(): writeMessage "\n"   # the program may have written half a line
+    writeMessage text(r, useColor(style.color))

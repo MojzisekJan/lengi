@@ -1,0 +1,3 @@
+(.nif27)
+(stmts@,1,missing.nim
+ (proc@,1 :main.0. (params) (i 32) (pragmas (exportc "main")) (stmts)))

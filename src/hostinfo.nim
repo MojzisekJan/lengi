@@ -1,0 +1,215 @@
+## What a program asks the system about: addresses and names in the network, its limits, used resources, the file
+## system and the name of the machine.
+
+import platform, values, memory, code, cnames, transfer, externs, arithmetic
+
+const
+  InfoSize = 48          ## of a `struct addrinfo`
+  SizeInInfo = 16        ## the place of `ai_addrlen`
+  NextInInfo = 40        ## and of `ai_next`
+  UsageSize = 144        ## of a `struct rusage`
+  UnameSize = when defined(macosx): 1280 else: 390   ## of a `struct utsname`
+
+proc hostToText(family: int32; address, text: pointer; n: uint32): unchecked pointer {.
+  importc: "inet_ntop", header: "<arpa/inet.h>".}
+proc hostToAddress(family: int32; text, address: pointer): int32 {.importc: "inet_pton", header: "<arpa/inet.h>".}
+proc hostInetAddr(text: pointer): uint32 {.importc: "inet_addr", header: "<arpa/inet.h>".}
+proc hostLookUp(name, service: nil pointer; hints: nil pointer; found: pointer): int32 {.
+  importc: "getaddrinfo", header: "<netdb.h>".}
+proc hostForget(found: pointer) {.importc: "freeaddrinfo", header: "<netdb.h>".}
+proc hostLookUpError(code: int32): unchecked cstring {.importc: "gai_strerror", header: "<netdb.h>".}
+proc hostNameToIndex(name: pointer): uint32 {.importc: "if_nametoindex", header: "<net/if.h>".}
+proc hostIndexToName(index: uint32; name: pointer): unchecked pointer {.
+  importc: "if_indextoname", header: "<net/if.h>".}
+proc hostGetLimit(what: int32; limits: pointer): int32 {.importc: "getrlimit", header: "<sys/resource.h>".}
+proc hostSetLimit(what: int32; limits: pointer): int32 {.importc: "setrlimit", header: "<sys/resource.h>".}
+proc hostUsage(who: int32; usage: pointer): int32 {.importc: "getrusage", header: "<sys/resource.h>".}
+proc hostFileSystem(path, info: pointer): int32 {.importc: "statvfs", header: "<sys/statvfs.h>".}
+proc hostFileSystemOf(fd: int32; info: pointer): int32 {.importc: "fstatvfs", header: "<sys/statvfs.h>".}
+proc hostUname(info: pointer): int32 {.importc: "uname", header: "<sys/utsname.h>".}
+proc hostName(name: pointer; n: uint): int32 {.importc: "gethostname", header: "<unistd.h>".}
+
+proc textSize(s: Buffer): int =
+  ## With the zero.
+  result = 1
+  while s[result - 1] != 0'u8: inc result
+
+proc addressToText(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure =
+  const Longest = 64
+  let family = int32Of(a[0])
+  var address = buffer(16)
+  result = ok()
+  if family in [Inet4, Inet6]: result = fetch(m, toPointer(a[1]), (if family == Inet4: 4 else: 16), address)
+  if result.failed: return
+  var text = buffer(Longest)
+  let room = min(uint32(a[3].bits and 0xffffffff'u64), uint32(Longest))
+  let p = hostToText(family, data(address), data(text), room)
+  keepErrno m, h
+  if p == nil: return
+  dest = a[2]
+  result = put(m, toPointer(a[2]), text, textSize(text))
+
+proc textToAddress(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure =
+  var text: Buffer = @[]
+  var address = buffer(16)
+  result = fetchCString(m, toPointer(a[1]), text)
+  if result.failed: return
+  let family = int32Of(a[0])
+  dest = number(int(hostToAddress(family, data(text), data(address))))
+  keepErrno m, h
+  if dest.bits == 1'u64: result = put(m, toPointer(a[2]), address, (if family == Inet4: 4 else: 16))
+
+proc copyInfo(m: Machine; h: Host; info: ptr UncheckedArray[uint8]; dest: var Scalar): Failure =
+  ## One entry of the list in a block with its address and name. The pointer to the next one stays nil.
+  let size = int(cast[ptr uint32](addr info[SizeInInfo])[])
+  let name = cast[ptr unchecked cstring](addr info[NameInInfo])[]
+  let address = cast[ptr UncheckedArray[uint8]](cast[ptr pointer](addr info[AddressInInfo])[])
+  var s = buffer(InfoSize + size)
+  for i in 0 ..< SizeInInfo + 4: s[i] = info[i]
+  for i in 0 ..< size: s[InfoSize + i] = address[i]
+  var n = InfoSize + size
+  if name != nil:
+    let text = $cast[cstring](name)
+    discard s.pop()
+    for c in text: s.add uint8(c)
+    s.add 0'u8
+  result = heapAlloc(m, s.len, false, h.site, dest)
+  let p = toPointer(dest)
+  if not result.failed: result = put(m, p, s, s.len)
+  if not result.failed: result = storeScalar(m.mem, p + AddressInInfo, 8, 8, toScalar(p + InfoSize))
+  if not result.failed and name != nil: result = storeScalar(m.mem, p + NameInInfo, 8, 8, toScalar(p + n))
+
+proc copyList(m: Machine; h: Host; first: pointer; place: Pointer): Failure =
+  var info = first
+  var at = place
+  result = ok()
+  while info != nil:
+    let bytes = cast[ptr UncheckedArray[uint8]](info)
+    var entry = number(0)
+    result = copyInfo(m, h, bytes, entry)
+    if not result.failed: result = storeScalar(m.mem, at, 8, 8, entry)
+    if result.failed: return
+    at = toPointer(entry) + NextInInfo
+    info = cast[ptr pointer](addr bytes[NextInInfo])[]
+
+proc lookUp(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure =
+  var texts: array[2, Buffer] = [@[], @[]]
+  var given: array[3, nil pointer] = [nil, nil, nil]
+  var hints: Buffer = @[]
+  result = ok()
+  for i in 0 .. 1:
+    if a[i].bits != 0'u64:
+      result = fetchCString(m, toPointer(a[i]), texts[i])
+      given[i] = data(texts[i])
+    if result.failed: return
+  if a[2].bits != 0'u64:
+    result = fetch(m, toPointer(a[2]), 16, hints)
+    while hints.len <= InfoSize: hints.add 0'u8
+    given[2] = data(hints)
+  if result.failed: return
+  var found = cast[pointer](0)
+  dest = number(int(hostLookUp(given[0], given[1], given[2], cast[pointer](addr found))))
+  keepErrno m, h
+  if dest.bits != 0'u64: return
+  result = copyList(m, h, found, toPointer(a[3]))
+  touch m, toPointer(a[3]), 8, true
+  hostForget found
+
+proc forget(m: Machine; h: Host; list: Scalar): Failure =
+  var p = list
+  result = ok()
+  while p.bits != 0'u64:
+    let entry = toPointer(p)
+    result = loadScalar(m.mem, entry + NextInInfo, 8, 8, p)
+    if not result.failed and not p.init:
+      result = failure(UninitUse, "freeaddrinfo reads an uninitialised pointer", entry.prov)
+    if not result.failed: result = heapFree(m, entry, h.site)
+    if result.failed: return
+
+proc indexToName(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure =
+  const Longest = 16
+  var name = buffer(Longest)
+  let p = hostIndexToName(uint32(a[0].bits and 0xffffffff'u64), data(name))
+  keepErrno m, h
+  if p == nil: return ok()
+  dest = a[1]
+  result = put(m, toPointer(a[1]), name, textSize(name))
+
+proc limitCall(m: Machine; h: var Host; f: CFn; a: Regs; dest: var Scalar): Failure =
+  const CoreLimit = 4'i32
+  let what = int32Of(a[0])
+  var limits = buffer(16)
+  if f == FnGetrlimit:
+    dest = number(int(hostGetLimit(what, data(limits))))
+    result = if dest.bits == 0'u64: put(m, toPointer(a[1]), limits, 16) else: ok()
+  else:
+    if what notin [CoreLimit, FileLimit]:   # the others would stop lengi itself
+      return failure(Unsupported, "setrlimit of the resource " & $what)
+    result = fetch(m, toPointer(a[1]), 16, limits)
+    if not result.failed: dest = number(int(hostSetLimit(what, data(limits))))
+  keepErrno m, h
+
+proc usage(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure =
+  ## The time of the program is the simulated one, all else are the numbers of lengi.
+  let who = int32Of(a[0])
+  let p = toPointer(a[1])
+  var s = buffer(UsageSize)
+  dest = number(int(hostUsage(who, data(s))))
+  keepErrno m, h
+  result = ok()
+  if dest.bits != 0'u64: return
+  if who >= 0'i32:
+    let time = (if who == 0'i32: h.processorTime else: h.threadTime) div 1000'i64
+    let parts = [time div 1_000_000'i64, time mod 1_000_000'i64, 0'i64, 0'i64]
+    for i in 0 ..< 32: s[i] = uint8((parts[i div 8] shr (8 * (i mod 8))) and 0xff'i64)
+  result = put(m, p, s, UsageSize)
+
+proc fileSystem(m: Machine; h: var Host; f: CFn; a: Regs; dest: var Scalar): Failure =
+  var path: Buffer = @[]
+  var info = buffer(FileSystemSize)
+  result = if f == FnStatvfs: fetchCString(m, toPointer(a[0]), path) else: ok()
+  if result.failed: return
+  dest = number(int(if f == FnStatvfs: hostFileSystem(data(path), data(info))
+                    else: hostFileSystemOf(int32Of(a[0]), data(info))))
+  keepErrno m, h
+  if dest.bits == 0'u64: result = put(m, toPointer(a[1]), info, FileSystemSize)
+
+proc machineName(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure =
+  const Longest = 256'u64
+  let room = min(a[1].bits, Longest)
+  var name = buffer(int(room))
+  dest = number(int(hostName(data(name), uint(room))))
+  keepErrno m, h
+  result = if dest.bits == 0'u64: put(m, toPointer(a[0]), name, min(int(room), textSize(name))) else: ok()
+
+proc systemNames(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure =
+  var info = buffer(UnameSize)
+  dest = number(int(hostUname(data(info))))
+  keepErrno m, h
+  result = if dest.bits == 0'u64: put(m, toPointer(a[0]), info, UnameSize) else: ok()
+
+proc infoCall*(m: Machine; h: var Host; f: CFn; a: Regs; dest: var Scalar): Failure =
+  result = ok()
+  var text: Buffer = @[]
+  case f
+  of FnHtons, FnNtohs: dest = Scalar(bits: swapBytes(a[0].bits and 0xffff'u64, 2), prov: NoAlloc, init: true)
+  of FnHtonl, FnNtohl: dest = Scalar(bits: swapBytes(a[0].bits and 0xffffffff'u64, 4), prov: NoAlloc, init: true)
+  of FnInetNtop: result = addressToText(m, h, a, dest)
+  of FnInetPton: result = textToAddress(m, h, a, dest)
+  of FnInetAddr:
+    result = fetchCString(m, toPointer(a[0]), text)
+    if not result.failed: dest = number(int(hostInetAddr(data(text))))
+  of FnGetaddrinfo: result = lookUp(m, h, a, dest)
+  of FnFreeaddrinfo: result = forget(m, h, a[0])
+  of FnGaiStrerror: result = ownText(m, h, f, int32Of(a[0]), hostLookUpError(int32Of(a[0])), dest)
+  of FnIfNametoindex:
+    result = fetchCString(m, toPointer(a[0]), text)
+    if not result.failed: dest = number(int(hostNameToIndex(data(text))))
+    keepErrno m, h
+  of FnIfIndextoname: result = indexToName(m, h, a, dest)
+  of FnGetrlimit, FnSetrlimit: result = limitCall(m, h, f, a, dest)
+  of FnGetrusage: result = usage(m, h, a, dest)
+  of FnStatvfs, FnFstatvfs: result = fileSystem(m, h, f, a, dest)
+  of FnGethostname: result = machineName(m, h, a, dest)
+  of FnUname: result = systemNames(m, h, a, dest)
+  else: result = misplaced(f)

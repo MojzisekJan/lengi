@@ -1,0 +1,13 @@
+(.nif27)
+(stmts@,1,pointer_steps.nim
+ (type :Four.0. . (array (i 64) 4))
+ (proc@,1 :main.0. (params) (i 32) (pragmas (exportc "main"))
+  (stmts
+   (var@,2 :a.0 . Four.0. .)
+   (var@,3 :p.0 . (ptr (i 64)) (addr (at a.0 1)))
+   (var@,4 :n.0 . (i 64) 2)
+   (asgn@,5 (deref (add (ptr (i 64)) p.0 n.0)) 7)
+   (asgn@,6 (deref (sub (ptr (i 64)) p.0 1)) 5)
+   (if@,7 (elif (neq (at a.0 3) 7) (stmts (ret 1))))
+   (asgn@,8 (deref (add (ptr (i 64)) p.0 3)) 7)
+   (ret 0))))

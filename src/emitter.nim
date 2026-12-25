@@ -1,0 +1,388 @@
+## Writes the instructions of one proc: registers, labels, blocks with their variables, conversions, loads and stores.
+## `expressions.nim` and `lower.nim` decide what to write.
+##
+## The types of intermediate results are those of the C code lengc generates: literals are `long long`, operands go
+## through the usual arithmetic conversions of C and the result is cast to the type the node names.
+
+import std / [tables, sets]
+import values, memory, modules, layout, code, symbols
+
+type
+  ValKind* = enum
+    VNone,  ## no value: void, or something unsupported
+    VImm,   ## the constant `imm`
+    VReg,   ## in register `reg`
+    VMem,   ## in memory at register `reg` plus `imm`
+    VBits   ## a bit field there, `width` bits from `pos`
+
+  Val* = object
+    kind*: ValKind
+    reg*: int32
+    align*: int32
+    imm*: int64
+    ty*: Ty
+    pos, width: int32
+
+  Label = object
+    pc, blk: int32
+
+  Blk = object
+    ## What is a pair of braces in the C code.
+    parent: int32
+    slots: int32  ## the first slot of its variables
+    next*: int32  ## the first register of its variables
+
+  Lower* = object
+    m*: Machine
+    p*: Proc
+    node*, user*: Cursor          ## the last nodes with a position, see `Position`
+    nodeIdx*: int32               ## index in `p.positions`, -1 when it is not there yet
+    next*: int32                  ## the next free register
+    slot*, temp: int32            ## the register of the next variable and temporary in memory
+    ovfReg*, retReg*: int32
+    locals*: Table[SymId, Val]
+    types*: LocalTypes            ## of `locals`, only with `FusesProducts`
+    taken*: HashSet[SymId]        ## variables with a taken address
+    vflags*: HashSet[SymId]       ## flags that only exist as a jump target
+    labels: seq[Label]            ## a jump has the number of its label until `resolveJumps`
+    named*: Table[SymId, int32]   ## the labels that the program names
+    blocks: seq[Blk]
+    blk: int32                    ## the open block
+    breaks*: seq[int32]           ## the label behind each open loop and case, the innermost last
+    varCount*, tempCount*: int32  ## what needs memory at most, see `survey`
+    triesLock*: bool         ## the proc is `tryAcquireSys`
+    usesOvf*: bool
+    inlined*: int32               ## see `Position`
+    isFirst*: bool                ## the statement is the first one of its block
+
+const
+  Anywhere* = -1'i32
+
+proc boolTy*(c: Lower): Ty = tyOf(c.m, c.m.layout.base.boolType)
+
+proc isLibFile*(m: Machine; f: FileId): bool =
+  let i = int(f)
+  while m.fromLib.len <= i: m.fromLib.add 0'i8
+  if m.fromLib[i] == 0'i8:
+    m.fromLib[i] = if libraryPart(m.prog.pool.filenames[f]) >= 0: 1'i8 else: 2'i8
+  result = m.fromLib[i] == 1'i8
+
+proc at*(c: var Lower; n: Cursor) =
+  ## The next instructions belong to this node, if it has a position.
+  if n.kind == DotToken or cursorIsNil(n): return
+  let info = rawLineInfo(n)
+  if info.isValid:
+    c.node = n
+    c.nodeIdx = -1'i32
+    if not isLibFile(c.m, info.file): c.user = n
+
+proc emit*(c: var Lower; i: Instr) =
+  if c.nodeIdx < 0'i32:
+    c.nodeIdx = int32(c.p.positions.len)
+    c.p.positions.add Position(node: c.node, user: c.user, pos: noPos(), userPos: noPos(), site: NoSite, known: false,
+                               userInLib: false, inlined: c.inlined)
+  c.p.code.add i
+  c.p.lines.add c.nodeIdx
+
+proc emit*(c: var Lower; op: Op; a, b, d: int32; imm = 0'i64) = emit(c, instr(op, a, b, d, imm))
+
+proc reserve*(c: var Lower; n: int): int32 =
+  ## The first of `n` registers in a row.
+  result = c.next
+  c.next += int32(n)
+  if c.next > c.p.nregs: c.p.nregs = c.next
+
+proc tmp*(c: var Lower): int32 = reserve(c, 1)
+
+proc target*(c: var Lower; want: int32): int32 =
+  ## The register that the caller wants, or a new one for `Anywhere`.
+  if want >= 0'i32: want else: tmp(c)
+
+proc none*(ty: Ty): Val = Val(kind: VNone, reg: 0'i32, align: 1'i32, imm: 0'i64, ty: ty)
+proc immVal*(x: int64; ty: Ty): Val = Val(kind: VImm, reg: 0'i32, align: 1'i32, imm: x, ty: ty)
+proc regVal*(r: int32; ty: Ty): Val = Val(kind: VReg, reg: r, align: 1'i32, imm: 0'i64, ty: ty)
+proc memVal*(r: int32; off: int64; ty: Ty; align: int32): Val =
+  Val(kind: VMem, reg: r, align: align, imm: off, ty: ty)
+
+proc bitsVal*(r: int32; off: int64; ty: Ty; info: FieldInfo): Val =
+  Val(kind: VBits, reg: r, align: 1'i32, imm: off + int64(info.offset), ty: ty, pos: int32(info.bitPos),
+      width: int32(info.bitWidth))
+
+proc unsupported*(c: var Lower; what: string): Val {.discardable.} =
+  ## Reported when the program gets there, a program may contain what it never runs.
+  c.m.messages.add what
+  emit c, OpUnsupported, 0'i32, 0'i32, 0'i32, int64(c.m.messages.len - 1)
+  result = none(badTy())
+
+proc unknownType*(c: var Lower; what: string; t: Ty): Val {.discardable.} =
+  let why = if cursorIsNil(t.cur): "" else: whyUnknown(c.m.layout, t.cur)
+  result = unsupported(c, if why.len > 0: what & ": " & why else: what)
+
+proc isBad*(v: Val): bool {.inline.} = v.kind == VNone
+
+proc newLabel*(c: var Lower): int32 =
+  result = int32(c.labels.len)
+  c.labels.add Label(pc: -1'i32, blk: -1'i32)
+
+proc here*(c: var Lower; l: int32) =
+  ## The label is at the next instruction.
+  c.labels[l] = Label(pc: int32(c.p.code.len), blk: c.blk)
+
+proc goto*(c: var Lower; l: int32) =
+  ## A jump out of blocks also ends the variables in them, see `resolveJumps`.
+  if c.slot > c.p.slotLo: emit c, OpJmpOut, l, c.blk, c.slot
+  else: emit c, OpJmp, l, 0'i32, 0'i32
+
+proc openBlock*(c: var Lower) =
+  c.blocks.add Blk(parent: c.blk, slots: c.slot, next: c.next)
+  c.blk = int32(c.blocks.len - 1)
+
+proc closeBlock*(c: var Lower) =
+  ## The variables of the block do not exist after it.
+  let b = c.blocks[c.blk]
+  if c.slot > b.slots: emit c, OpRelease, 0'i32, b.slots, c.slot
+  c.blk = b.parent
+  c.next = b.next
+
+proc isInside(c: Lower; inner, outer: int32): bool =
+  var b = inner
+  while b >= 0'i32:
+    if b == outer: return true
+    b = c.blocks[b].parent
+  result = false
+
+proc resolveJumps(c: var Lower) =
+  ## Label numbers become positions, and a jump releases the variables of the blocks it leaves.
+  for i in 0 ..< c.p.code.len:
+    let op = c.p.code[i].op
+    if op == OpJmpOut:
+      let l = c.labels[c.p.code[i].a]
+      var b = c.p.code[i].b
+      var left = -1'i32
+      while b >= 0'i32 and not isInside(c, l.blk, b):
+        left = b
+        b = c.blocks[b].parent
+      c.p.code[i].a = l.pc
+      if left < 0'i32 or c.blocks[left].slots >= c.p.code[i].c: c.p.code[i].op = OpJmp
+      else: c.p.code[i].b = c.blocks[left].slots
+    elif isJump(op):
+      c.p.code[i].a = c.labels[c.p.code[i].a].pc
+    elif op == OpSwitch:
+      let t = int(c.p.code[i].c)
+      for k in 0 ..< c.m.tables[t].len:
+        c.m.tables[t][k] = c.labels[c.m.tables[t][k]].pc
+
+proc moveTo*(c: var Lower; v: Val; r: int32) =
+  ## Of a scalar.
+  case v.kind
+  of VImm: emit c, OpConst, r, 0'i32, 0'i32, v.imm
+  of VReg:
+    if v.reg != r: emit c, OpMov, r, v.reg, 0'i32
+  of VMem, VBits, VNone: discard
+
+proc inReg*(c: var Lower; v: Val): int32 =
+  if v.kind == VReg: result = v.reg
+  else:
+    result = tmp(c)
+    moveTo c, v, result
+
+proc addressReg*(c: var Lower; v: Val; want = Anywhere): int32 =
+  ## The address of something in memory.
+  if v.imm == 0'i64 and want < 0'i32: result = v.reg
+  else:
+    result = target(c, want)
+    emit c, OpLea, result, v.reg, 0'i32, v.imm
+
+proc extOp(t: Ty): Op =
+  if t.kind == TInt:
+    case t.size
+    of 1'i32: result = OpSext8
+    of 2'i32: result = OpSext16
+    of 4'i32: result = OpSext32
+    else: result = OpNop
+  else:
+    case t.size
+    of 1'i32: result = OpZext8
+    of 2'i32: result = OpZext16
+    of 4'i32: result = OpZext32
+    else: result = OpNop
+
+proc extend(x: int64; t: Ty): int64 =
+  case extOp(t)
+  of OpSext8: result = int64(cast[int8](x))
+  of OpSext16: result = int64(cast[int16](x))
+  of OpSext32: result = int64(cast[int32](x))
+  of OpZext8: result = x and 0xff'i64
+  of OpZext16: result = x and 0xffff'i64
+  of OpZext32: result = x and 0xffffffff'i64
+  else: result = x
+
+proc fitsIn(a, b: Ty): bool =
+  ## Every value of the integer type `a` has the same canonical form in `b`.
+  if b.size == 8'i32 or a.kind == TBool: return true
+  if a.kind == TInt: return b.kind == TInt and a.size <= b.size
+  result = a.size < b.size or (a.size == b.size and b.kind != TInt)
+
+proc wrap*(c: var Lower; r: int32; ty: Ty) =
+  let op = extOp(ty)
+  if op != OpNop: emit c, op, r, r, 0'i32
+
+proc bitsOf32(x: float32): int64 = int64(cast[uint32](x))
+
+proc floatBits(x: float64; size: int32): int64 =
+  if size == 4'i32: bitsOf32(float32(x))
+  else: cast[int64](x)
+
+proc floatConv(c: var Lower; k: FloatConv; v: Val; ty: Ty; want: int32; imm = 0'i64): Val =
+  let s = inReg(c, v)
+  result = regVal(target(c, want), ty)
+  emit c, instr(OpFloatConv, result.reg, s, 0'i32, imm, uint8(ord(k)), int16(v.ty.size))
+
+proc toFloat(c: var Lower; v: Val; ty: Ty; want: int32): Val =
+  let small = ty.size == 4'i32
+  if v.ty.kind == TFloat:
+    if v.ty.size == ty.size:
+      result = v
+      result.ty = ty
+    elif v.kind == VImm and small: result = immVal(floatBits(cast[float64](v.imm), 4'i32), ty)
+    else: result = floatConv(c, (if small: F64ToF32 else: F32ToF64), v, ty, want)
+  elif v.ty.kind == TInt:
+    result = floatConv(c, (if small: IntToF32 else: IntToF64), v, ty, want)
+  else:
+    result = floatConv(c, (if small: UIntToF32 else: UIntToF64), v, ty, want)
+
+proc emitFloat*(c: var Lower; f: FloatOp; dest, a, b: int32; size: int32) =
+  emit c, instr(OpFloat, dest, a, b, 0'i64, uint8(ord(f)), int16(size))
+
+proc convert*(c: var Lower; v: Val; ty: Ty; want = Anywhere): Val =
+  ## A C cast between scalars.
+  if v.kind == VNone or ty.kind == TBad: return v
+  if ty.kind == TVoid: return none(ty)
+  if v.kind == VMem and ty.kind == TPtr:   # an array becomes a pointer to its first element
+    result = regVal(addressReg(c, v, want), ty)
+  elif isScalar(v.ty) != isScalar(ty): result = unsupported(c, "conversion between a scalar and an aggregate")
+  elif not isScalar(ty):
+    result = v
+    result.ty = ty
+  elif ty.kind == TFloat: result = toFloat(c, v, ty, want)
+  elif v.ty.kind == TFloat:
+    if ty.kind == TBool:
+      let s = inReg(c, v)
+      let zero = tmp(c)
+      emit c, OpConst, zero, 0'i32, 0'i32
+      result = regVal(target(c, want), ty)
+      emitFloat c, FNe, result.reg, s, zero, v.ty.size
+    else:
+      result = floatConv(c, FloatToInt, v, ty, want, (if ty.kind == TInt: int64(ty.size) else: -int64(ty.size)))
+  elif ty.kind == TBool:
+    if v.kind == VImm: result = immVal(int64(ord(v.imm != 0'i64)), ty)
+    elif v.ty.kind == TBool: result = v
+    else:
+      result = regVal(target(c, want), ty)
+      emit c, OpToBool, result.reg, v.reg, 0'i32
+  elif v.kind == VImm: result = immVal(extend(v.imm, ty), ty)
+  elif fitsIn(v.ty, ty):
+    result = v
+    result.ty = ty
+  else:
+    result = regVal(target(c, want), ty)
+    emit c, extOp(ty), result.reg, v.reg, 0'i32
+
+proc promote*(t: Ty): Ty =
+  if t.kind == TFloat or t.size >= 4'i32: t else: plain(TInt, 4)
+
+proc usual*(a, b: Ty): Ty =
+  ## The usual arithmetic conversions.
+  if a.kind == TFloat or b.kind == TFloat:
+    let wide = (a.kind == TFloat and a.size == 8'i32) or (b.kind == TFloat and b.size == 8'i32)
+    return plain(TFloat, if wide: 8 else: 4)
+  let x = promote(a)
+  let y = promote(b)
+  if x.kind == TPtr or y.kind == TPtr: return plain(TUInt, 8)
+  if x.size == y.size: result = if x.kind == TUInt: x else: y
+  elif x.size > y.size: result = x
+  else: result = y
+
+proc load*(c: var Lower; v: Val; want = Anywhere): Val =
+  ## A scalar in memory becomes one in a register.
+  if v.kind notin {VMem, VBits} or not isScalar(v.ty): return v
+  result = regVal(target(c, want), v.ty)
+  if v.kind == VBits:
+    let signed = int32(ord(v.ty.kind == TInt))
+    emit c, instr(OpLoadBits, result.reg, v.reg, signed, v.imm, uint8(v.pos), int16(v.width))
+  elif v.ty.size == 8'i32 and v.align == 8'i32:
+    emit c, OpLoad8, result.reg, v.reg, 0'i32, v.imm
+  else:
+    let valid = validIndex(c.m, v.ty)
+    let op = if valid >= 0'i32: OpLoadValid
+             elif v.ty.kind == TInt and v.ty.size < 8'i32: OpLoadS
+             else: OpLoadU
+    let values = if valid >= 0'i32: validOperand(c.m[], int(valid)) else: 0'i32
+    emit c, instr(op, result.reg, v.reg, values, v.imm, uint8(v.ty.size), int16(v.align))
+
+proc store*(c: var Lower; dest, v: Val) =
+  ## Of a scalar, with the conversion to the type of `dest`.
+  if dest.kind == VNone or v.kind == VNone: return
+  if dest.kind == VReg:
+    moveTo c, convert(c, v, dest.ty, dest.reg), dest.reg
+  else:
+    let x = convert(c, v, dest.ty)
+    if dest.kind == VBits:
+      emit c, instr(OpStoreBits, dest.reg, inReg(c, x), 0'i32, dest.imm, uint8(dest.pos), int16(dest.width))
+    elif x.kind == VImm and x.imm == int64(cast[int32](x.imm)):
+      emit c, instr(OpStoreI, dest.reg, int32(x.imm), 0'i32, dest.imm, uint8(dest.ty.size), int16(dest.align))
+    else:
+      emit c, instr(OpStore, dest.reg, inReg(c, x), 0'i32, dest.imm, uint8(dest.ty.size), int16(dest.align))
+
+proc smallAlign*(v: Val): uint8 =
+  ## What the C compiler may expect of the address, as it fits into an instruction.
+  uint8(min(v.align, 128'i32))
+
+proc copyAgg*(c: var Lower; dest, v: Val) =
+  if dest.kind != VMem or v.kind != VMem: return
+  if dest.ty.size > 0'i32:
+    let a = addressReg(c, dest)
+    let b = addressReg(c, v)
+    emit c, instr(OpCopy, a, b, 0'i32, int64(dest.ty.size), smallAlign(v), int16(smallAlign(dest)))
+
+proc addrConst*(c: var Lower; p: Pointer; ty: Ty; want = Anywhere): Val =
+  c.m.consts.add p
+  result = regVal(target(c, want), ty)
+  emit c, OpAddrConst, result.reg, 0'i32, 0'i32, int64(c.m.consts.len - 1)
+
+proc newVar*(c: var Lower; name: string; ty: Ty; align: int32; node: Cursor): int64 =
+  result = int64(c.m.vars.len)
+  c.m.vars.add VarInfo(site: newSite(c.m.mem, name, posOf(c.m.prog, node)), size: ty.size, align: align)
+
+proc tempFor*(c: var Lower; ty: Ty): Val =
+  ## Memory for an aggregate without a name.
+  let r = c.temp
+  inc c.temp
+  let node = c.node
+  emit c, OpTemp, r, 0'i32, 0'i32, newVar(c, "temporary", ty, ty.align, node)
+  result = memVal(r, 0'i64, ty, ty.align)
+
+proc newLower*(m: Machine; p: Proc; node: Cursor): Lower =
+  Lower(m: m, p: p, node: node, user: node, nodeIdx: -1'i32, next: 0'i32, slot: 0'i32, temp: 0'i32,
+        ovfReg: 0'i32, retReg: 0'i32, locals: initTable[SymId, Val](),
+        types: initTable[SymId, Cursor](), taken: initHashSet[SymId](),
+        vflags: initHashSet[SymId](), labels: @[], named: initTable[SymId, int32](), blocks: @[], blk: -1'i32,
+        breaks: @[], varCount: 0'i32, tempCount: 0'i32, triesLock: false, usesOvf: false,
+        inlined: -1'i32, isFirst: false)
+
+proc layoutFrame*(c: var Lower; params: int) =
+  ## parameters, address of the result, overflow flag, variables in memory, temporaries, other registers
+  c.retReg = int32(params)
+  c.ovfReg = c.retReg + 1'i32
+  c.p.slotLo = c.ovfReg + 1'i32
+  c.slot = c.p.slotLo
+  c.p.tempLo = c.p.slotLo + c.varCount
+  c.temp = c.p.tempLo
+  c.next = c.temp + c.tempCount
+  c.p.nregs = c.next
+
+proc finish*(c: var Lower) =
+  resolveJumps c
+  c.p.slotHi = c.slot
+  c.p.tempHi = c.temp
+  c.p.ready = true

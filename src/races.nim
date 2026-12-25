@@ -1,0 +1,286 @@
+## Data races, found with vector clocks as in FastTrack and Miri. Two accesses race when they touch the same bytes, come
+## from different threads, one of them writes, one is not atomic, and nothing orders them.
+##
+## Each thread counts its releases. The clock of a thread says how far it has seen the others. A release writes the
+## clock into the lock or atomic variable, an acquire takes it over from there. An earlier access is ordered
+## before the running thread if its count is not above what this thread has seen.
+##
+## What an atomic load reads is decided in stores.nim.
+##
+## Nothing is recorded while there is only one thread. The end of a variable or heap block counts as a write to all of
+## it. Initial values that lengi sets do not count.
+
+import std / [tables, syncio]
+import values, memory, stores, lockorder
+
+type
+  Access* = object
+    thread*: int32
+    count: uint32          ## of its thread when it happened
+    next: int32            ## in the list of its 8 bytes, or of the free ones; 0 is the end
+    site*: Site
+    mask: uint8            ## of the 8 bytes
+    write*, atomic*: bool
+
+  Heads = unchecked ptr UncheckedArray[int32]
+
+  Shadow = object
+    ## Of one allocation: for every 8 bytes the list of accesses that later ones could race with.
+    base, size: uint64
+    heads: Heads           ## nil: nothing recorded
+    synced: bool           ## there are atomic variables in it
+
+  Races* = object
+    active*: bool
+    clocks: seq[Clock]     ## of the threads
+    acquired: seq[Clock]   ## seen by relaxed loads, counts after an acquire fence
+    fenced: seq[Clock]     ## at the last release fence
+    released: Table[uint64, Clock]   ## by the address of the lock or atomic variable
+    shadows: seq[Shadow]   ## by allocation
+    stores: Stores         ## to the atomic variables
+    order*: LockGraph
+    pool: seq[Access]      ## entry 0 is not used
+    free: int32
+
+const
+  Relaxed = 0
+  Consume = 1
+  Acquire = 2
+  Release = 3
+  AcqRel = 4
+  SeqCst = 5
+
+proc cCalloc(n, size: int): Heads {.importc: "calloc", header: "<stdlib.h>".}
+proc cFree(p: pointer) {.importc: "free", header: "<stdlib.h>".}
+
+proc noAccess(): Access =
+  Access(thread: 0'i32, count: 0'u32, next: 0'i32, site: NoSite, mask: 0'u8, write: false, atomic: false)
+
+proc initRaces*(): Races =
+  Races(active: false, clocks: @[@[1'u32]], acquired: @[newSeq[uint32](0)], fenced: @[newSeq[uint32](0)],
+        released: initTable[uint64, Clock](), stores: initStores(), order: initLockGraph(),
+        shadows: @[], pool: @[noAccess()], free: 0'i32)
+
+proc tick(r: var Races; me: int) =
+  ## What the thread does from now on is not part of the release before.
+  r.clocks[me][me] += 1'u32
+
+proc release*(r: var Races; me: int; address: uint64) =
+  ## The unlock of something that several threads can release: the clocks add up.
+  if not r.active: return
+  release r.order, me, address
+  var c = r.released.getOrDefault(address, newSeq[uint32](0))
+  join c, r.clocks[me]
+  r.released[address] = c
+  tick r, me
+
+proc acquire*(r: var Races; me: int; address: uint64) =
+  if r.active: acquire r.order, me, address
+  if not r.active or not r.released.hasKey(address): return
+  let c = r.released.getOrDefault(address, newSeq[uint32](0))
+  join r.clocks[me], c
+
+proc started*(r: var Races; parent, child: int) =
+  ## `child` is the next number.
+  r.active = true
+  var c = r.clocks[parent]
+  while c.len <= child: c.add 0'u32
+  c[child] = 1'u32
+  r.clocks.add c
+  r.acquired.add newSeq[uint32](0)
+  r.fenced.add newSeq[uint32](0)
+  addThread r.stores
+  addThread r.order, parent
+  tick r, parent
+
+proc clear(r: var Races) =
+  for i in 0 ..< r.shadows.len:
+    if r.shadows[i].heads != nil: cFree(cast[pointer](r.shadows[i].heads))
+  r.shadows = @[]
+  r.pool = @[noAccess()]
+  r.free = 0'i32
+  r.released = initTable[uint64, Clock]()
+  forgetAll r.stores
+
+proc joined*(r: var Races; me, other: int; alone: bool) =
+  ## `alone`: no other thread is left. If this one has seen the end of all others, nothing can race any more.
+  let c = r.clocks[other]
+  join r.clocks[me], c
+  joined r.order, me, other, alone
+  if not alone: return
+  for i in 0 ..< r.clocks.len:
+    if i != me and r.clocks[i][i] > seen(r.clocks[me], i): return
+  r.active = false
+  clear r
+
+proc isAcquire(order: int): bool {.inline.} = order in Consume .. Acquire or order in AcqRel .. SeqCst
+proc isRelease(order: int): bool {.inline.} = order in Release .. SeqCst
+
+proc atomicAccess(r: Races; me, order: int): AtomicAccess =
+  AtomicAccess(thread: me, clock: r.clocks[me], seqCst: order == SeqCst)
+
+proc learn(r: var Races; me, order: int; message: Clock) =
+  if isAcquire(order): join r.clocks[me], message
+  else: join r.acquired[me], message
+
+proc choices*(r: Races; me: int; p: Pointer; width, order: int): int =
+  ## How many values an atomic load can give.
+  choices(r.stores, p.address, width, atomicAccess(r, me, order))
+
+proc atomicLoad*(r: var Races; me: int; p: Pointer; width, order, back: int; value: var Scalar) =
+  ## Takes the value from `back` stores before the newest one, whose value is already there.
+  var message = r.released.getOrDefault(p.address, newSeq[uint32](0))
+  load r.stores, p.address, width, back, atomicAccess(r, me, order), value, message
+  learn r, me, order, message
+  acquire r.order, me, p.address
+
+proc atomicRead*(r: var Races; me: int; p: Pointer; order: int) =
+  ## The read of an update, which always gets the newest value.
+  learn r, me, order, r.released.getOrDefault(p.address, newSeq[uint32](0))
+  acquire r.order, me, p.address
+
+proc beforeStore*(r: var Races; p: Pointer; width: int; old: Scalar) =
+  if not isKnown(r.stores, p.address, width):
+    begin r.stores, p.address, width, old, r.released.getOrDefault(p.address, newSeq[uint32](0))
+
+proc atomicWrite*(r: var Races; me: int; p: Pointer; width, order: int; value: Scalar; update: bool) =
+  ## `update`: it also read the old value, then the clocks of earlier releases stay.
+  release r.order, me, p.address
+  var c = newSeq[uint32](0)
+  if update: c = r.released.getOrDefault(p.address, c)
+  if isRelease(order): join c, r.clocks[me]
+  else: join c, r.fenced[me]
+  if c.len > 0 or r.released.hasKey(p.address): r.released[p.address] = c
+  if int(p.prov) < r.shadows.len: r.shadows[int(p.prov)].synced = true
+  add r.stores, p.address, width, value, atomicAccess(r, me, order), c
+  if isRelease(order): tick r, me
+
+proc fence*(r: var Races; me, order: int) =
+  if isAcquire(order):
+    let c = r.acquired[me]
+    join r.clocks[me], c
+  if order == SeqCst: seqCstFence r.stores, me, r.clocks[me]
+  if isRelease(order):
+    let c = r.clocks[me]
+    r.fenced[me] = c
+    tick r, me
+
+proc futexFence*(r: var Races; me: int) =
+  ## The kernel orders futex calls like this.
+  if r.active: fence r, me, SeqCst
+
+proc drop(r: var Races; node: int32) =
+  r.pool[int(node)].next = r.free
+  r.free = node
+
+proc newNode(r: var Races; a: Access): int32 =
+  if r.free != 0'i32:
+    result = r.free
+    r.free = r.pool[int(result)].next
+    r.pool[int(result)] = a
+  else:
+    result = int32(r.pool.len)
+    r.pool.add a
+
+proc forget(r: var Races; id: int) =
+  ## The allocation is gone.
+  let heads = r.shadows[id].heads
+  if heads == nil: return
+  let base = r.shadows[id].base
+  for i in 0 ..< int((r.shadows[id].size + 7'u64) shr 3):
+    var n = heads[i]
+    if n != 0'i32 and r.shadows[id].synced:
+      for k in 0 ..< 8: r.released.del base + uint64(8 * i + k)
+      forget r.stores, base + uint64(8 * i)
+    while n != 0'i32:
+      let next = r.pool[int(n)].next
+      drop r, n
+      n = next
+  cFree(cast[pointer](heads))
+  r.shadows[id] = Shadow(base: 0'u64, size: 0'u64, heads: nil, synced: false)
+
+proc shadowOf(r: var Races; m: Memory; id: AllocId; address: uint64): int =
+  ## -1 when there is no memory behind the pointer.
+  result = int(id)
+  if result <= 0: return -1
+  while r.shadows.len <= result: r.shadows.add Shadow(base: 0'u64, size: 0'u64, heads: nil, synced: false)
+  if r.shadows[result].heads != nil:
+    if address - r.shadows[result].base < r.shadows[result].size: return
+    forget r, result       # the id has a new owner
+  var base, size = 0'u64
+  bounds(m, id, base, size)
+  if size == 0'u64: return -1
+  let heads = cCalloc(int((size + 7'u64) shr 3), 4)
+  if heads == nil: quit "lengi: out of memory"
+  r.shadows[result] = Shadow(base: base, size: size, heads: heads, synced: false)
+
+proc covers(a, b: Access): bool {.inline.} =
+  ## Whatever races with `b` also races with `a`, as far as the kind of access decides it.
+  (a.write or not b.write) and (b.atomic or not a.atomic)
+
+proc note(r: var Races; slot: unchecked ptr int32; now: Access; other: var Access): bool =
+  ## One access to one group of 8 bytes. True when it races with `other`. Forgets the accesses that need not be kept:
+  ## whatever races with them later also races with this one.
+  let me = int(now.thread)
+  var prev = 0'i32
+  var n = slot[]
+  while n != 0'i32:
+    let a = r.pool[int(n)]
+    let next = a.next
+    let common = a.mask and now.mask
+    var remainingMask = a.mask
+    if common != 0'u8:
+      let ordered = a.thread == now.thread or a.count <= seen(r.clocks[me], int(a.thread))
+      if not ordered and (a.write or now.write) and not (a.atomic and now.atomic):
+        other = a
+        return true
+      if a.thread == now.thread and a.count == now.count and common == now.mask and covers(a, now):
+        return false       # nothing new
+      if ordered and covers(now, a): remainingMask = a.mask and not now.mask
+    if remainingMask == 0'u8:
+      if prev == 0'i32: slot[] = next
+      else: r.pool[int(prev)].next = next
+      drop r, n
+    else:
+      if remainingMask != a.mask: r.pool[int(n)].mask = remainingMask
+      prev = n
+    n = next
+  var a = now
+  a.next = slot[]
+  slot[] = newNode(r, a)
+  result = false
+
+proc access*(r: var Races; m: Memory; me: int; p: Pointer; size: int; write, atomic: bool; site: Site;
+             other: var Access): bool =
+  ## Records a legal access. True when it races with `other`.
+  result = false
+  if size <= 0: return
+  let id = shadowOf(r, m, p.prov, p.address)
+  if id < 0: return
+  let first = int(p.address - r.shadows[id].base)
+  let last = min(first + size, int(r.shadows[id].size)) - 1
+  let heads = r.shadows[id].heads
+  var now = Access(thread: int32(me), count: r.clocks[me][me], next: 0'i32, site: site, mask: 0'u8, write: write,
+                   atomic: atomic)
+  for i in first shr 3 .. last shr 3:
+    let lo = max(first - 8 * i, 0)
+    let hi = min(last - 8 * i, 7)
+    now.mask = uint8(((0xff'u32 shr uint32(7 - hi)) shr uint32(lo)) shl uint32(lo))
+    if note(r, addr heads[i], now, other): return true
+
+proc released*(r: var Races; me: int; p: Pointer; other: var Access): bool =
+  ## The end of an allocation counts as a write to all of it.
+  result = false
+  let id = int(p.prov)
+  if id <= 0 or id >= r.shadows.len or r.shadows[id].heads == nil: return
+  if p.address == r.shadows[id].base:
+    let heads = r.shadows[id].heads
+    for i in 0 ..< int((r.shadows[id].size + 7'u64) shr 3):
+      var n = heads[i]
+      while n != 0'i32:
+        let a = r.pool[int(n)]
+        if int(a.thread) != me and a.count > seen(r.clocks[me], int(a.thread)):
+          other = a
+          return true
+        n = a.next
+  forget r, id

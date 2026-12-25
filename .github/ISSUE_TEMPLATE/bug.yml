@@ -1,0 +1,33 @@
+name: Bug report
+description: A wrong or missing report, a crash, or an unsupported program
+body:
+  - type: textarea
+    id: program
+    attributes:
+      label: Program
+      description: The smallest program that shows the problem.
+      render: nim
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Command and output
+      description: The whole command and everything that lengi prints.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result
+      description: For a wrong report, the reason why the program is correct.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The output of `lengi --version`.
+    validations:
+      required: true

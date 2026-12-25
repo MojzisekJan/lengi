@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="807" height="332" viewBox="0 0 807 332" role="img" aria-label="lengi reports a use after free in scores.nim">
+<rect width="807" height="332" rx="8" fill="#0d1117"/>
+<g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="14" xml:space="preserve">
+<text y="30"><tspan x="20.0" textLength="16.9" fill="#8b949e">$ </tspan><tspan x="36.9" textLength="134.9" fill="#e6edf3">lengi scores.nim</tspan></text>
+<text y="50"><tspan x="20.0" textLength="236.0" fill="#ff7b72">lengi: error: use-after-free</tspan><tspan x="256.0" textLength="404.6" fill="#e6edf3">: 8-byte read of released heap block of 24 bytes</tspan></text>
+<text y="70"><tspan x="20.0" textLength="244.5" fill="#e6edf3">  at scores.nim(7, 8) in main</tspan></text>
+<text y="90"><tspan x="20.0" textLength="59.0" fill="#79c0ff">    7 |</tspan><tspan x="79.0" textLength="118.0" fill="#e6edf3">   echo last[]</tspan></text>
+<text y="110"><tspan x="20.0" textLength="59.0" fill="#79c0ff">      |</tspan><tspan x="79.0" textLength="67.4" fill="#e6edf3">        </tspan><tspan x="146.4" textLength="8.4" fill="#ff7b72">^</tspan></text>
+<text y="130"><tspan x="20.0" textLength="514.2" fill="#e6edf3">  called from scores.nim(9, 1) in the top level of scores.nim</tspan></text>
+<text y="150"><tspan x="20.0" textLength="269.8" fill="#e6edf3">  allocated at scores.nim(4, 16)</tspan></text>
+<text y="170"><tspan x="20.0" textLength="59.0" fill="#79c0ff">    4 |</tspan><tspan x="79.0" textLength="244.5" fill="#e6edf3">   var scores = @[10, 20, 30]</tspan></text>
+<text y="190"><tspan x="20.0" textLength="59.0" fill="#79c0ff">      |</tspan><tspan x="79.0" textLength="134.9" fill="#e6edf3">                </tspan><tspan x="213.9" textLength="8.4" fill="#ff7b72">^</tspan></text>
+<text y="210"><tspan x="20.0" textLength="227.6" fill="#e6edf3">  freed at scores.nim(6, 3)</tspan></text>
+<text y="230"><tspan x="20.0" textLength="59.0" fill="#79c0ff">    6 |</tspan><tspan x="79.0" textLength="134.9" fill="#e6edf3">   scores.add 40</tspan></text>
+<text y="250"><tspan x="20.0" textLength="59.0" fill="#79c0ff">      |</tspan><tspan x="79.0" textLength="25.3" fill="#e6edf3">   </tspan><tspan x="104.3" textLength="8.4" fill="#ff7b72">^</tspan></text>
+<text y="270"><tspan x="20.0" textLength="269.8" fill="#e6edf3">  see its history with --track:4</tspan></text>
+<text y="290"><tspan x="20.0" textLength="59.0" fill="#56d4dd">  help:</tspan><tspan x="79.0" textLength="674.4" fill="#e6edf3"> a raw pointer does not keep its target alive. A seq or string may move to a new</tspan></text>
+<text y="310"><tspan x="20.0" textLength="657.5" fill="#e6edf3">  block when it grows, so take the address again after that, or keep an index.</tspan></text>
+</g>
+</svg>

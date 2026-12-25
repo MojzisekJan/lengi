@@ -1,0 +1,114 @@
+## `time.h`. The clocks follow the simulated time, the calendar is that of the host.
+
+import platform, values, memory, code, cnames, transfer, externs
+
+const
+  TmSize = 56
+  TmFields = 36        ## nine numbers, then `tm_gmtoff` at 40 and `tm_zone` at 48
+  Second = 1_000_000_000'i64
+
+proc hostLocaltime(t, tm: pointer): unchecked pointer {.importc: "localtime_r", header: "<time.h>".}
+proc hostGmtime(t, tm: pointer): unchecked pointer {.importc: "gmtime_r", header: "<time.h>".}
+proc hostTzset() {.importc: "tzset", header: "<time.h>".}
+proc hostMktime(tm: pointer): int {.importc: "mktime", header: "<time.h>".}
+proc hostTimegm(tm: pointer): int {.importc: "timegm", header: "<time.h>".}
+proc hostStrftime(buf: pointer; n: uint; format, tm: pointer): uint {.importc: "strftime", header: "<time.h>".}
+proc hostGetres(clock: int32; ts: pointer): int32 {.importc: "clock_getres", header: "<time.h>".}
+
+proc putCalendar(m: Machine; p: Pointer; tm: Buffer): Failure =
+  result = put(m, p, tm, TmSize - 8)
+  if not result.failed: result = storeScalar(m.mem, p + 48, 8, 8, number(0))   # tm_zone is in the host
+
+proc calendarTime(m: Machine; h: var Host; f: CFn; a: Regs; dest: var Scalar): Failure =
+  var t: Buffer = @[]
+  result = fetch(m, toPointer(a[0]), 8, t)
+  if result.failed: return
+  var tm = buffer(TmSize)
+  let r = if f in {FnLocaltime, FnLocaltimeR}: hostLocaltime(data(t), data(tm)) else: hostGmtime(data(t), data(tm))
+  keepErrno m, h
+  if r == nil: return
+  dest = if f in {FnLocaltime, FnGmtime}: toScalar(ownPlace(m, h, "gmtime", TmSize)) else: a[1]
+  result = putCalendar(m, toPointer(dest), tm)
+
+proc fromCalendar(m: Machine; h: var Host; f: CFn; p: Pointer; dest: var Scalar): Failure =
+  ## It does not read the day of the week and of the year.
+  var part: Buffer = @[]
+  var tm = buffer(TmSize)
+  result = fetch(m, p, 24, part)
+  for i in 0 ..< part.len: tm[i] = part[i]
+  if not result.failed: result = fetch(m, p + 32, 4, part)
+  if result.failed: return
+  for i in 0 ..< 4: tm[32 + i] = part[i]
+  dest = number(if f == FnMktime: hostMktime(data(tm)) else: hostTimegm(data(tm)))
+  keepErrno m, h
+  result = putCalendar(m, p, tm)
+
+proc needsZone(format: Buffer): bool =
+  ## `%z`, `%Z` or `%+`, whose zone the program cannot give.
+  result = false
+  var i = 0
+  while i + 1 < format.len:
+    if format[i] == uint8('%'):
+      inc i
+      if char(format[i]) in {'z', 'Z', '+'}: return true
+    inc i
+
+proc formatTime(m: Machine; a: Regs; dest: var Scalar): Failure =
+  const Largest = 65536'u64
+  var format: Buffer = @[]
+  var tm: Buffer = @[]
+  result = fetchCString(m, toPointer(a[2]), format)
+  if not result.failed: result = fetch(m, toPointer(a[3]), TmFields, tm)
+  if result.failed: return
+  if needsZone(format): return failure(Unsupported, "strftime with the time zone")
+  while tm.len <= TmSize: tm.add 0'u8
+  let room = min(a[1].bits, Largest)
+  var text = buffer(int(room))
+  let n = int(hostStrftime(data(text), uint(room), data(format), data(tm)))
+  dest = number(n)
+  if n > 0: result = put(m, toPointer(a[0]), text, n + 1)
+
+proc readClock(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure =
+  let clock = clockKind(int(a[0].bits and 0xff'u64))
+  if clock == NoClock:
+    setErrno m, h, EINVAL
+    dest = number(-1)
+    return ok()
+  result = putTime(m, toPointer(a[1]), case clock
+                                       of RealClock: h.realStart + h.elapsed
+                                       of ProcessClock: h.processorTime
+                                       of ThreadClock: h.threadTime
+                                       else: h.monotonicStart + h.elapsed)
+
+proc timeCall*(m: Machine; h: var Host; f: CFn; a: Regs; dest: var Scalar): Failure =
+  result = ok()
+  let now = h.realStart + h.elapsed
+  case f
+  of FnClockGettime: result = readClock(m, h, a, dest)
+  of FnClockGetres:
+    var time = buffer(16)
+    dest = number(int(hostGetres(int32Of(a[0]), data(time))))
+    keepErrno m, h
+    if dest.bits == 0'u64 and a[1].bits != 0'u64: result = put(m, toPointer(a[1]), time, 16)
+  of FnTimespecGet:
+    if int32Of(a[1]) == 1'i32:   # TIME_UTC
+      dest = number(1)
+      result = putTime(m, toPointer(a[0]), now)
+  of FnGettimeofday:
+    if a[1].bits != 0'u64: return failure(Unsupported, "gettimeofday with a time zone")
+    let p = toPointer(a[0])
+    result = storeScalar(m.mem, p, 8, 8, number(int(now div Second)))
+    if not result.failed:
+      result = storeScalar(m.mem, p + 8, MicrosecondSize, MicrosecondSize, number(int(now mod Second div 1000'i64)))
+    touch m, p, 16, true
+  of FnTime:
+    dest = number(int(now div Second))
+    if a[0].bits != 0'u64:
+      result = storeScalar(m.mem, toPointer(a[0]), 8, 8, dest)
+      touch m, toPointer(a[0]), 8, true
+  of FnClock: dest = number(int(h.processorTime div 1000'i64))
+  of FnTzset: hostTzset()
+  of FnLocaltimeR, FnGmtimeR, FnLocaltime, FnGmtime: result = calendarTime(m, h, f, a, dest)
+  of FnMktime, FnTimegm: result = fromCalendar(m, h, f, toPointer(a[0]), dest)
+  of FnStrftime: result = formatTime(m, a, dest)
+  else: result = misplaced(f)

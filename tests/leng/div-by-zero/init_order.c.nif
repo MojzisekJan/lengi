@@ -1,0 +1,17 @@
+(.nif27)
+(stmts@,1,init_order.nim
+ (const@,1 :five.0. . (i 64) 5)
+ (gvar@,2 :six.0. . (i 64) (add (i 64) five.0. 1))
+ (gvar@,3 :nine.0. . (i 64) (add (i 64) four.0. 5))
+ (gvar@,4 :four.0. . (i 64) 4)
+ (const@,4 :ten.0. . (i 64) 10)
+ (gvar@,4 :eleven.0. . (i 64) (call more.0.))
+ (gvar@,4 :twelve.0. . (i 64) (add (i 64) ten.0. 2))
+ (proc@,4 :more.0. (params) (i 64) . (stmts (ret (add (i 64) ten.0. 1))))
+ (proc@,5 :main.0. (params) (i 32) (pragmas (exportc "main"))
+  (stmts
+   (if@,1 (elif (neq six.0. 6) (stmts (ret 1))))
+   (if@,1 (elif (neq nine.0. 9) (stmts (ret 2))))
+   (if@,1 (elif (neq eleven.0. 11) (stmts (ret 3))))
+   (if@,1 (elif (neq twelve.0. 12) (stmts (ret 4))))
+   (ret@,2 (conv (i 32) (div (i 64) 1 (sub (i 64) six.0. 6)))))))

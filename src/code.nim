@@ -1,0 +1,246 @@
+## The prepared form of a proc: a flat list of instructions on registers. Made once by `lower.nim`, run by `eval.nim`.
+##
+## A register holds one scalar in canonical form: integers are extended to 64 bits as their C type says, bools are
+## 0 or 1, floats are their IEEE bits. Aggregates and variables with a taken address live in the simulated memory, their
+## registers hold the address.
+
+import std / tables
+import values, memory, modules, layout
+
+type
+  TyKind* = enum
+    TVoid, TInt, TUInt, TBool, TPtr, TFloat, TAgg, TFlex, TBad
+
+  Ty* = object
+    ## `kind` and `size` decide how a value is computed, `cur` is the Leng type for fields and elements.
+    kind*: TyKind
+    size*, align*: int32
+    cur*: Cursor
+
+  Op* = enum
+    OpNop,
+    OpConst,        ## a = imm
+    OpAddrConst,    ## a = consts[imm]
+    OpLock          ## the library lock at address b: imm is a `LockEvent`, a the register of the result
+    OpThreadVar     ## a = address of the thread variable imm of the running thread
+    OpUninit,       ## a = uninitialised, imm is the `prov` that names the variable
+    OpMov,          ## a = b
+    OpSext8, OpSext16, OpSext32, OpZext8, OpZext16, OpZext32, OpToBool,   ## a = conv b
+    OpAdd, OpSub, OpMul, OpAnd, OpOr, OpXor, OpShl, OpShrS, OpShrU, OpDivS, OpDivU, OpModS, OpModU,  ## a = b op c
+    OpAddI, OpSubI, OpMulI, OpAndI, OpOrI, OpXorI, OpShlI, OpShrSI, OpShrUI, OpDivSI, OpDivUI, OpModSI, OpModUI,
+    OpNot, OpNeg, OpNotBool,
+    OpSetEq, OpSetNe, OpSetLtS, OpSetLeS, OpSetLtU, OpSetLeU,   ## a = b op c
+    OpFloat,        ## a = b FloatOp(k) c, width in x
+    OpFloatConv,    ## a = conv b, FloatConv in k
+    OpJmp,          ## goto a. The first of the jumps, see `isJump`
+    OpJmpOut,       ## release the slots b ..< c, goto a
+    OpJTrue, OpJFalse,  ## if b: goto a
+    OpJEq, OpJNe, OpJLtS, OpJLeS, OpJLtU, OpJLeU,               ## if b op c: goto a
+    OpJEqI, OpJNeI, OpJLtSI, OpJLeSI, OpJGtSI, OpJGeSI, OpJLtUI, OpJLeUI, OpJGtUI, OpJGeUI,  ## if b op imm: goto a
+    OpSwitch,       ## goto tables[c][b - imm], or on when it is outside
+    OpLoad8,        ## a = 8 bytes at b + imm
+    OpLoadU, OpLoadS,   ## a = k bytes at b + imm, alignment x. OpLoadS extends the sign of 1, 2 or 4 bytes
+    OpLoadValid,    ## the same for a bool or an enum, c is made by `validOperand`
+    OpStore,        ## k bytes at a + imm = b, alignment x
+    OpLoadBits,     ## a = bit field at b + imm, bits k to k + x, with a sign if c is 1
+    OpStoreBits,    ## bit field at a + imm = b
+    OpStoreI,       ## k bytes at a + imm = the number b, alignment x
+    OpLea,          ## a = b + imm
+    OpIndex,        ## a = b + c * imm
+    OpBound,        ## b must be in 0 .. imm, or 0 ..< imm when k is 0
+    OpAlloc,        ## slot a = new variable vars[imm]
+    OpTrack,        ## the variable at address a is the one of `--track`. It is a parameter if k is 1
+    OpTemp,         ## the same for a temporary, kept if it exists
+    OpRelease,      ## release the slots b ..< c
+    OpCopy,         ## imm bytes from b, aligned to k, to a, aligned to x
+    OpZero,         ## imm bytes at a
+    OpOvf,          ## a = b op c with overflow flag in register imm; OvfOp in k, type size in x (negative: unsigned)
+    OpCall,         ## procs[a], arguments from register b, result to c
+    OpCallReady,    ## the same for a proc whose code is made, its ProcPtr is imm
+    OpCallPtr,      ## proc pointer in a, x arguments from b, result to c, signature sigs[imm]
+    OpExtern,       ## C function a, arguments from b, result to c, imm arguments
+    OpIntrinsic,    ## IntrinsicOp a, arguments from b, result to c, size in x, count in imm
+    OpRet,          ## return b, or nothing when b is negative
+    OpRetAgg,       ## copy imm bytes from b, aligned to k, to the result
+    OpNoReturn,     ## the end of a proc that must return a value
+    OpStop,         ## the end of an initialiser
+    OpFuse,         ## a = b * c + register imm with one rounding, width in x. The product is negated for 1 in k,
+                    ## the other operand for 2
+    OpChunkSize     ## a = the `size` the allocator would keep for the heap block at b, see `chunkSize` in lower.nim
+    OpUnsupported   ## messages[imm]
+
+  FloatOp* = enum
+    FAdd, FSub, FMul, FDiv, FNeg, FEq, FNe, FLt, FLe
+
+  FloatConv* = enum
+    IntToF64, UIntToF64, IntToF32, UIntToF32, F32ToF64, F64ToF32, FloatToInt
+    ## FloatToInt: from the size in x, to the size in imm (negative: unsigned)
+
+  OvfOp* = enum
+    OvfAdd, OvfSub, OvfMul, OvfDiv, OvfMod
+
+  Instr* = object
+    op*: Op
+    k*: uint8
+    x*: int16
+    a*, b*, c*: int32
+    imm*: int64
+
+  Code* = unchecked ptr UncheckedArray[Instr]
+  Regs* = unchecked ptr UncheckedArray[Scalar]
+
+  ValidValues* = object
+    ## Of a bool or an enum, as registers hold them.
+    lo*, hi*: int64
+    list*: seq[int64]   ## all of them when there are holes, else empty
+    name*: string
+
+  VarInfo* = object
+    site*: Site
+    size*, align*: int32
+
+  Sig* = object
+    params*: seq[Ty]
+    ret*: Ty
+    varargs*: bool
+
+  AggParam* = object
+    reg*: int32
+    size*, align*: int32
+    site*: Site
+
+  Position* = object
+    ## Code of templates and inline procs keeps the position in the library. `user` is the closest node around it that
+    ## is not from the library.
+    node*, user*: Cursor
+    pos*, userPos*: SrcPos      ## filled in when they are needed
+    site*: Site                 ## of `userPos`, for `allocate` and `release`
+    known*: bool
+    userInLib*: bool
+    inlined*: int32             ## the call that was replaced by this code, index in `inlinedCalls`, or -1
+
+  InlinedCall* = object
+    call*: Cursor
+    outer*: int32               ## the call that this one was inlined with, or -1
+    site*: Site                 ## of the call, `NoSite` in the library or before it is `known`
+    known*: bool
+
+  Touch* = object
+    ## Bytes that a C function has read or written, for the race check.
+    place*: Pointer
+    size*: int
+    write*: bool
+
+  ProcKind* = enum
+    LengProc, ExternProc, HeapProc,
+    DefaultHeapProc    ## of the allocator in a build without `-d:useMimalloc`, which lengi cannot replace
+
+  ProcObj* = object
+    sym*: SymId
+    name*: string
+    kind*: ProcKind
+    fn*: int32         ## the C function or HeapOp
+    sig*: Sig
+    decl*: Cursor
+    ready*: bool       ## `code` is made
+    code*: seq[Instr]
+    lines*: seq[int32]       ## per instruction, index in `positions`
+    positions*: seq[Position]
+    inlinedCalls*: seq[InlinedCall]
+    aggParams*: seq[AggParam]    ## the proc gets its own copy
+    borrowed*: seq[AggParam]     ## read in the memory of the caller
+    slotLo*, slotHi*: int32  ## registers of variables in memory
+    tempLo*, tempHi*: int32
+    nregs*: int32
+    address*: Pointer        ## when the address of the proc was taken
+  Proc* = ref ProcObj
+  ProcPtr* = ptr ProcObj     ## of a proc in `procs`, without reference counting
+
+  HeapOp* = enum
+    HeapAlloc, HeapAlloc0, HeapRealloc, HeapFree, HeapSize
+
+  GlobalVar* = object
+    address*: Pointer
+    ty*: Ty
+
+  LockEvent* = enum
+    LockWanted, LockTried, LockGiven, LockGone
+
+  MachineObj = object
+    prog*: Program
+    layout*: Layout
+    mem*: Memory
+    heapRoom*: int           ## bytes that the program may still allocate, -1 without a limit
+    procs*: seq[Proc]
+    procIds*: Table[SymId, int32]
+    procOfAlloc*: Table[int32, int32]
+    globals*: Table[SymId, GlobalVar]
+    globalIds*: seq[Pointer]    ## the memory of all globals
+    environ*: Pointer          ## the C variable of this name
+    notesTouches*: bool        ## fill `touches`
+    touches*: seq[Touch]
+    trackName*: string         ## of the variables for `--track`, or ""
+    threadVars*: seq[SymId]
+    strings*: Table[string, Pointer]
+    consts*: seq[Pointer]
+    vars*: seq[VarInfo]
+    sigs*: seq[Sig]
+    tables*: seq[seq[int32]]
+    valid*: seq[ValidValues]       ## bool is the first
+    validOf*: Table[int, int32]    ## index in `valid` by `toUniqueId` of the enum
+    messages*: seq[string]
+    pending*: seq[Proc]      ## initialisers to run before the next instruction
+    errv*: Pointer
+    fromLib*: seq[int8]      ## by FileId: 0 not known, 1 a file of the standard library, 2 another one
+  Machine* = ref MachineObj
+
+proc isJump*(op: Op): bool {.inline.} =
+  ## Its target is in `a`.
+  op >= OpJmp and op <= OpJGeUI
+
+proc isCondJump*(op: Op): bool {.inline.} = isJump(op) and op notin {OpJmp, OpJmpOut}
+
+proc withNumber*(op: Op): Op =
+  ## The operation whose second operand is `imm` instead of a register.
+  case op
+  of OpAdd: OpAddI
+  of OpSub: OpSubI
+  of OpMul: OpMulI
+  of OpAnd: OpAndI
+  of OpOr: OpOrI
+  of OpXor: OpXorI
+  of OpShl: OpShlI
+  of OpShrS: OpShrSI
+  of OpShrU: OpShrUI
+  of OpDivS: OpDivSI
+  of OpDivU: OpDivUI
+  of OpModS: OpModSI
+  of OpModU: OpModUI
+  else: OpUnsupported
+
+proc isScalar*(t: Ty): bool {.inline.} = t.kind in {TInt, TUInt, TBool, TPtr, TFloat}
+
+proc contains*(v: ValidValues; x: int64): bool =
+  if x < v.lo or x > v.hi: return false
+  result = v.list.len == 0
+  for y in v.list:
+    if x == y: return true
+
+proc validOperand*(m: MachineObj; index: int): int32 =
+  ## For OpLoadValid: the index in `valid`, and above it the highest value if all from 0 to there are allowed, else -1.
+  let v = addr m.valid[index]
+  let simple = v.lo == 0'i64 and v.list.len == 0 and v.hi < 0x8000'i64
+  result = ((if simple: int32(v.hi) else: -1'i32) shl 16'i32) or int32(index)
+
+proc instr*(op: Op; a, b, c: int32; imm: int64 = 0'i64; k = 0'u8; x = 0'i16): Instr =
+  Instr(op: op, k: k, x: x, a: a, b: b, c: c, imm: imm)
+
+proc newMachine*(prog: Program; seed: int): Machine =
+  Machine(prog: prog, layout: initLayout(prog), mem: initMemory(seed), heapRoom: -1, procs: @[],
+          procIds: initTable[SymId, int32](), globalIds: @[], environ: nilPointer(),
+          notesTouches: false, touches: @[], trackName: "",
+          procOfAlloc: initTable[int32, int32](),
+          globals: initTable[SymId, GlobalVar](), threadVars: @[], strings: initTable[string, Pointer](),
+          consts: @[], vars: @[], sigs: @[], tables: @[],
+          valid: @[ValidValues(lo: 0'i64, hi: 1'i64, list: @[], name: "bool")], validOf: initTable[int, int32](),
+          messages: @[], pending: @[], errv: nilPointer(), fromLib: @[])

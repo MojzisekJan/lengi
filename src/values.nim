@@ -1,0 +1,130 @@
+## Types shared by all parts of the interpreter.
+
+import std / [strutils, files, paths]
+
+type
+  AllocId* = distinct int32
+    ## The allocation a pointer may access. `NoAlloc` for plain integers.
+
+  SrcPos* = object
+    file*: string
+    line*, col*: int32
+
+  ErrorKind* = enum
+    NullAccess = "null-access"
+    InvalidPointer = "invalid-pointer"
+    UseAfterFree = "use-after-free"
+    OutOfBounds = "out-of-bounds"
+    Misaligned = "misaligned"
+    WriteToConst = "write-to-const"
+    UninitUse = "uninit-use"
+    InvalidValue = "invalid-value"    ## a bool that is not 0 or 1, an enum outside of its values
+    DoubleFree = "double-free"
+    InvalidFree = "invalid-free"
+    BadCall = "bad-call"          ## a call through a wrong proc pointer, or one that a C function does not allow
+    DivByZero = "div-by-zero"
+    BadShift = "bad-shift"        ## shift by a negative amount or by the bit width or more
+    Unreachable = "unreachable"   ## falling off a proc that must return a value
+    StepLimit = "step-limit"
+    Overlap = "overlap"           ## memcpy inside one block
+    DataRace = "data-race"
+    Deadlock = "deadlock"         ## all threads wait for each other
+    LockOrder = "lock-order"      ## threads take locks in different orders, which can end in a deadlock
+    UnfinishedThread = "unfinished-thread"   ## the program ends before a thread it created
+    Leak = "leak"
+    Unsupported = "unsupported"
+
+  Pointer* = object
+    address*: uint64
+    prov*: AllocId
+
+  Scalar* = object
+    ## An integer, float, bool, char or pointer of up to 8 bytes. The memory model gives and takes the bytes as they
+    ## are, zero extended. In a register an integer is extended to 64 bits as its type says.
+    bits*: uint64    ## floats as their IEEE bits
+    prov*: AllocId   ## the allocation if this is, or came from, a pointer. In a register without `init` it can be
+                     ## negative, and then it says which bytes are known and where the others began, see partial.nim
+    init*: bool      ## false when any byte was uninitialised
+
+  Event* = enum
+    Allocated = "allocated", Freed = "freed"
+
+  Origin* = object
+    ## What happened to an allocation before the error, and where.
+    event*: Event
+    pos*: SrcPos
+    callers*: seq[SrcPos]    ## the calls that led there, the innermost first
+
+  FailureInfo = object
+    kindOf: ErrorKind
+    text: string
+    about: AllocId
+    detail: int32
+  FailureRef = ref FailureInfo
+  Failure* = nil FailureRef
+    ## The result of an operation. Nil when it succeeded, so the usual case costs nothing.
+
+template NoAlloc*: AllocId = AllocId(0)
+  ## A template, because the compiler makes a variable of a constant with a distinct type.
+
+template AnyAlloc*: AllocId = AllocId(0x7fffffff'i32)
+  ## Of a number computed from addresses of several allocations. An access looks for the allocation at its address.
+
+func `==`*(a, b: AllocId): bool {.borrow.}
+func `$`*(a: AllocId): string {.borrow.}
+
+proc noPos*(): SrcPos = SrcPos(file: "", line: 0'i32, col: 0'i32)
+
+proc libraryPart*(file: string): int =
+  ## Where `std/...` starts in the path of a file of the standard library, -1 for any other file. A few modules of
+  ## `std` use one from `src/lib` of Nimony, which counts too: `lib/nifcore.nim`.
+  const Tools = "/src/lib/"
+  let at = file.find("/lib/std/")
+  if at >= 0: return at + "/lib/".len
+  let tool = file.find(Tools)
+  result = -1
+  if tool >= 0 and fileExists(path(file.substr(0, tool) & "lib/std/system.nim")): result = tool + "/src/".len
+
+proc plural*(n: int; what: string): string =
+  ## "1 byte", "2 bytes"
+  result = $n & " " & what
+  if n != 1: result.add "s"
+
+proc nilPointer*(): Pointer {.inline.} = Pointer(address: 0'u64, prov: NoAlloc)
+proc `+`*(p: Pointer; n: int): Pointer {.inline.} = Pointer(address: p.address + cast[uint64](n), prov: p.prov)
+
+proc toPointer*(s: Scalar): Pointer {.inline.} = Pointer(address: s.bits, prov: s.prov)
+proc toScalar*(p: Pointer): Scalar {.inline.} = Scalar(bits: p.address, prov: p.prov, init: true)
+proc number*(x: int): Scalar {.inline.} = Scalar(bits: cast[uint64](x), prov: NoAlloc, init: true)
+proc unset*(): Scalar {.inline.} = Scalar(bits: 0'u64, prov: NoAlloc, init: false)
+
+func merged*(a, b: AllocId): AllocId {.noinline.} =
+  ## Of a number computed from two others.
+  if b == NoAlloc or a == b: a
+  elif a == NoAlloc: b
+  else: AnyAlloc
+
+func difference*(a, b: AllocId): AllocId {.noinline.} =
+  ## The distance of two addresses in one allocation is a plain number.
+  if a == b and a != AnyAlloc: NoAlloc else: merged(a, b)
+
+proc ok*(): Failure {.inline.} = nil
+
+proc failure*(kind: ErrorKind; msg: string; id = NoAlloc; detail = 0'i32): Failure {.noinline.} =
+  ## `id`: the allocation it is about, or `NoAlloc`. `detail`: for `UninitUse` the `Site` where the bytes without a
+  ## value began, or 0. For `InvalidValue` the offset of the value.
+  FailureRef(kindOf: kind, text: msg, about: id, detail: detail)
+
+proc failed*(f: Failure): bool {.inline.} = f != nil
+
+proc kind*(f: Failure): ErrorKind =
+  if f != nil: f.kindOf else: NullAccess
+
+proc msg*(f: Failure): string =
+  if f != nil: f.text else: ""
+
+proc detail*(f: Failure): int32 =
+  if f != nil: f.detail else: 0'i32
+
+proc alloc*(f: Failure): AllocId =
+  if f != nil: f.about else: NoAlloc
