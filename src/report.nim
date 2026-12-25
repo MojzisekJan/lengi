@@ -94,7 +94,8 @@ const
       "program with `quit`.",
     Leak: "the program cannot reach this block any more. Free it on every way out, or let a ref, seq or =destroy " &
       "hook own it.",
-    Unsupported: "this is a limit of lengi and says nothing about your program. See the limits in doc/guide.md."]
+    Unsupported: "this is a limit of lengi and says nothing about your program. Other code for lengi can be " &
+      "chosen with `when defined(lengi)`. See the limits in doc/guide.md."]
 
   CycleHelp* = "reference counting never frees refs that refer to each other. Set one of these fields to nil when " &
     "the objects are no longer needed, or declare it {.cursor.} if another ref keeps its target alive for as long " &

@@ -3,7 +3,8 @@
 ## process and time passes for both, so waits take real time, see `forked` in `threads.nim`.
 ##
 ## An error in a child is printed by the child. It leaves the kind in memory that all these processes share, so
-## that the first one does not end as if all was well.
+## that the first one does not end as if all was well. The memory is a file, whose name is in the environment. So it also
+## works for a program that starts itself again and gets a new lengi.
 
 import std / os
 from std / posix / posix import CCharArray
@@ -18,19 +19,23 @@ type
     ## The processes that belong to this run.
     children: seq[int32]            ## of this process, that may still run
     shells: seq[Shell]              ## of `system`, one for each thread that waits
-    childFinding: nil ptr int32     ## shared by all of them, nil before the first fork
+    childFinding: nil ptr int32     ## shared by all of them, nil before the first one is started
+    sharedFile: string              ## with this memory, "" if another process removes it or there is none
     isChild*: bool
 
   Restart* = object
     ## How to start lengi with the same program once more, for a program that starts itself.
     options*: seq[string]
     dir*: string                    ## of the Leng files, as a whole path
+    isAgain*: bool                  ## this lengi was started that way
 
 const
   PollTime = 1_000_000'i64          ## nanoseconds until a waiting parent looks again
   NoHang = 1'i32
   ReadWrite = 3'i32
   SharedAnonymous = int32(MapAnonymous or 1)
+  SharedFile = 1'i32
+  OpenReadWrite = 2'i32
 
 proc hostFork(): int32 {.importc: "fork", header: "<unistd.h>".}
 proc hostWait(pid: int32; status: var int32; options: int32): int32 {.importc: "waitpid", header: "<sys/wait.h>".}
@@ -49,7 +54,62 @@ proc hostMmap(address: nil pointer; size: uint; prot, flags, fd: int32; offset: 
 proc hostExit(code: int32) {.importc: "exit", header: "<stdlib.h>".}
 proc hostExitNow(code: int32) {.importc: "_exit", header: "<unistd.h>".}
 
-proc initFamily*(): Family = Family(children: @[], shells: @[], childFinding: nil, isChild: false)
+proc hostMkstemp(path: pointer): int32 {.importc: "mkstemp", header: "<stdlib.h>".}
+proc hostOpen(path: cstring; flags: int32): int32 {.importc: "open", header: "<fcntl.h>".}
+proc hostClose(fd: int32): int32 {.importc: "close", header: "<unistd.h>".}
+proc hostUnlink(path: cstring): int32 {.importc: "unlink", header: "<unistd.h>".}
+proc hostFtruncate(fd: int32; n: int): int32 {.importc: "ftruncate", header: "<unistd.h>".}
+proc hostSetenv(name, value: cstring; overwrite: int32): int32 {.importc: "setenv", header: "<stdlib.h>".}
+
+proc hostGetenv(name: cstring): unchecked cstring {.importc: "getenv", header: "<stdlib.h>".}
+
+proc nameOfShared(): string =
+  ## `getEnv` of the standard library does not see what `setenv` has changed.
+  var name = SharedName
+  let value = hostGetenv(name.toCString)
+  result = if value == nil: "" else: $cast[cstring](value)
+
+proc initFamily*(): Family = Family(children: @[], shells: @[], childFinding: nil, sharedFile: "", isChild: false)
+
+proc sharedMemory(fd, flags: int32): nil ptr int32 =
+  let p = hostMmap(nil, 4096'u, ReadWrite, flags, fd, 0)
+  result = if cast[int](p) == -1: nil else: cast[nil ptr int32](p)
+
+proc memoryOfStarter(): nil ptr int32 =
+  ## What the lengi that started this one shares.
+  result = nil
+  var path = nameOfShared()
+  if path.len == 0: return
+  let fd = hostOpen(path.toCString, OpenReadWrite)
+  if fd < 0'i32: return
+  result = sharedMemory(fd, SharedFile)
+  discard hostClose(fd)
+
+proc share(family: var Family; again: Restart): bool =
+  ## Before another process is started.
+  if family.childFinding == nil and again.isAgain: family.childFinding = memoryOfStarter()
+  if family.childFinding == nil:
+    var path = "/tmp/lengi-XXXXXX"
+    let fd = hostMkstemp(cast[pointer](path.toCString))
+    if fd >= 0'i32:
+      if hostFtruncate(fd, 4096) == 0'i32: family.childFinding = sharedMemory(fd, SharedFile)
+      discard hostClose(fd)
+      if family.childFinding == nil: discard hostUnlink(path.toCString)
+      else:
+        family.sharedFile = path
+        var name = SharedName
+        discard hostSetenv(name.toCString, path.toCString, 1'i32)
+  if family.childFinding == nil: family.childFinding = sharedMemory(-1'i32, SharedAnonymous)
+  result = family.childFinding != nil
+
+proc finish*(family: var Family) =
+  ## In the first process.
+  if family.sharedFile.len > 0: discard hostUnlink(family.sharedFile.toCString)
+  family.sharedFile = ""
+
+proc noteForStarter*(finding: int) =
+  let shared = memoryOfStarter()
+  if shared != nil: shared[] = int32(finding)
 
 proc noteFinding*(family: Family; finding: int) =
   let shared = family.childFinding
@@ -65,13 +125,10 @@ proc leave*(code: int; atOnce: bool) =
   if atOnce: hostExitNow int32(code)
   hostExit int32(code)
 
-proc fork(family: var Family; t: var Threads; h: Host; code: var int): Failure =
+proc fork(family: var Family; t: var Threads; h: Host; again: Restart; code: var int): Failure =
   if sharesMemory(h): return failure(Unsupported, "fork with memory that is mapped with MAP_SHARED")
   if hasTimers(t): return failure(Unsupported, "fork with a timerfd")
-  if family.childFinding == nil:
-    let p = hostMmap(nil, 4096'u, ReadWrite, SharedAnonymous, -1'i32, 0)
-    if cast[int](p) == -1: return failure(Unsupported, "no memory for fork")
-    family.childFinding = cast[nil ptr int32](p)
+  if not share(family, again): return failure(Unsupported, "no memory for fork")
   let pid = hostFork()
   code = int(pid)
   result = ok()
@@ -139,7 +196,7 @@ proc isLengi(path: var Buffer): bool =
 
 proc withLengi(args: seq[Buffer]; again: Restart): seq[Buffer] =
   ## For the program its own file is lengi. Its arguments come after those that start lengi.
-  result = @[cString("lengi")]
+  result = @[cString("lengi"), cString("--again")]
   for option in again.options: result.add cString(option)
   result.add cString(again.dir)
   for i in 1 ..< args.len: result.add args[i]
@@ -172,6 +229,7 @@ proc exec(m: Machine; h: Host; f: CFn; a: Regs; n: int; again: Restart; code: va
   if not result.failed and hasEnv and a[2].bits != 0'u64: result = fetchStrings(m, toPointer(a[2]), env)
   if result.failed: return
   if isLengi(path): args = withLengi(args, again)
+  if hasEnv: env.add cString(SharedName & "=" & nameOfShared())
   var argList = pointers(args)
   var envList = pointers(env)
   let argv = cast[CCharArray](addr argList[0])
@@ -191,7 +249,7 @@ proc startShell(command: var Buffer): int32 =
     hostExitNow 127'i32
 
 proc system(family: var Family; t: var Threads; m: Machine; h: Host; a: Regs; now: int64; code: var int;
-            act: var Action): Failure =
+            act: var Action; again: Restart): Failure =
   ## The first try starts the shell, the others ask whether it has ended. A signal does not end the wait.
   result = ok()
   code = 1
@@ -204,6 +262,7 @@ proc system(family: var Family; t: var Threads; m: Machine; h: Host; a: Regs; no
     var command: Buffer = @[]
     result = fetchCString(m, toPointer(a[0]), command)
     if result.failed: return
+    discard share(family, again)
     let pid = startShell(command)
     code = int(pid)
     if pid < 0'i32: return
@@ -223,12 +282,12 @@ proc processCall*(family: var Family; t: var Threads; s: Signals; m: Machine; h:
   if result.failed: return
   var code = 0
   case f
-  of FnFork: result = fork(family, t, h, code)
+  of FnFork: result = fork(family, t, h, again, code)
   of FnWaitpid: result = wait(family, t, m, a, h.elapsed, code, act)
   of FnWait4:
     if a[3].bits != 0'u64: return failure(Unsupported, "wait4 with a place for the used resources")
     result = wait(family, t, m, a, h.elapsed, code, act)
-  of FnSystem: result = system(family, t, m, h, a, h.elapsed, code, act)
+  of FnSystem: result = system(family, t, m, h, a, h.elapsed, code, act, again)
   of FnExecve, FnExecv, FnExecvp, FnExecvpe, FnExecl, FnExeclp: result = exec(m, h, f, a, n, again, code)
   of FnKill: result = kill(family, s, int32Of(a[0]), int32Of(a[1]), code)
   of FnRaise: result = kill(family, s, cGetpid(), int32Of(a[0]), code)

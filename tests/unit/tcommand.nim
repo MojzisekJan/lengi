@@ -270,6 +270,9 @@ let nested = @[askedAbout("<limits.h>", "INT_MAX"),
 let nestedAnswers = ask(nested, "nimcache")
 check "question beside a header with a missing include", nestedAnswers.answerTo(nested[0]).values == @[2147483647'i64], true
 check "header with a missing include", nestedAnswers.answerTo(nested[1]).problem.contains("no_such_inner.h"), true
+check "error in a copy of the program", linesOf(Folder & "/start_again.nim", "", ["lengi: "]),
+  "lengi: error: out-of-bounds: 8-byte read at offset 16 of heap block of 16 bytes\n" &
+  "lengi: a child process ended with a report\n"
 discard reported("tests/bad/deadlock_order.nim")
 let direct = try: readFile(Err) except: ""
 check "lengi in lengi", linesOf("src/lengi.nim nimcache/lengi/deadlock_order-*/c/*/", "--leaks", [""]).strip, direct.strip

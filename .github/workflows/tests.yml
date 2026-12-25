@@ -1,6 +1,12 @@
 name: tests
 
-on: workflow_dispatch
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 4 * * *"   # with the newest Nimony
 
 permissions:
   contents: read
@@ -10,17 +16,26 @@ env:
 
 jobs:
   tests:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
+
+      - name: Choose the newest Nimony
+        if: github.event_name == 'schedule'
+        run: echo "NIMONY_COMMIT=$(git ls-remote https://github.com/nim-lang/nimony.git HEAD | cut -c1-7)" >> "$GITHUB_ENV"
 
       - name: Restore Nimony
         id: nimony
         uses: actions/cache@v5
         with:
           path: nimony
-          key: nimony-${{ runner.os }}-${{ env.NIMONY_COMMIT }}
+          key: nimony-${{ matrix.os }}-${{ env.NIMONY_COMMIT }}
 
       - name: Install Nim
         if: steps.nimony.outputs.cache-hit != 'true'

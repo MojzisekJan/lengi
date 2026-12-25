@@ -2,7 +2,7 @@
 ##
 ## Pointers are simulated, so buffers are copied into host memory for the call and back.
 
-import std / [tables, syncio]
+import std / [strutils, tables, syncio]
 import platform, values, memory, code, cnames, messages, transfer, cmath, arithmetic, printf
 
 type
@@ -524,11 +524,13 @@ proc cStrings*(m: Machine; list: seq[string]): Pointer =
   discard storeScalar(m.mem, q, 8, 8, number(0))
 
 proc environment(): seq[string] =
+  ## Without what lengi has put there for itself.
   result = @[]
   let list = hostEnvironment()
   var i = 0
   while list[i] != nil:
-    result.add $cast[cstring](list[i])
+    let entry = $cast[cstring](list[i])
+    if not entry.startsWith(SharedName & "="): result.add entry
     inc i
 
 proc variable(m: Machine; name: Pointer; dest: var Scalar): Failure =

@@ -42,10 +42,10 @@ lengi test [options] FOLDER
 
 A `.nim` file is compiled first. The compiled files are written to `nimcache/lengi/` in the current folder. `DIR` is a folder with the `*.c.nif`
 files of a program that is already compiled. The default allocator is not supported, so such a program must be
-compiled with `-d:useMimalloc`:
+compiled with `-d:useMimalloc`. The name [`lengi`](#unsupported) is defined as in the first case:
 
 ```
-nimony c -d:useMimalloc --nimcache:nimcache scores.nim
+nimony c -d:useMimalloc -d:lengi --nimcache:nimcache scores.nim
 lengi nimcache/c/scoif5d3u        # the folder of the main module
 ```
 
@@ -694,6 +694,17 @@ lengi: error: unsupported: emit
   called from unsupported.nim(4, 1) in the top level of unsupported.nim
 ```
 
+When lengi compiles a program, the name `lengi` is defined. A part that lengi cannot run can have a second version for it:
+
+```nim
+when defined(lengi):
+  proc checksum(p: ptr UncheckedArray[uint8]; n: int): uint32 = slowChecksum(p, n)
+else:
+  proc checksum(p: ptr UncheckedArray[uint8]; n: int): uint32 {.importc: "crc32_simd".}
+```
+
+A program that is given as a folder of Leng files needs `-d:lengi` in its own compile command.
+
 ## C headers
 
 A program can import a struct from a C header and declare only some of its fields. If a program uses such structs, or constants
@@ -987,7 +998,7 @@ reports use the names and lines of the Nim source, and a run with threads can be
   take real time. An error in a child is printed, and the exit code of the first process is 101 as well. A program that the
   child starts with a function such as `execve` or `execvp` is not checked, unless it is the same program again. `fork`
   with shared memory or a timerfd and handlers with `SA_SIGINFO` are not supported.
-- `paramStr(0)` is the name of the source file. A program that uses it to start itself again fails.
+- `paramStr(0)` is the name of a small script in the folder of the compiled files. With it a program can start itself again, and the copy is checked as well.
 - A single run can miss a misaligned access inside a byte array, because the address is aligned by chance.
   `--many-seeds:2` finds it if the offset is fixed.
 - Blocks have exactly the requested size, and the addresses of freed memory are never used again. Code that depends on either

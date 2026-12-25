@@ -6,6 +6,8 @@ const FusesProducts* = defined(macosx)
   ## clang computes `a * b + c` with one rounding if the processor can. GCC does not for the plain x86-64.
 
 const Inet4* = 2'i32                   ## `AF_INET`
+const SharedName* = "LENGI_FOUND"
+  ## The variable of the environment with the file in which a child leaves what lengi has found.
 
 type
   ClockKind* = enum

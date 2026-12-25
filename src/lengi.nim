@@ -35,7 +35,7 @@ lengi test [options] FOLDER
   free, access out of bounds, uninitialised or invalid values, misaligned access,
   data races, deadlocks, locks taken in different orders, and others.
   Only code that runs is checked. A normal run without an error adds no output.
-  DIR is a folder with *.c.nif files, made by `nimony c -d:useMimalloc`.
+  DIR is a folder with *.c.nif files, made by `nimony c -d:useMimalloc -d:lengi`.
   test runs every program FOLDER/t*.nim and shows the output of those that fail.
 
   Usual steps: lengi prog.nim, correct the error, repeat until there is none. Then
@@ -96,7 +96,7 @@ proc compile(source, compiler, options: string; dir: var string): string =
   except: return "cannot create the folder " & cache & " here, start lengi in a folder with write permission"
   let log = cache & "/compile.log"
   # The allocator of the default build is not known to lengi. This one calls plain C functions.
-  let cmd = quoteShell(compiler) & " c -d:useMimalloc" & options & " --nimcache:" & quoteShell(cache) & " " &
+  let cmd = quoteShell(compiler) & " c -d:useMimalloc -d:lengi" & options & " --nimcache:" & quoteShell(cache) & " " &
             quoteShell(source) & " > " & quoteShell(log) & " 2>&1"
   let code = execShellCmd(cmd)
   if code == NotFound or code == NotExecutable:
@@ -122,6 +122,7 @@ proc complain(msg: string): int =
 
 proc refuse(msg: string): Ending = Ending(code: complain(msg), finding: NothingFound)
 
+proc cChmod(path: cstring; mode: uint32): int32 {.importc: "chmod", header: "<sys/stat.h>".}
 proc cFork(): int32 {.importc: "fork", header: "<unistd.h>".}
 proc cWait(pid: int32; status: var int32; options: int32): int32 {.importc: "waitpid", header: "<sys/wait.h>".}
 proc cOpen(path: cstring; flags: int32): int32 {.importc: "open", header: "<fcntl.h>".}
@@ -319,7 +320,8 @@ proc parseOption(a: string; s: var Settings): bool =
   elif a == "--color:auto": s.opts.style.color = AutoColor
   elif a == "--color:always": s.opts.style.color = AlwaysColor
   elif a == "--color:never": s.opts.style.color = NoColor
-  # these two come only from `enterSandbox`
+  # these come only from `launcher` and `enterSandbox`
+  elif a == "--again": s.opts.restart.isAgain = true
   elif a.startsWith("--program-name:"): s.name = a.substr("--program-name:".len)
   elif a.startsWith("--verdict:"):
     var file = 0
@@ -332,7 +334,23 @@ proc parseOption(a: string; s: var Settings): bool =
       if a.startsWith(name): result = parseNumber(":" & a.substr(name.len), 0, s.opts.maxHeap)
   else: result = false
 
-proc enterSandbox(dir: string; args: seq[string]; s: Settings): string =
+proc launcher(target, dir: string; options: seq[string]): string =
+  ## A file that runs the program in lengi, for a program that starts itself again. Returns "" if it cannot be written or
+  ## if the folder is not one that the compiler has made.
+  if not fileExists(wholePath(dir) & ".final.build.nif"): return ""
+  result = dir & "/start"
+  try:
+    createDir(paths.path(result))
+    result.add "/" & (if target.endsWith(".nim"): splitFile(target).name else: extractFilename(wholePath(dir)))
+    var text = "#!/bin/sh\nexec " & quoteShell(getAppFilename()) & " --again"
+    for option in options: text.add " " & quoteShell(option)
+    text.add " " & quoteShell("--program-name:" & result) & " " & quoteShell(wholePath(dir)) & " \"$@\"\n"
+    let known = try: readFile(result) except: ""
+    if known != text: writeFile(result, text)
+  except: return ""
+  if cChmod(result.toCString, 0o755'u32) != 0'i32: result = ""
+
+proc enterSandbox(target, dir: string; args: seq[string]; s: Settings): string =
   ## Comes back only if it fails. The compiler has finished, it needs to write.
   let whole = wholePath(dir)
   var command = s.passed
@@ -343,7 +361,7 @@ proc enterSandbox(dir: string; args: seq[string]; s: Settings): string =
   command.add whole
   for i in 1 ..< args.len: command.add args[i]
   let writable = if s.writable.len > 0: wholePath(s.writable) else: ""
-  result = restartInSandbox(command, writable, @[whole, parentDir(wholePath(args[0]))])
+  result = restartInSandbox(command, writable, @[whole, parentDir(wholePath(target))])
 
 proc runTarget(target: string; args: seq[string]; s: Settings): Ending =
   var dir = target
@@ -351,7 +369,11 @@ proc runTarget(target: string; args: seq[string]; s: Settings): Ending =
     if not fileExists(target): return refuse("no file " & target)
     let problem = compile(target, s.compiler, s.compileOptions, dir)
     if problem.len > 0: return refuse(problem)
-  if s.sandbox: return refuse(enterSandbox(dir, args, s))
+  var named = args
+  if s.name.len == 0:
+    let start = launcher(target, dir, s.opts.restart.options)
+    if start.len > 0: named[0] = start
+  if s.sandbox: return refuse(enterSandbox(target, dir, named, s))
   let p = newProgram()
   let problem = loadProgram(p, dir)
   if problem.len > 0:
@@ -360,8 +382,9 @@ proc runTarget(target: string; args: seq[string]; s: Settings): Ending =
   askHeaders p, dir, isKnownConstant
   var opts = s.opts
   opts.restart.dir = wholePath(dir)
-  if s.seeds > 0: result = runSeeds(p, args, opts, s.seeds)
-  else: result = run(p, args, opts)
+  opts.restart.options.add "--program-name:" & named[0]
+  if s.seeds > 0: result = runSeeds(p, named, opts, s.seeds)
+  else: result = run(p, named, opts)
 
 proc testFiles(folder: string; files: var seq[string]): string =
   ## In the order of their names. Returns "" or the error message.
@@ -413,7 +436,7 @@ proc main(): int =
   var s = Settings(opts: Options(leaks: false, track: Track(heapBlock: 0, name: "", offset: -1), maxSteps: 0'i64,
                                   seed: 0, maxHeap: 0,
                                  style: Style(json: false, color: AutoColor),
-                                 restart: Restart(options: @[], dir: "")),
+                                 restart: Restart(options: @[], dir: "", isAgain: false)),
                    verdict: -1'i32, seeds: 0, compiler: getEnv("NIMONY", "nimony"), compileOptions: "", sandbox: false,
                    writable: "", name: "", passed: @[], help: false, version: false)
   var targets: seq[string] = @[]
@@ -422,7 +445,8 @@ proc main(): int =
     let a = paramStr(i)
     if a.startsWith("-") and (testing or targets.len == 0):
       if not parseOption(a, s): return complain("cannot use the option " & a & ", see lengi --help")
-      if not a.startsWith("--many-seeds:") and not a.startsWith("--sandbox") and not a.startsWith("--verdict:"):
+      if not a.startsWith("--many-seeds:") and not a.startsWith("--sandbox") and not a.startsWith("--verdict:") and
+          a != "--again" and not a.startsWith("--program-name:"):
         s.opts.restart.options.add a
     elif a == "test" and targets.len == 0 and not testing: testing = true
     else: targets.add a

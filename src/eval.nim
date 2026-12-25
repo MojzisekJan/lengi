@@ -1890,11 +1890,14 @@ proc endProcess(vm: var Vm; ending: Ending): Ending =
   let found = ending.finding != NothingFound
   if vm.family.isChild:
     if found: noteFinding vm.family, ord(ending.finding)
+    if found and vm.opts.restart.isAgain: noteForStarter ord(ending.finding)
     leave ending.code, vm.host.atOnce
   let ofChild = Finding(findingOfChild(vm.family))
   if not found and ofChild != NothingFound:
     writeMessage "lengi: a child process ended with a report\n"
     result = endingWith(ofChild)
+  if vm.opts.restart.isAgain and result.finding != NothingFound: noteForStarter ord(result.finding)
+  finish vm.family
 
 proc run*(prog: Program; args: seq[string]; opts: Options): Ending =
   let regs = cMalloc(RegCount * sizeof(Scalar))
