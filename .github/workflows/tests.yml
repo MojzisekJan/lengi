@@ -3,13 +3,19 @@ name: tests
 on:
   push:
     branches: [main]
+    paths-ignore: ["**.md", license.txt]
   pull_request:
+    paths-ignore: ["**.md", license.txt]
   workflow_dispatch:
   schedule:
     - cron: "17 4 * * *"   # with the newest Nimony
 
 permissions:
   contents: read
+
+concurrency:
+  group: tests-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   NIMONY_COMMIT: 6ad2c13
@@ -37,12 +43,17 @@ jobs:
           path: nimony
           key: nimony-${{ matrix.os }}-${{ env.NIMONY_COMMIT }}
 
-      - name: Install Nim
+      - name: Build Nim
         if: steps.nimony.outputs.cache-hit != 'true'
-        uses: jiro4989/setup-nim-action@v2
-        with:
-          nim-version: '2.4.2'
-          repo-token: ${{ github.token }}
+        shell: bash
+        run: |
+          git clone --quiet --depth 1 --branch v2.4.2 https://github.com/nim-lang/Nim.git "$RUNNER_TEMP/nim"
+          cd "$RUNNER_TEMP/nim"
+          . ci/funs.sh
+          nimBuildCsourcesIfNeeded
+          bin/nim c --noNimblePath --skipUserCfg --skipParentCfg --hints:off koch
+          ./koch boot -d:release --hints:off
+          echo "$RUNNER_TEMP/nim/bin" >> "$GITHUB_PATH"
 
       - name: Build Nimony
         if: steps.nimony.outputs.cache-hit != 'true'

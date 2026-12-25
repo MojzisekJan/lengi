@@ -191,7 +191,7 @@ proc mapMemory(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure =
   if p.address == 0'u64: return
   dest = toScalar(p)
   if not isFile and (flags and MapShared) != 0: h.sharesPages = true
-  result = fillBytes(m.mem, p, size, 0'u8)
+  if (a[2].bits and 0xffffffff'u64) != 0'u64: result = fillBytes(m.mem, p, size, 0'u8)   # else nothing can be read
   if not result.failed and got > 0: result = put(m, p, content, got)
   if (a[2].bits and uint64(ProtWrite)) == 0'u64: freeze(m.mem, p)
   elif isFile and (flags and MapShared) != 0:
@@ -266,6 +266,7 @@ proc heapRealloc*(m: Machine; p: Pointer; size: int; site: Site; dest: var Scala
   if min(old, size) > 0:
     result = copyBytes(m.mem, q, p, min(old, size))
     if result.failed: return
+    countCopy m.mem, site, q, min(old, size)
   result = heapFree(m, p, site)
 
 proc heapSize*(m: Machine; p: Pointer; dest: var Scalar): Failure =
@@ -708,7 +709,10 @@ proc callExtern*(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Sca
   ## The `case` has no `else`, so that the compiler finds a function that was forgotten here.
   result = ok()
   case f
-  of FnMemcpy, FnMemmove, FnMemset, FnMemcmp, FnMemchr: result = blockCall(m, f, a, dest)
+  of FnMemcpy, FnMemmove:
+    result = blockCall(m, f, a, dest)
+    countCopy m.mem, h.site, toPointer(a[0]), cast[int](a[2].bits)
+  of FnMemset, FnMemcmp, FnMemchr: result = blockCall(m, f, a, dest)
   of FnStrlen: result = cLength(m, toPointer(a[0]), dest)
   of FnPrintf, FnDprintf, FnSprintf, FnSnprintf, FnPuts, FnPutchar, FnFflush: result = printCall(m, h, f, a, n, dest)
   of FnPopcount .. FnBswap64: result = bitCall(f, a[0].bits, dest)

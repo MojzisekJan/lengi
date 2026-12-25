@@ -107,7 +107,7 @@ proc threadVarHelp*(name: string; pos: SrcPos): string =
     " had this block when its thread ended, and Nimony does not destroy thread variables. " &
     (if ofLibrary: "The program cannot free it." else: "Empty it or set it to nil before the thread ends.")
 
-proc shortFile(file: string): string =
+proc shortFile*(file: string): string =
   ## `std/syncio.nim` for a file of the standard library.
   file.substr(max(libraryPart(file), 0))
 
@@ -187,7 +187,7 @@ proc show*(pos: SrcPos): string =
   if pos.file.len == 0: "?"
   else: shortFile(pos.file) & "(" & $pos.line & ", " & $pos.col & ")"
 
-proc sourceLine(pos: SrcPos; dest: var string): bool =
+proc sourceLine*(pos: SrcPos; dest: var string): bool =
   ## False when the file cannot be read or has no such line.
   if pos.file.len == 0 or pos.line < 1'i32: return false
   var text = ""
@@ -369,7 +369,7 @@ proc text*(r: Report; color: bool): string =
   if r.heapBlock > 0 and not r.showsHistory: result.add "  see its history with --track:" & $r.heapBlock & "\n"
   result.add "  " & cyan(p, "help:") & " " & helpOf(r) & "\n"
 
-proc addJson(s: var string; value: string) =
+proc addJson*(s: var string; value: string) =
   const Hex = "0123456789abcdef"
   s.add '"'
   for c in value:

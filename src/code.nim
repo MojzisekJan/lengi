@@ -5,7 +5,7 @@
 ## registers hold the address.
 
 import std / tables
-import values, memory, modules, layout
+import values, memory, modules, layout, hooks
 
 type
   TyKind* = enum
@@ -121,6 +121,7 @@ type
 
   InlinedCall* = object
     call*: Cursor
+    place*: Cursor              ## the node of the replaced call, which may be in the library
     outer*: int32               ## the call that this one was inlined with, or -1
     site*: Site                 ## of the call, `NoSite` in the library or before it is `known`
     known*: bool
@@ -177,6 +178,7 @@ type
     globals*: Table[SymId, GlobalVar]
     globalIds*: seq[Pointer]    ## the memory of all globals
     environ*: Pointer          ## the C variable of this name
+    hooks*: HookMap            ## for `--costs`
     notesTouches*: bool        ## fill `touches`
     touches*: seq[Touch]
     trackName*: string         ## of the variables for `--track`, or ""
@@ -238,6 +240,7 @@ proc instr*(op: Op; a, b, c: int32; imm: int64 = 0'i64; k = 0'u8; x = 0'i16): In
 proc newMachine*(prog: Program; seed: int): Machine =
   Machine(prog: prog, layout: initLayout(prog), mem: initMemory(seed), heapRoom: -1, procs: @[],
           procIds: initTable[SymId, int32](), globalIds: @[], environ: nilPointer(),
+          hooks: initHookMap(),
           notesTouches: false, touches: @[], trackName: "",
           procOfAlloc: initTable[int32, int32](),
           globals: initTable[SymId, GlobalVar](), threadVars: @[], strings: initTable[string, Pointer](),

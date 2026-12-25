@@ -375,10 +375,30 @@ proc testAnyAlloc() =
   fine m.release(Pointer(address: b.address, prov: AnyAlloc), HeapBlock, pos(1)), "free"
   fails m.loadScalar(open, 8, 8, s), UseAfterFree, "8-byte read of released heap block b of 16 bytes"
 
+proc testCosts() =
+  ## Two blocks from one place, only one of them is read.
+  var m = initMemory()
+  countCosts m
+  let site = newSite(m, "", SrcPos(file: "a.nim", line: 7'i32, col: 1'i32))
+  let a = m.allocate(16, 8, HeapBlock, site)
+  let b = m.allocate(16, 8, HeapBlock, site)
+  var s = unset()
+  fine m.storeScalar(a, 8, 8, number(5)), "store into an unread block"
+  fine m.copyBytes(b, a, 8), "copy between unread blocks"
+  fine m.fillBytes(b + 8, 8, 1'u8), "fill an unread block"
+  fails m.storeScalar(b + 16, 8, 8, number(5)), OutOfBounds, "8-byte write at offset 16 of heap block of 16 bytes"
+  check heapInUse(m) == 32, "unread blocks are in use"
+  fine m.loadScalar(a, 8, 8, s), "load"
+  check s.bits == 5'u64, "the value"
+  fine m.release(a, HeapBlock, site), "free"
+  fine m.release(b, HeapBlock, site), "free unread"
+  let costs = m.costs()
+  check costs.len == 1 and costs[0][1].blocks == 2 and costs[0][1].bytes == 32 and costs[0][1].unread == 1, "costs"
+
 proc testTracked() =
   ## The history of the second heap block.
   var m = initMemory()
-  m.track = 2
+  trackBlock m, 2, -1
   let a = m.block0(16, "a")
   let v = m.variable(16)
   check m.event.kind == NoEvent, "another block"
@@ -462,8 +482,7 @@ proc testOrigins() =
 
 proc testTrackedPlace() =
   var m = initMemory()
-  m.track = 1
-  m.trackOffset = 8
+  trackBlock m, 1, 8
   let a = m.block0(24, "a")
   let v = m.variable(16)
   check m.event.kind == NoEvent, "no history"
@@ -655,6 +674,7 @@ testUninit()
 testPointers()
 testAnyAlloc()
 testTracked()
+testCosts()
 testCallers()
 testTrackedPlace()
 testOrigins()

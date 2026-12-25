@@ -8,7 +8,7 @@ and freed.
 
 The idea comes from [Miri](https://github.com/rust-lang/miri), the interpreter that finds undefined behaviour in Rust programs.
 lengi follows its memory model, where a pointer remembers which allocation it belongs to, and its way of repeating a thread
-order with a seed. The code is new and written in Nimony.
+order with a seed.
 
 It is intended for testing code with `ptr`, `addr`, `cast`, `alloc` or custom `=destroy` hooks. It finds:
 
@@ -101,8 +101,8 @@ tests/tparser.nim: ok
 ## Limits
 
 - Only code that runs is checked, so the result depends on the tests.
-- Programs run much slower, a simple loop about 20 times. Before each run the program is compiled, the first time this takes
-  several seconds.
+- Programs run much slower, a simple loop about 20 times and code with strings or tables 50 to 90 times. Before each run the
+  program is compiled, the first time this takes several seconds.
 - Only common C functions are supported. C files of the project, `emit` and `dlopen` are not.
 - The program has access to real files, unless `--sandbox` is used, which works only on Linux.
 

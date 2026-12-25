@@ -10,7 +10,7 @@ import "../compiler/src/lib" / intrinsics
 import values, memory, modules, code, symbols, expressions, lower, arithmetic, partial, builtins
 import cnames, transfer, externs, stdio, sockets, descriptors, threads, races, lockorder, processes, signals
 import leaks, messages, report
-import backwards
+import backwards, hooks, costs
 
 type
   Track* = object
@@ -22,6 +22,7 @@ type
   Options* = object
     leaks*: bool
     track*: Track
+    costs*: bool         ## print what the heap blocks of each source line cost
     maxSteps*: int64     ## 0: no limit. Counted are calls and jumps backwards.
     seed*: int           ## for the order in which threads run
     maxHeap*: int        ## in megabytes, 0: no limit. Above it `malloc` returns nil.
@@ -79,6 +80,8 @@ type
     writes: seq[Writes]
     other: Access        ## the access that a data race conflicts with
     endedVars: Table[int, int]   ## with `--leaks`: the thread variables of ended threads, by the blocks they had
+
+proc tracks*(t: Track): bool = t.heapBlock > 0 or t.name.len > 0
 
 const
   RegCount = 16 * 1024 * 1024
@@ -271,9 +274,10 @@ template noteEvent(at: int) {.untyped.} =
 
 proc loadFailure(vm: var Vm; pc: int; p: Pointer; size, align: int; dest: var Scalar): bool {.noinline.} =
   ## The slow way of a load. True when it failed.
-  let f = loadScalar(vm.m.mem, p, size, align, dest)
+  let f = loadNoted(vm.m.mem, p, size, align, dest)
   result = f.failed
   if result: discard stop(vm, pc, f)
+  else: noteEvent pc
 
 proc storeFailure(vm: var Vm; pc: int; p: Pointer; size, align: int; v: Scalar): bool {.noinline.} =
   let f = storeScalar(vm.m.mem, p, size, align, v)
@@ -288,6 +292,7 @@ proc setWatch(vm: var Vm) {.inline.} =
 
 proc accessName(vm: Vm): string =
   ## Of `other`: "atomic write by thread 1"
+  if vm.other.allocates: return "allocation by " & threadName(int(vm.other.thread))
   result = if vm.other.atomic: "atomic " else: ""
   result.add (if vm.other.write: "write" else: "read") & " by " & threadName(int(vm.other.thread))
 
@@ -344,7 +349,7 @@ proc atomicCall(vm: var Vm; pc: int; op: IntrinsicOp; a: Regs; n, size: int; des
   let width = if op in {AtomicClearOp, AtomicTestAndSetOp}: 1 else: size
   let p = settled(vm.m.mem, toPointer(a[0]))
   var old = unset()
-  let valid = a[0].init and not loadScalar(vm.m.mem, p, width, width, old).failed
+  let valid = a[0].init and not loadNoted(vm.m.mem, p, width, width, old).failed
   result = callIntrinsic(vm.m, op, a, n, width, dest)
   if result.failed or not valid: return
   if op != AtomicLoadOp: beforeStore vm.threads.races, p, width, old
@@ -375,6 +380,7 @@ proc noteTransfer(vm: var Vm; pc: int; f: CFn; a: Regs; got: int): Failure {.noi
   of FnRead, FnRecv, FnRecvFrom: parts.add IoPart(place: toPointer(a[1]), size: got)
   of FnReadv, FnWritev:
     if a[2].bits <= MaxParts: fits = not loadParts(vm.m, toPointer(a[1]), int(a[2].bits), parts).failed
+    if fits: result = noteAccess(vm, pc, toPointer(a[1]), 16 * parts.len, false, false)
   of FnSendMsg:
     if loadMessageParts(vm.m, toPointer(a[1]), parts, fits).failed: fits = false
   else: discard
@@ -382,6 +388,16 @@ proc noteTransfer(vm: var Vm; pc: int; f: CFn; a: Regs; got: int): Failure {.noi
   for part in parts:
     if not result.failed: result = noteAccess(vm, pc, part.place, min(part.size, left), not sends, false)
     left = max(left - part.size, 0)
+
+proc notePoll(vm: var Vm; pc: int; a: Regs; done: bool): Failure =
+  ## The list of `poll`: the descriptors and events are read, the results are written when it is `done`.
+  result = ok()
+  let list = toPointer(a[0])
+  if a[1].bits > 1024'u64 or checkRead(vm.m.mem, list, 8 * int(a[1].bits), 4).failed: return
+  for i in 0 ..< int(a[1].bits):
+    if not result.failed:
+      result = if done: noteAccess(vm, pc, list + 8 * i + 6, 2, true, false)
+               else: noteAccess(vm, pc, list + 8 * i, 6, false, false)
 
 proc lockCall(vm: var Vm; pc: int; event: LockEvent; address, value: Scalar): Failure {.noinline.} =
   ## The program is in a proc of a lock of the standard library. `value` is the result of `tryAcquire`.
@@ -428,6 +444,9 @@ proc runPending(vm: var Vm; free: int): Outcome =
         result = initialise(vm, p, free)
         if result != Done: return
 
+proc noteNewBlock(vm: var Vm; pc: int; address: Scalar) {.noinline.} =
+  if address.bits != 0'u64: allocated vm.threads.races, vm.threads.current, toPointer(address), blockSite(vm, pc)
+
 proc heapCall(vm: var Vm; p: ProcPtr; args: Regs; pc: int; dest: var Scalar): Failure =
   let n = p.sig.params.len
   for i in 0 ..< n:
@@ -442,6 +461,7 @@ proc heapCall(vm: var Vm; p: ProcPtr; args: Regs; pc: int; dest: var Scalar): Fa
   of HeapFree: result = heapFree(vm.m, toPointer(last), heapSite(vm, pc))
   of HeapSize: result = heapSize(vm.m, toPointer(last), dest)
   of HeapRealloc: result = heapRealloc(vm.m, toPointer(args[n-2]), cast[int](last.bits), heapSite(vm, pc), dest)
+  if vm.watch and HeapOp(p.fn) in {HeapAlloc, HeapAlloc0, HeapRealloc} and not result.failed: noteNewBlock vm, pc, dest
 
 proc takeAggregates(vm: var Vm; p: ProcPtr; r: Regs; pc: int): Failure =
   ## The aggregate parameters arrive as addresses. The proc gets copies of those that `borrowParams` did not spare.
@@ -762,6 +782,8 @@ proc fileCall(vm: var Vm; fn: CCall; a: Regs; n, pc: int; dest: var Scalar; act:
   let sends = f in Senders
   result = ok()
   if vm.watch and sends and a[1].init and a[2].init: result = noteTransfer(vm, pc, f, a, 0)
+  let polls = vm.watch and f == FnPoll and a[0].init and a[1].init
+  if polls: result = notePoll(vm, pc, a, false)
   if result.failed: return
   if isIoCall(fn.id): result = ioCall(vm.threads, vm.m, vm.host, f, a, n, vm.host.elapsed, dest, act)
   elif f in {FnRead, FnReadv, FnWrite, FnWritev} and a[0].init and mustWait(vm.threads, f, a):
@@ -772,7 +794,7 @@ proc fileCall(vm: var Vm; fn: CCall; a: Regs; n, pc: int; dest: var Scalar; act:
     finished vm.threads
     if not result.failed: noteFile vm.threads, f, a, dest
   if vm.watch and not sends and act == Go and not result.failed:
-    result = noteTransfer(vm, pc, f, a, cast[int](dest.bits))
+    result = if polls: notePoll(vm, pc, a, true) else: noteTransfer(vm, pc, f, a, cast[int](dest.bits))
 
 proc otherProcess(vm: var Vm; f: CFn; a: Regs; n, pc: int; dest: var Scalar; act: var Action): Failure =
   var again = vm.opts.restart
@@ -787,6 +809,24 @@ proc waits(vm: Vm; id: int32): bool {.inline.} =
   ## The call may let another thread run.
   mayWait(id) or
     isFileCall(id) and vm.fixed == 0 and (vm.threads.alive > 1 or vm.threads.fromOutside or hasInner(vm.threads.files))
+
+proc noteLock(vm: var Vm; f: CFn; a: Regs; pc: int): Failure =
+  ## A lock is memory as well: its use counts as an atomic read, and its beginning and end as a write.
+  result = ok()
+  if not vm.watch: return
+  template touch(lock: Scalar; write: bool): Failure {.untyped.} =
+    if checkRead(vm.m.mem, toPointer(lock), 8, 1).failed: ok()   # the call reports it
+    else: noteAccess(vm, pc, toPointer(lock), 8, write, not write)
+  case f
+  of FnMutexInit, FnMutexDestroy, FnCondInit, FnCondDestroy, FnRwLockInit, FnRwLockDestroy:
+    result = touch(a[0], true)
+  of FnMutexLock, FnMutexTryLock, FnMutexUnlock, FnRwLockRead, FnRwLockTryRead, FnRwLockWrite, FnRwLockTryWrite,
+     FnRwLockUnlock, FnCondSignal, FnCondBroadcast:
+    result = touch(a[0], false)
+  of FnCondWait, FnCondTimedWait:
+    result = touch(a[0], false)
+    if not result.failed: result = touch(a[1], false)
+  else: discard
 
 proc blockingCall(vm: var Vm; fn: CCall; a: Regs; n, pc: int; dest: var Scalar; act: var Action): Failure =
   ## `n`: the number of arguments.
@@ -809,7 +849,9 @@ proc blockingCall(vm: var Vm; fn: CCall; a: Regs; n, pc: int; dest: var Scalar; 
   else:
     result = checkArgs(f, a, checkedArgCount(f))
     if result.failed: return
+    let raced = noteLock(vm, f, a, pc)     # before an unlock lets others go on
     result = threadCall(vm.threads, vm.m, vm.host, f, a, n, vm.host.elapsed, dest, act)
+    if raced.failed and not result.failed: result = raced
     if f == FnPthreadJoin: setWatch vm
 
 proc plainCall(vm: var Vm; id: int32; a: Regs; n, pc: int; dest: var Scalar): Failure =
@@ -822,7 +864,10 @@ proc plainCall(vm: var Vm; id: int32; a: Regs; n, pc: int; dest: var Scalar): Fa
   vm.m.notesTouches = CFn(id) notin {FnGetenv, FnSetenv, FnUnsetenv}   # a C library may have a lock for them
   result = callC(vm.m, vm.host, id, a, n, dest)
   vm.m.notesTouches = false
-  if not result.failed: result = noteTouches(vm, pc)
+  if result.failed: return
+  if CFn(id) in {FnMalloc, FnCalloc, FnRealloc, FnAlignedAlloc, FnMiMalloc, FnMiCalloc, FnMiRealloc}:
+    noteNewBlock vm, pc, dest
+  result = noteTouches(vm, pc)
 
 type
   AfterCall = enum
@@ -1447,6 +1492,7 @@ proc eventText(m: Machine; p: ProcPtr; pc: int; e: BlockEvent): string =
   of NoEvent, Written, Copied: result = ""
   of Allocated: result = "allocated"
   of Freed: result = "freed"
+  of Made, FirstRead: result = ""
   of Stored:
     result = ""
     let file = p.positions[positionIndex(m, p, pc)].pos.file
@@ -1467,6 +1513,47 @@ proc addPlaces(m: Machine; p: ProcPtr; pc: int; places: var seq[Place]) =
       places.add Place(pos: pos, inlinedFrom: noPos(), procName: "")
     i = p.inlinedCalls[int(i)].outer
   places[places.len - 1].procName = p.name
+
+proc libraryHook(m: Machine; pos: SrcPos): Hook =
+  if isLibrary(pos): hookAt(m.hooks, pos) else: NoHook
+
+proc hookAround(vm: var Vm; pc: int): Hook =
+  ## The innermost hook of the standard library that the instruction belongs to.
+  for i in countdown(vm.frames.len - 1, 0):
+    let p = vm.frames[i].p
+    let at = positionIndex(vm.m, p, if i == vm.frames.len - 1: pc else: max(vm.frames[i].pc - 1, 0))
+    result = libraryHook(vm.m, p.positions[at].pos)
+    var k = p.positions[at].inlined
+    while k >= 0'i32 and result == NoHook:
+      result = libraryHook(vm.m, posOf(vm.m.prog, p.inlinedCalls[int(k)].place))
+      k = p.inlinedCalls[int(k)].outer
+    if result != NoHook or not p.positions[at].userInLib: return
+  result = NoHook
+
+proc userFrame(vm: Vm; pc: int): int =
+  ## The innermost frame that runs code of the program, 0 if there is none.
+  result = vm.frames.len - 1
+  while result > 0:
+    let p = vm.frames[result].p
+    if not p.positions[positionIndex(vm.m, p, frameLine(vm, result, pc))].userInLib and not p.name.startsWith("="):
+      return
+    dec result
+
+proc frameLine(vm: Vm; frame, pc: int): int =
+  ## The instruction that the frame is at.
+  if frame == vm.frames.len - 1: pc else: max(vm.frames[frame].pc - 1, 0)
+
+proc countEvent(vm: var Vm; pc: int; e: BlockEvent) =
+  ## For `--costs`. To count references and to release a block is no use of its contents.
+  let p = vm.frames[vm.frames.len-1].p
+  let hook = hookAround(vm, pc)
+  if e.kind == Made:
+    # The hooks that the compiler makes have the position of the type. Their caller is the place that copies.
+    let frame = userFrame(vm, pc)
+    if frame < vm.frames.len - 1 and vm.frames[frame + 1].p.name.startsWith("="):
+      chargeTo vm.m.mem, e.id, userSite(vm.m, vm.frames[frame].p, frameLine(vm, frame, pc))
+    if hook == CopyHook: countContents vm.m.mem, e.id
+  elif hook == DestroyHook or countsReferences(p.positions[positionIndex(vm.m, p, pc)].pos.file): hide vm.m.mem, e.id
 
 proc placeText(vm: Vm; address: Pointer): string =
   ## As in `--track:PLACE`, "" if it has no name there.
@@ -1612,11 +1699,14 @@ proc keepWrite(vm: var Vm; site: Site; line: string) =
   vm.writes[at].last.add line
 
 proc showEvent(vm: var Vm; pc: int) {.noinline.} =
-  ## Something happened to the tracked block or variable.
+  ## Something happened to the tracked block or variable, or to any block for `--costs`.
   const Depth = 40         ## most of the frames may be in the standard library
   let e = vm.m.mem.event
   vm.m.mem.event.kind = NoEvent
   if vm.frames.len == 0: return
+  if e.kind in {Made, FirstRead}:
+    countEvent vm, pc, e
+    return
   let top = vm.frames.len - 1
   let isWrite = e.kind in {Written, Copied}
   var what = if isWrite: writeText(vm, pc, e) else: eventText(vm.m, vm.frames[top].p, pc, e)
@@ -1908,9 +1998,8 @@ proc run*(prog: Program; args: seq[string]; opts: Options): Ending =
   var vm = newVm(prog, opts, regs)
   listen addr vm.stopAt
   setStop vm
-  let tracks = opts.track.heapBlock > 0 or opts.track.name.len > 0
-  vm.m.mem.track = opts.track.heapBlock
-  vm.m.mem.trackOffset = opts.track.offset
+  if opts.costs: countCosts vm.m.mem
+  elif tracks(opts.track): trackBlock vm.m.mem, opts.track.heapBlock, opts.track.offset
   vm.m.trackName = opts.track.name
   let outcome = start(vm, args)
   result = Ending(code: (if outcome == Done: int(vm.regs[0].bits and 0xff'u64) else: 0), finding: NothingFound)
@@ -1922,8 +2011,9 @@ proc run*(prog: Program; args: seq[string]; opts: Options): Ending =
     flushProgram vm
     report vm
     result = endingWith(if vm.failure.kind == Unsupported: UnsupportedFound else: ErrorFound)
-  if tracks: endHistory vm, last
+  if tracks(opts.track): endHistory vm, last
   if last != Failed and opts.leaks and reportLeaks(vm): result = endingWith(LeaksFound)
+  if opts.costs and not vm.family.isChild: printCosts costs(vm.m.mem), opts.style
   result = endProcess(vm, result)
   clear vm.threads.races
   freeStacks vm

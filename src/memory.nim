@@ -23,6 +23,10 @@
 ## The history of a heap block or a variable, for `--track`, costs nothing without that option: the allocation is
 ## `frozen`, so that the fast ways do not store into it, and the slow ones leave a `BlockEvent` for `eval.nim`.
 ##
+## `--costs` counts heap blocks by the place that allocated them. A block that was not read yet is `unread`: it is
+## `frozen` and has the size 0, so that the fast ways do not reach it. The slow ones use the size in `AllocInfo`, and
+## the first read puts it back.
+##
 ## There is a gap between two allocations. An address is a multiple of the alignment that the type needs. With an even
 ## seed it is never a multiple of twice that, with an odd seed always. An access at a fixed offset that needs more is
 ## aligned by chance in one of the two cases at most, so two seeds find it. A check against the alignment of the type
@@ -68,6 +72,7 @@ type
     recycled: bool     ## the id had an earlier owner with a lower address
     perByte: bool      ## one id per byte, behind the cells; replaces `prov` and `provMask`
     tracked: bool      ## for `--track`, `frozen` too while it is not written
+    unread: bool       ## a heap block that is hidden behind the size 0 until its first read, for `--costs`
 
   AllocPtr = unchecked ptr Alloc
 
@@ -97,15 +102,22 @@ type
     count, limit: int
 
   BlockEventKind* = enum
-    NoEvent, Allocated, Freed, Stored, Written, Copied
+    NoEvent, Allocated, Freed, Stored, Written, Copied   ## of the tracked block or variable
+    Made, FirstRead                                      ## of any heap block, for `--costs`
 
   BlockEvent* = object
-    ## The last thing that happened to the tracked block or variable.
+    ## The last thing that happened to an allocation.
     kind*: BlockEventKind
     old*, now*: uint64     ## Stored: its first word, where a `ref` has its reference count
-    id*: AllocId           ## Written and Copied: the bytes at `trackOffset` have changed
+    id*: AllocId           ## Made, FirstRead. Written and Copied: the bytes at `trackOffset` have changed
     value*: Scalar         ## Written
     source*: Pointer       ## Copied, nil for a parameter
+
+  SiteCosts* = object
+    ## Of all heap blocks from one place.
+    blocks*, bytes*: int
+    copied*: int           ## bytes, by `memcpy` and the like at this place
+    unread*: int           ## blocks that were freed and never read
 
   Chains = object
     ## Finds the number of a site with callers. A hash table, its length is a power of two.
@@ -124,10 +136,13 @@ type
     deadVars, deadBlocks: Graveyard
     byAddress: AddressIndex
     heapBlocks*: int       ## how many there were. This numbers them, an id can come back.
-    track*: int            ## the number of the tracked block, or 0
+    notable: int           ## the number of the first block that `noteBlock` has to see
+    track: int             ## the number of the tracked block, or 0
     trackOffset*: int      ## of the bytes whose writes are shown, or -1 for the history of the block
     trackedVars*: seq[Site]    ## the variables given to `track`
     trackedSizes*: seq[int]    ## of these variables, or of the heap block
+    counting: bool         ## for `--costs`
+    costs: seq[SiteCosts]  ## by site, may be shorter than `sites`
     event*: BlockEvent
 
   Chunk = object
@@ -184,11 +199,11 @@ proc initMemory*(seed = 0): Memory =
                   chains: Chains(keys: newSeq[uint64](256), sites: newSeq[Site](256), used: 0),
                   infos: @[], pool: default(Pool), allocs: @[], nextAddr: FirstAddr, oddSeed: (seed and 1) != 0,
                   deadVars: newGraveyard(DeadVars), deadBlocks: newGraveyard(DeadBlocks),
-                  byAddress: initAddressIndex(), heapBlocks: 0, track: 0, trackOffset: -1, trackedVars: @[],
-                  trackedSizes: @[],
+                  byAddress: initAddressIndex(), heapBlocks: 0, notable: high(int), track: 0, trackOffset: -1,
+                  trackedVars: @[], trackedSizes: @[], counting: false, costs: @[],
                   event: noEvent())
   result.allocs.add Alloc(base: 0'u64, size: 0'u64, cells: nil, class: Global, live: false, frozen: false,
-                          recycled: false, perByte: false, tracked: false)
+                          recycled: false, perByte: false, tracked: false, unread: false)
   result.infos.add AllocInfo(size: 0'u64, site: NoSite, freedSite: NoSite, next: NoAlloc, number: 0'i32)
 
 proc newSite*(m: var Memory; name: string; pos: SrcPos): Site =
@@ -374,14 +389,84 @@ proc placeFor(free, align: uint64; oddSeed: bool): uint64 {.inline.} =
 
 proc isTracked(a: Alloc): bool {.inline.} = a.frozen and a.tracked
 
-proc countBlock(m: var Memory; id: AllocId) {.inline.} =
-  inc m.heapBlocks
-  m.infos[int(id)].number = int32(m.heapBlocks)
-  if m.heapBlocks == m.track:
+proc trackBlock*(m: var Memory; number, offset: int) =
+  ## `number` is 0 if only variables are tracked.
+  m.track = number
+  m.trackOffset = offset
+  if number > 0: m.notable = number
+
+proc countCosts*(m: var Memory) =
+  m.counting = true
+  m.notable = 1
+
+proc costsAt(m: var Memory; site: Site): var SiteCosts =
+  while m.costs.len <= int(site): m.costs.add SiteCosts(blocks: 0, bytes: 0, copied: 0, unread: 0)
+  result = m.costs[int(site)]
+
+proc hide*(m: var Memory; id: AllocId) =
+  ## The block counts as never read.
+  let e = entry(m, id)
+  if e.live:
+    e.unread = true
+    e.frozen = true
+    e.size = 0'u64
+
+proc wake(m: var Memory; id: AllocId): bool {.noinline.} =
+  ## The first read of a block. False if it was read before.
+  let e = entry(m, id)
+  result = e.unread
+  if result:
+    e.unread = false
+    e.frozen = false
+    e.size = m.infos[int(id)].size
+
+proc noteBlock(m: var Memory; id: AllocId) {.noinline.} =
+  if m.counting:
+    let info = m.infos[int(id)]
+    inc costsAt(m, info.site).blocks
+    costsAt(m, info.site).bytes += int(info.size)
+    m.event.kind = Made
+    m.event.id = id
+    hide m, id
+  elif m.heapBlocks == m.track:
     m.allocs[int(id)].frozen = true
     m.allocs[int(id)].tracked = true
     m.trackedSizes = @[int(m.allocs[int(id)].size)]
     if m.trackOffset < 0: m.event.kind = Allocated
+
+proc chargeTo*(m: var Memory; id: AllocId; site: Site) =
+  ## Another place pays for the new block.
+  let info = addr m.infos[int(id)]
+  if onSameLine(m, site, info.site): return
+  dec costsAt(m, info.site).blocks
+  costsAt(m, info.site).bytes -= int(info.size)
+  info.site = site
+  inc costsAt(m, site).blocks
+  costsAt(m, site).bytes += int(info.size)
+
+proc noteFreed(m: var Memory; id: AllocId) {.noinline.} =
+  ## Of the tracked block, or of one that was never read.
+  let e = entry(m, id)
+  if e.unread:
+    e.unread = false
+    inc costsAt(m, m.infos[int(id)].site).unread
+  elif m.trackOffset < 0: m.event.kind = Freed
+
+proc addCopied(m: var Memory; site: Site; dest: Pointer; size: int) {.noinline.} =
+  if entry(m, dest.prov).class == HeapBlock: costsAt(m, site).copied += size
+
+proc countCopy*(m: var Memory; site: Site; dest: Pointer; size: int) {.inline.} =
+  ## Bytes that were copied into a heap block.
+  if m.counting: addCopied m, site, dest, size
+
+proc countContents*(m: var Memory; id: AllocId) =
+  ## The new block gets a copy of the contents of another one.
+  costsAt(m, m.infos[int(id)].site).copied += int(m.infos[int(id)].size)
+
+proc countBlock(m: var Memory; id: AllocId) {.inline.} =
+  inc m.heapBlocks
+  m.infos[int(id)].number = int32(m.heapBlocks)
+  if m.heapBlocks >= m.notable: noteBlock m, id
 
 proc allocate*(m: var Memory; size: int; align: int; class: AllocClass; site: Site): Pointer =
   ## The nil pointer when `size` is negative or the host has not enough memory.
@@ -400,7 +485,7 @@ proc allocate*(m: var Memory; size: int; align: int; class: AllocClass; site: Si
   if id == NoAlloc:
     id = AllocId(m.allocs.len)
     m.allocs.add Alloc(base: base, size: realSize, cells: cells, class: class, live: true, frozen: false,
-                       recycled: false, perByte: false, tracked: false)
+                       recycled: false, perByte: false, tracked: false, unread: false)
     m.infos.add AllocInfo(size: realSize, site: site, freedSite: NoSite, next: NoAlloc, number: 0'i32)
   else:
     let e = entry(m, id)
@@ -442,13 +527,13 @@ proc release*(m: var Memory; p: Pointer; class: AllocClass; site: Site): Failure
   if not e.live or e.base != p.address or e.class != class:
     if p.prov == AnyAlloc: return release(m, settled(m, p), class, site)
     return blockError(m, p, class, "release", DoubleFree)
-  dropCells m.pool, e.cells, cellCount(e.size), e.perByte
+  dropCells m.pool, e.cells, cellCount(m.infos[int(p.prov)].size), e.perByte
   e.cells = nil
   e.size = 0'u64
   e.live = false
   m.infos[int(p.prov)].freedSite = site
   if class == HeapBlock:
-    if e.frozen and m.trackOffset < 0: m.event.kind = Freed
+    if e.frozen: noteFreed m, p.prov
     bury(m.infos, m.deadBlocks, p.prov)
   elif class == StackVar: bury(m.infos, m.deadVars, p.prov)
   result = ok()
@@ -463,13 +548,19 @@ proc bounds*(m: Memory; id: AllocId; base, size: var uint64) =
   ## Of a live allocation, size 0 for any other.
   let known = int(id) > 0 and int(id) < m.allocs.len
   base = if known: m.allocs[int(id)].base else: 0'u64
-  size = if known: m.allocs[int(id)].size else: 0'u64
+  size = if known and m.allocs[int(id)].live: m.infos[int(id)].size else: 0'u64
 
 proc heapInUse*(m: Memory): int =
   ## Bytes in live heap blocks.
   result = 0
   for i in 1 ..< m.allocs.len:
-    if m.allocs[i].live and m.allocs[i].class == HeapBlock: result += int(m.allocs[i].size)
+    if m.allocs[i].live and m.allocs[i].class == HeapBlock: result += int(m.infos[i].size)
+
+proc costs*(m: Memory): seq[(SrcPos, SiteCosts)] =
+  ## Of every place that allocated or copied.
+  result = @[]
+  for i in 0 ..< m.costs.len:
+    if m.costs[i].blocks > 0 or m.costs[i].copied > 0: result.add (m.sites[i].pos, m.costs[i])
 
 proc sitePos*(m: Memory; site: Site): SrcPos = m.sites[int(site)].pos
 proc siteName*(m: Memory; site: Site): string = m.sites[int(site)].name
@@ -600,7 +691,11 @@ proc writeChunk(m: var Memory; a: var Alloc; off, n: int; c: Chunk) {.inline.} =
 proc checkRead*(m: var Memory; p: Pointer; size: int; align = 1): Failure {.inline.} =
   ## The checks of a read, without the read.
   if fits(entry(m, p.prov)[], p, size, align): ok()
-  else: accessError(m, settled(m, p), size, align, false)
+  else: checkSlowly(m, settled(m, p), size, align)
+
+proc checkSlowly(m: var Memory; p: Pointer; size, align: int): Failure {.noinline.} =
+  if wake(m, p.prov) and fits(entry(m, p.prov)[], p, size, align): ok()
+  else: accessError(m, p, size, align, false)
 
 # The interpreter loop tries the `try` procs first. They build no `Failure` and give false when nothing was done, then
 # `loadScalar` and `storeScalar` find the error or do the rare case. Those for 8 bytes are inline.
@@ -663,15 +758,35 @@ proc loadScalar*(m: var Memory; p: Pointer; size, align: int; dest: var Scalar):
   ## also for a part of a pointer, so a loop that copies single bytes keeps pointers intact.
   if tryLoad(m, p, size, align, dest): return ok()
   if p.prov == AnyAlloc: return loadScalar(m, settled(m, p), size, align, dest)
+  if wake(m, p.prov): return loadScalar(m, p, size, align, dest)
   result = accessError(m, p, size, align, false)
   if not result.failed:
     if size > 8: result = fail(Unsupported, p.prov, "scalar of " & $size & " bytes")
     else: dest = number(0)
 
+proc loadNoted*(m: var Memory; p: Pointer; size, align: int; dest: var Scalar): Failure =
+  ## `loadScalar` that leaves an event for the first read of a block. The caller has to look at it.
+  if tryLoad(m, p, size, align, dest): return ok()
+  let q = settled(m, p)
+  let first = entry(m, q.prov).unread
+  result = loadScalar(m, q, size, align, dest)
+  if first:
+    m.event.kind = FirstRead
+    m.event.id = q.prov
+
+template unhidden(m: var Memory; id: AllocId; store: untyped) {.untyped.} =
+  ## Stores into a block that stays unread.
+  discard wake(m, id)
+  store
+  hide m, id
+
 proc storeScalar*(m: var Memory; p: Pointer; size, align: int; v: Scalar): Failure =
   ## Storing a scalar with `init` false makes the bytes uninitialised.
   if tryStore(m, p, size, align, v): return ok()
   if p.prov == AnyAlloc: return storeScalar(m, settled(m, p), size, align, v)
+  if entry(m, p.prov).unread:
+    unhidden m, p.prov: result = storeScalar(m, p, size, align, v)
+    return
   if isTracked(entry(m, p.prov)[]): return storeTracked(m, p, size, align, v)
   result = accessError(m, p, size, align, true)
   if not result.failed and size > 8: result = fail(Unsupported, p.prov, "scalar of " & $size & " bytes")
@@ -805,6 +920,10 @@ proc copyBytes*(m: var Memory; dest, src: Pointer; size: int; destAlign = 1; src
   if not fits(s[], src, size, srcAlign) or d.frozen or not fits(d[], dest, size, destAlign):
     if src.prov == AnyAlloc or dest.prov == AnyAlloc:
       return copyBytes(m, settled(m, dest), settled(m, src), size, destAlign, srcAlign)
+    if size > 0 and wake(m, src.prov): return copyBytes(m, dest, src, size, destAlign, srcAlign)
+    if d.unread:
+      unhidden m, dest.prov: result = copyBytes(m, dest, src, size, destAlign, srcAlign)
+      return
     if isTracked(d[]):
       thawed d: result = copyBytes(m, dest, src, size, destAlign, srcAlign)
       if not result.failed and hits(m, d, dest, size):
@@ -835,6 +954,9 @@ proc fillBytes*(m: var Memory; dest: Pointer; size: int; value: uint8): Failure 
   let d = entry(m, dest.prov)
   if d.frozen or not fits(d[], dest, size, 1):
     if dest.prov == AnyAlloc: return fillBytes(m, settled(m, dest), size, value)
+    if d.unread:
+      unhidden m, dest.prov: result = fillBytes(m, dest, size, value)
+      return
     if isTracked(d[]):
       thawed d: result = fillBytes(m, dest, size, value)
       if not result.failed and hits(m, d, dest, size): m.event = writtenEvent(dest.prov, number(int(value)))
@@ -921,6 +1043,7 @@ proc references*(m: var Memory; id: AllocId; seen: var seq[bool]): seq[AllocId] 
 
 proc leaks*(m: var Memory; roots: seq[Pointer]): seq[AllocId] =
   ## Live heap blocks that are not reachable from the roots, ordered by id.
+  for i in 1 ..< m.allocs.len: discard wake(m, AllocId(i))
   var seen = newSeq[bool](m.allocs.len)
   var todo: seq[AllocId] = @[]
   for i in 0 ..< roots.len: reach(m, roots[i], seen, todo)

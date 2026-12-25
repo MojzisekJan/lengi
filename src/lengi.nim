@@ -14,8 +14,8 @@
 ##   `stdio.nim`, `cstrings.nim`, `times.nim`, `hostinfo.nim`, `folders.nim`, `sockets.nim`, `kqueue.nim`,
 ##   `macos.nim`, `processes.nim` and `signals.nim`. `platform.nim` has what differs between Linux and macOS.
 ## - `threads.nim` decides which thread runs, `races.nim` and `stores.nim` what the threads see of each other.
-## - `leaks.nim` groups the blocks that are lost at the end. `report.nim` prints what was found,
-##   `sandbox.nim` protects the files of the user.
+## - `leaks.nim` groups the blocks that are lost at the end. `report.nim` prints what was found, `costs.nim` the table
+##   of `--costs`. `sandbox.nim` protects the files of the user.
 ##
 ## stdout and the exit code are those of the compiled program unless there is a report. What lengi cannot run has to
 ## end as `unsupported`. It must never be guessed or skipped.
@@ -48,6 +48,8 @@ lengi test [options] FOLDER
   --track:N      show the history of heap block N. Reports name the number
   --track:N+OFFSET, --track:NAME, --track:NAME+OFFSET
                  show who wrote these bytes of block N or of a variable last
+  --costs        print what the heap blocks of each source line cost: their number,
+                 their bytes, the bytes copied, and the blocks that were never read
   --seed:N       another order of the threads and other addresses, default 0
   --many-seeds:N try the seeds 0 to N - 1, N is at least 1. Show only the first
                  run that fails, or the last one. --seed is ignored
@@ -308,6 +310,7 @@ proc parseOption(a: string; s: var Settings): bool =
   elif a == "--version": s.version = true
   elif a == "--leaks": s.opts.leaks = true
   elif a.startsWith("--track:"): result = parseTrack(a, s.opts.track)
+  elif a == "--costs": s.opts.costs = true
   elif a.startsWith("--seed:"): result = parseNumber(a, 0, s.opts.seed)
   elif a.startsWith("--many-seeds:"): result = parseNumber(a, 1, s.seeds)
   elif a.startsWith("--max-steps:"):
@@ -433,8 +436,8 @@ proc runTests(folder: string; settings: Settings): int =
   result = if failed > 0: 101 elif unsupported > 0: 103 else: 0
 
 proc main(): int =
-  var s = Settings(opts: Options(leaks: false, track: Track(heapBlock: 0, name: "", offset: -1), maxSteps: 0'i64,
-                                  seed: 0, maxHeap: 0,
+  var s = Settings(opts: Options(leaks: false, track: Track(heapBlock: 0, name: "", offset: -1), costs: false,
+                                 maxSteps: 0'i64, seed: 0, maxHeap: 0,
                                  style: Style(json: false, color: AutoColor),
                                  restart: Restart(options: @[], dir: "", isAgain: false)),
                    verdict: -1'i32, seeds: 0, compiler: getEnv("NIMONY", "nimony"), compileOptions: "", sandbox: false,
@@ -459,6 +462,8 @@ proc main(): int =
   if targets.len == 0 or (testing and targets.len > 1):
     stderr.write Usage & "\n"
     return 2
+  if s.opts.costs and tracks(s.opts.track):
+    return complain("--costs and --track cannot be used together")
   if s.sandbox:
     let problem = sandboxProblem(s.writable)
     if problem.len > 0: return complain(problem)

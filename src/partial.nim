@@ -95,7 +95,7 @@ proc partlyLoaded*(m: Machine; address: Pointer; size: int; dest: var Scalar) {.
   var known = 0xff'u64 and not ((1'u64 shl uint64(size)) - 1'u64)
   for i in 0 ..< size:
     var b = unset()
-    if tryLoad(m.mem, p + i, 1, 1, b) and b.init:
+    if (tryLoad(m.mem, p + i, 1, 1, b) or not loadScalar(m.mem, p + i, 1, 1, b).failed) and b.init:
       known = known or (1'u64 shl uint64(i))
   dest = withBytes(dest.bits, known, originAt(m.mem, p, size))
 

@@ -43,7 +43,7 @@ proc compareExchange(m: Machine; a: Regs; width: int; dest: var Scalar): Failure
   ## else, the expected value becomes what is there.
   var now = unset()
   var expected = unset()
-  result = loadScalar(m.mem, toPointer(a[0]), width, width, now)
+  result = loadNoted(m.mem, toPointer(a[0]), width, width, now)
   if not result.failed: result = loadScalar(m.mem, toPointer(a[1]), width, width, expected)
   if result.failed: return
   if not now.init: return unsetAtomic(m, toPointer(a[0]), width)
@@ -59,7 +59,7 @@ proc storeAny(m: Machine; p: Pointer; width: int; v: Scalar): Failure =
 proc update(m: Machine; op: IntrinsicOp; a: Regs; width: int; dest: var Scalar): Failure =
   ## Reads, computes and writes. `dest` is the old value or the new one.
   var old = unset()
-  result = loadScalar(m.mem, toPointer(a[0]), width, width, old)
+  result = loadNoted(m.mem, toPointer(a[0]), width, width, old)
   if result.failed: return
   if not old.init and op != AtomicExchangeOp:
     return unsetAtomic(m, toPointer(a[0]), width)
@@ -77,7 +77,7 @@ proc callIntrinsic*(m: Machine; op: IntrinsicOp; a: Regs; n, width: int; dest: v
   of CtzOp, ClzOp, PopcountOp, BswapOp: dest = bitOperation(op, a[0].bits, width)
   of SqrtOp, FloorOp, CeilOp, TruncOp, RoundOp: dest = floatIntrinsic(op, a[0], width)
   of AtomicThreadFenceOp, AtomicSignalFenceOp, CpuRelaxOp: discard
-  of AtomicLoadOp: result = loadScalar(m.mem, toPointer(a[0]), width, width, dest)
+  of AtomicLoadOp: result = loadNoted(m.mem, toPointer(a[0]), width, width, dest)
   of AtomicStoreOp: result = storeAny(m, toPointer(a[0]), width, a[1])
   of AtomicClearOp: result = storeScalar(m.mem, toPointer(a[0]), 1, 1, number(0))
   of AtomicTestAndSetOp:

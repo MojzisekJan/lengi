@@ -402,7 +402,7 @@ proc noteInlined(c: var Lower; n, blockNode: Cursor) =
   var k = sub(n)
   while k.hasMore:
     if endsWithReturn(c, k):
-      c.p.inlinedCalls.add InlinedCall(call: c.user, outer: c.inlined, site: NoSite, known: false)
+      c.p.inlinedCalls.add InlinedCall(call: c.user, place: n, outer: c.inlined, site: NoSite, known: false)
       c.inlined = int32(c.p.inlinedCalls.len - 1)
       return
     skip k

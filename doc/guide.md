@@ -62,6 +62,7 @@ folder cannot be read or has no such programs.
 | `--leaks` | report memory leaks at the end |
 | `--track:N` | print the [history](#history-of-a-block) of heap block N |
 | `--track:N+OFFSET`, `--track:NAME` | print [who wrote](#who-wrote-a-value) these bytes of heap block N, or this variable, last |
+| `--costs` | print the [costs of the heap blocks](#costs-of-heap-blocks) by source line at the end |
 | `--seed:N` | use another order of the threads and other addresses, default 0 |
 | `--many-seeds:N` | try the seeds 0 to N - 1, then show the first run that fails, or the last one. `--seed` is ignored |
 | `--max-steps:N` | stop after N calls and jumps backwards, default 0: no limit |
@@ -424,6 +425,10 @@ passes. The report shows both accesses.
 
 Order comes from starting and joining a thread, from locks, and from atomic operations with a release on one side and an
 acquire on the other. This order is tracked, so a race is reported even if the two accesses were far apart in the run.
+
+The allocation of a heap block and its release count as a write to all of its bytes. Another thread that gets the address without
+such an order races with the allocation, even if it only reads the zeros of `alloc0`. A lock is memory as well. The calls that
+lock, unlock, wait or signal count as an atomic read of it, and those that initialise or destroy it as a write. The lists that `poll`, `readv` and `writev` get are read by these functions.
 
 ```nim
 {.feature: "assumeSync".}
@@ -825,6 +830,22 @@ counted for all calls of its proc together. A thread variable is shown for each 
 can be passed by address. Its fields are then in the variable of the caller. The report does not name a place if the program
 computed the value, or if it could come from two places.
 
+## Costs of heap blocks
+
+`--costs` prints a table at the end of the run. A block belongs to the innermost line outside of the standard library. The lines
+are sorted by bytes. The first 20 are shown, followed by the sum of the others. With `--format:json` all of them are written as
+one object of the kind `costs`.
+
+| Column | Meaning |
+|---|---|
+| `blocks` | the number of heap blocks that the line allocated |
+| `bytes` | the sum of their sizes |
+| `copied` | the bytes that were copied into heap blocks at this line, for example by a copy of a `seq` or when a block grows |
+| `unread` | the blocks that were freed without a read |
+
+The numbers are the same in every run with the same seed and input. A `=copy` into a block that is already large enough is not
+counted in `copied`. `--costs` and `--track` cannot be used together.
+
 ## Threads
 
 The threads of a program run one at a time. A switch can happen at locks, at atomic operations, and occasionally at jumps and
@@ -992,6 +1013,9 @@ reports use the names and lines of the Nim source, and a run with threads can be
   reported as `unsupported`.
 - Threads take turns on one processor. An error that depends on their order is found only if a seed leads to it. The same
   holds for an atomic load that sees an older value, as real processors allow.
+- Two sequentially consistent fences, or two futex calls, order everything before the first and after the second, also for
+  plain accesses. This is stricter than the rules of C and can hide a data race.
+- Bit fields in the same byte share one flag for "has a value". If one of them is set, the others count as set to 0.
 - The program has access to real files, unless `--sandbox` is used. Data written to a shared mapping reaches the
   file at `munmap`, not immediately.
 - `fork` starts a real process, and a handler for a signal runs between two instructions. From then on `sleep` and other waits

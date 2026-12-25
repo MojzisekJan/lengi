@@ -1,4 +1,5 @@
-## Tests of `lengi test`, `--track` and the places in reports. Run it in the root folder of the project, after `build.sh`.
+## Tests of `lengi test`, `--track`, `--costs` and the places in reports. Run it in the root folder of the project, after
+## `build.sh`.
 
 import std / [syncio, os, envvars, strutils]
 import "../../src/cheaders"
@@ -37,6 +38,19 @@ proc linesOf(program, options: string; starts: openArray[string]): string =
     for line in splitLines(readFile(Err)):
       for start in starts:
         if line.startsWith(start): result.add line & "\n"
+  except: discard
+
+proc costs(options: string): string =
+  ## What `costs.nim` pays for the lines 10, 15 and 17, only line 10 in JSON.
+  let nimony = quoteShell(getEnv("NIMONY", "compiler/bin/nimony"))
+  discard execShellCmd("bin/lengi --nimony:" & nimony & " " & options & " " & Folder & "/costs.nim >" & Out & " 2>" & Err)
+  result = ""
+  try:
+    for line in splitLines(readFile(Err)):
+      let i = line.find("\"line\":10,")
+      if i >= 0: result.add line.substr(i, line.find('}', i) - 1) & "\n"
+      elif line.find("costs.nim(10)") > 0 or line.find("costs.nim(15)") > 0 or line.find("costs.nim(17)") > 0:
+        result.add line & "\n"
   except: discard
 
 proc history(options: string): string =
@@ -92,6 +106,12 @@ check "no such block", history("--track:1000"), """
   see its history with --track:4
 lengi: block 1000 was not allocated, the program allocated 6 blocks
 """
+check "costs", costs("--costs"), """
+         1          800            0        1  tests/unit/programs/costs.nim(15)  var unused {.used.} = newSeq[int](100)
+         3           88           88        2  tests/unit/programs/costs.nim(17)  var more = items
+         2           24           24        0  tests/unit/programs/costs.nim(10)  let it = items[i]
+"""
+check "costs as JSON", costs("--costs --format:json"), "\"line\":10,\"blocks\":2,\"bytes\":24,\"copied\":24,\"unread\":0\n"
 for number in ["4", "5"]:
   check "a partly initialised copy, history of block " & number,
     linesOf(Folder & "/partly.nim", "--track:" & number, ["lengi: error", "lengi: block " & number & " freed"]),

@@ -8,7 +8,7 @@
 ## What an atomic load reads is decided in stores.nim.
 ##
 ## Nothing is recorded while there is only one thread. The end of a variable or heap block counts as a write to all of
-## it. Initial values that lengi sets do not count.
+## it, and so does the allocation of a heap block. Initial values that lengi sets do not count.
 
 import std / [tables, syncio]
 import values, memory, stores, lockorder
@@ -21,6 +21,14 @@ type
     site*: Site
     mask: uint8            ## of the 8 bytes
     write*, atomic*: bool
+    allocates*: bool       ## the write is the allocation of the block
+
+  Birth = object
+    ## Who allocated a heap block. The addresses of the owners of an id only rise, so `base` tells them apart.
+    base: uint64
+    thread: int32
+    count: uint32          ## 0: not recorded
+    site: Site
 
   Heads = unchecked ptr UncheckedArray[int32]
 
@@ -37,6 +45,7 @@ type
     fenced: seq[Clock]     ## at the last release fence
     released: Table[uint64, Clock]   ## by the address of the lock or atomic variable
     shadows: seq[Shadow]   ## by allocation
+    births: seq[Birth]     ## by allocation
     stores: Stores         ## to the atomic variables
     order*: LockGraph
     pool: seq[Access]      ## entry 0 is not used
@@ -54,12 +63,13 @@ proc cCalloc(n, size: int): Heads {.importc: "calloc", header: "<stdlib.h>".}
 proc cFree(p: pointer) {.importc: "free", header: "<stdlib.h>".}
 
 proc noAccess(): Access =
-  Access(thread: 0'i32, count: 0'u32, next: 0'i32, site: NoSite, mask: 0'u8, write: false, atomic: false)
+  Access(thread: 0'i32, count: 0'u32, next: 0'i32, site: NoSite, mask: 0'u8, write: false, atomic: false,
+         allocates: false)
 
 proc initRaces*(): Races =
   Races(active: false, clocks: @[@[1'u32]], acquired: @[newSeq[uint32](0)], fenced: @[newSeq[uint32](0)],
         released: initTable[uint64, Clock](), stores: initStores(), order: initLockGraph(),
-        shadows: @[], pool: @[noAccess()], free: 0'i32)
+        shadows: @[], births: @[], pool: @[noAccess()], free: 0'i32)
 
 proc tick(r: var Races; me: int) =
   ## What the thread does from now on is not part of the release before.
@@ -98,6 +108,7 @@ proc clear*(r: var Races) =
   for i in 0 ..< r.shadows.len:
     if r.shadows[i].heads != nil: cFree(cast[pointer](r.shadows[i].heads))
   r.shadows = @[]
+  r.births = @[]
   r.pool = @[noAccess()]
   r.free = 0'i32
   r.released = initTable[uint64, Clock]()
@@ -251,6 +262,22 @@ proc note(r: var Races; slot: unchecked ptr int32; now: Access; other: var Acces
   slot[] = newNode(r, a)
   result = false
 
+proc allocated*(r: var Races; me: int; p: Pointer; site: Site) =
+  ## A new heap block.
+  let id = int(p.prov)
+  if not r.active or id <= 0: return
+  while r.births.len <= id: r.births.add Birth(base: 0'u64, thread: 0'i32, count: 0'u32, site: NoSite)
+  r.births[id] = Birth(base: p.address, thread: int32(me), count: r.clocks[me][me], site: site)
+
+proc racesWithBirth(r: Races; me, id: int; base: uint64; other: var Access): bool =
+  ## A later access cannot hide the allocation, so one comparison is enough.
+  if id >= r.births.len or r.births[id].base != base: return false
+  let b = r.births[id]
+  result = int(b.thread) != me and b.count > seen(r.clocks[me], int(b.thread))
+  if result:
+    other = Access(thread: b.thread, count: b.count, next: 0'i32, site: b.site, mask: 0xff'u8, write: true,
+                   atomic: false, allocates: true)
+
 proc access*(r: var Races; m: Memory; me: int; p: Pointer; size: int; write, atomic: bool; site: Site;
              other: var Access): bool =
   ## Records a legal access. True when it races with `other`.
@@ -258,11 +285,12 @@ proc access*(r: var Races; m: Memory; me: int; p: Pointer; size: int; write, ato
   if size <= 0: return
   let id = shadowOf(r, m, p.prov, p.address)
   if id < 0: return
+  if racesWithBirth(r, me, id, r.shadows[id].base, other): return true
   let first = int(p.address - r.shadows[id].base)
   let last = min(first + size, int(r.shadows[id].size)) - 1
   let heads = r.shadows[id].heads
   var now = Access(thread: int32(me), count: r.clocks[me][me], next: 0'i32, site: site, mask: 0'u8, write: write,
-                   atomic: atomic)
+                   atomic: atomic, allocates: false)
   for i in first shr 3 .. last shr 3:
     let lo = max(first - 8 * i, 0)
     let hi = min(last - 8 * i, 7)
@@ -273,7 +301,9 @@ proc released*(r: var Races; me: int; p: Pointer; other: var Access): bool =
   ## The end of an allocation counts as a write to all of it.
   result = false
   let id = int(p.prov)
-  if id <= 0 or id >= r.shadows.len or r.shadows[id].heads == nil: return
+  if id <= 0: return
+  if racesWithBirth(r, me, id, p.address, other): return true
+  if id >= r.shadows.len or r.shadows[id].heads == nil: return
   if p.address == r.shadows[id].base:
     let heads = r.shadows[id].heads
     for i in 0 ..< int((r.shadows[id].size + 7'u64) shr 3):

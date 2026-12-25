@@ -351,10 +351,11 @@ proc unfinished*(t: Threads): seq[int] =
   for i in t.living:
     if i != 0 and not t.list[i].detached and not t.list[i].ofLibrary: result.add i
 
-proc usable(m: Machine; p: Pointer; what: string; signs: openArray[uint64]): Failure =
-  ## An error for the memory of a lock that was never set up. On Linux all zero is the static initialiser.
+proc usable(m: Machine; p: Pointer; what: string; size: int; signs: openArray[uint64]): Failure =
+  ## An error for memory that is too small for a lock or was never set up. On Linux all zero is the static initialiser.
   var s = number(0)
-  result = loadScalar(m.mem, p, 4, 4, s)
+  result = checkRead(m.mem, p, size, 4)
+  if not result.failed: result = loadScalar(m.mem, p, 4, 4, s)
   if result.failed: return
   if not s.init: return failure(UninitUse, what & " was not initialised", p.prov)
   when defined(macosx):
@@ -382,7 +383,7 @@ proc findMutex(t: var Threads; m: Machine; p: Pointer; dest: var Mutex): Failure
   if dest.kind == Destroyed:
     if isMarked(m, p): return failure(BadCall, "use of a destroyed mutex", p.prov)
     t.mutexes.del p.address      # it got the static initialiser again
-  result = usable(m, p, "the mutex", MutexSigns)
+  result = usable(m, p, "the mutex", MutexSize, MutexSigns)
   if not result.failed and not t.mutexes.hasKey(p.address):
     dest = Mutex(owner: -1, count: 0, kind: staticKindAt(m, p))
 
@@ -484,7 +485,7 @@ proc condWait(t: var Threads; m: Machine; a: Regs; wakeAt: int64; site: Site; co
   let p = toPointer(a[0])
   result = ok()
   if t.list[me].phase == Fresh:
-    result = usable(m, p, "the condition variable", CondSigns)
+    result = usable(m, p, "the condition variable", CondSize, CondSigns)
     if not result.failed: result = unlock(t, m, toPointer(a[1]), code)
     if result.failed or code != 0: return
     t.list[me].phase = Waiting
@@ -555,7 +556,7 @@ proc rwLockCall(t: var Threads; m: Machine; f: CFn; p: Pointer; code: var int; a
   if t.rwLocks.getOrDefault(p.address, freeRwLock()).destroyed:
     if isMarked(m, p): return failure(BadCall, "use of a destroyed read-write lock", p.prov)
     t.rwLocks.del p.address     # it got the static initialiser again
-  result = usable(m, p, "the read-write lock", RwLockSigns)
+  result = usable(m, p, "the read-write lock", RwLockSize, RwLockSigns)
   if result.failed: return
   case f
   of FnRwLockRead, FnRwLockTryRead: readLock t, p, code
@@ -734,7 +735,7 @@ proc detach(t: var Threads; s: Scalar): Failure =
 proc mustRunOnce*(t: var Threads; m: Machine; p: Pointer; act: var Action; run: var bool): Failure =
   ## pthread_once. When `run` is set the caller runs the proc and does the call again.
   run = false
-  result = usable(m, p, "the pthread_once_t", OnceSigns)
+  result = usable(m, p, "the pthread_once_t", 4, OnceSigns)
   if result.failed: return
   if not t.onces.hasKey(p.address):
     t.onces[p.address] = t.current
@@ -794,9 +795,9 @@ proc conditionCall(t: var Threads; m: Machine; h: Host; f: CFn; a: Regs; now: in
   result = ok()
   case f
   of FnCondInit: result = setUp(m, p, CondSize, CondSigns)
-  of FnCondDestroy: result = usable(m, p, "the condition variable", CondSigns)
+  of FnCondDestroy: result = usable(m, p, "the condition variable", CondSize, CondSigns)
   of FnCondSignal, FnCondBroadcast:
-    result = usable(m, p, "the condition variable", CondSigns)
+    result = usable(m, p, "the condition variable", CondSize, CondSigns)
     release t.races.order, t.current, p.address
     discard wake(t, OnCond, p.address, (if f == FnCondSignal: 1 else: high(int)))
     act = Pass
