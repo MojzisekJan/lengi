@@ -93,7 +93,8 @@ proc started*(r: var Races; parent, child: int) =
   addThread r.order, parent
   tick r, parent
 
-proc clear(r: var Races) =
+proc clear*(r: var Races) =
+  ## Forgets all accesses. Nothing else frees their lists, so this is also called at the end of a run.
   for i in 0 ..< r.shadows.len:
     if r.shadows[i].heads != nil: cFree(cast[pointer](r.shadows[i].heads))
   r.shadows = @[]

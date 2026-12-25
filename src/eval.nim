@@ -1922,4 +1922,5 @@ proc run*(prog: Program; args: seq[string]; opts: Options): Ending =
   if tracks: endHistory vm, last
   if last != Failed and opts.leaks and reportLeaks(vm): result = endingWith(LeaksFound)
   result = endProcess(vm, result)
+  clear vm.threads.races
   freeStacks vm

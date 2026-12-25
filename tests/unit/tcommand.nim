@@ -270,6 +270,10 @@ let nested = @[askedAbout("<limits.h>", "INT_MAX"),
 let nestedAnswers = ask(nested, "nimcache")
 check "question beside a header with a missing include", nestedAnswers.answerTo(nested[0]).values == @[2147483647'i64], true
 check "header with a missing include", nestedAnswers.answerTo(nested[1]).problem.contains("no_such_inner.h"), true
+discard reported("tests/bad/deadlock_order.nim")
+let direct = try: readFile(Err) except: ""
+check "lengi in lengi", linesOf("src/lengi.nim nimcache/lengi/deadlock_order-*/c/*/", "--leaks", [""]).strip, direct.strip
+check "report in it", direct.contains("lengi: error: deadlock"), true
 check "C variable", reported("tests/bad/unsupported_c_variable.nim").startsWith("lengi: error: unsupported: C variable " &
   "optind: the C compiler gives no constant value for it: "), true
 const
