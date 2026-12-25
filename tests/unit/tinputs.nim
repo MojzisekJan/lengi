@@ -39,6 +39,10 @@ proc lines(starts: openArray[string]): string =
     for start in starts:
       if line.startsWith(start): result.add line & "\n"
 
+when defined(macosx):
+  echo "tinputs: skipped, macOS has neither --inputs nor fuzz"
+  quit 0
+
 check "inputs", lengi("OPT --inputs:" & Inputs & " " & Program), """101
 tests/unit/inputs/2-percent: error
 tests/unit/inputs/4-percent-again: same as tests/unit/inputs/2-percent

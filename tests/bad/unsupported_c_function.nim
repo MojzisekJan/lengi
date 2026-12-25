@@ -1,5 +1,5 @@
 # expect: unsupported 5
 import std/syncio
-proc toascii(x: cint): cint {.importc, header: "<ctype.h>".}
-var x = 200.cint
-echo toascii(x)
+proc a64l(s: cstring): clong {.importc, header: "<stdlib.h>".}
+var s = "zz"
+echo a64l(s.toCString)

@@ -191,10 +191,11 @@ proc limits() =
   check "--costs", startOf(start("--all-orders --costs", many)),
     "2 --costs cannot be used with --all-orders, use it with --order for one of them"
   check "--costs of one order", startOf(start("--order:first --costs", many)), "0 costs of the heap blocks by line"
-  check "--inputs", startOf(start("--all-orders --inputs:tests/unit/inputs", many)),
-    "2 --all-orders and --order cannot be combined with --inputs or fuzz"
-  discard execShellCmd("timeout 1 bin/lengi --color:never --all-orders:20 " & many & " >" & Work & "/out 2>" & Work &
-                       "/err </dev/null")
+  when not defined(macosx):
+    check "--inputs", startOf(start("--all-orders --inputs:tests/unit/inputs", many)),
+      "2 --all-orders and --order cannot be combined with --inputs or fuzz"
+  discard execShellCmd("bin/lengi --color:never --all-orders:20 " & many & " >" & Work & "/out 2>" & Work &
+                       "/err </dev/null & sleep 1; kill $!; wait $!")
   check "SIGTERM", $contents(Work & "/err").contains("lengi: stopped during order "), "true"
 
 # --- random programs

@@ -1,4 +1,5 @@
-# expect: unsupported 6
+# expect: unsupported 7
+# system: linux
 import std/syncio
 
 var limit {.importc: "limit", nodecl.}: cint

@@ -9,7 +9,7 @@ import ctokens, cunit, cparse, ctoleng, clibrary, modules, cheaders
 const
   # The headers of the C library declare functions with a special meaning for an optimised or a checked build, and
   # GCC has headers with vector instructions that a program asks for by these macros.
-  Undefined = ["_FORTIFY_SOURCE", "__OPTIMIZE__", "__SIZEOF_INT128__", "__MMX__", "__SSE__", "__SSE2__", "__SSE3__",
+  Undefined = ["__OPTIMIZE__", "__SIZEOF_INT128__", "__MMX__", "__SSE__", "__SSE2__", "__SSE3__",
                "__SSSE3__", "__SSE4_1__", "__SSE4_2__", "__AVX__", "__AVX2__", "__AVX512F__", "__BMI__", "__BMI2__",
                "__ARM_NEON", "__ARM_NEON__"]
 
@@ -78,7 +78,7 @@ proc callFolder(folder, source: string): string =
     if fileExists(at & "/" & source): return at
 
 proc preprocessed(source: CSource; command, root, temporary: string; problem: var string): string =
-  var line = "LC_ALL=C " & command & source.options & " -E -O0 -D__NO_CTYPE"
+  var line = "LC_ALL=C " & command & source.options & " -E -O0 -D__NO_CTYPE -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0"   # macOS checks if it is not defined
   for m in Undefined: line.add " -U" & m
   for m in Plain: line.add " -D" & m
   line.add " -o " & quoteShell(temporary & ".i") & " " & quoteShell(source.path) & " > " &
