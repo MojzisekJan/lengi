@@ -1,39 +1,99 @@
 ## Where lengi writes its reports and messages: to the stderr that it was started with. The program may send descriptor
 ## 2 somewhere else, as a child process does whose output is captured, and nobody would see the report. So a run keeps
 ## a duplicate under a high number. For the program that number is a closed descriptor, except in `/proc/self/fd`.
+## The same holds for the file that tells another process of lengi what a run has found.
 
 import platform
 
-const GetFlags = 1'i32       ## the command of `fcntl` that only works for an open descriptor
+const
+  GetFlags = 1'i32       ## the command of `fcntl` that only works for an open descriptor
+  SetFlags = 2'i32
 
 {.feature: "assumeSync".}      # lengi has one thread
 
 var messageFile = 2'i32
+var resultFile = -1'i32
 
 proc hostFcntl(fd, command, least: int32): int32 {.importc: "fcntl", header: "<fcntl.h>".}
 proc hostWrite(fd: int32; data: pointer; n: int): int {.importc: "write", header: "<unistd.h>".}
+proc hostPwrite(fd: int32; data: pointer; n, at: int): int {.importc: "pwrite", header: "<unistd.h>".}
+proc hostClose(fd: int32): int32 {.importc: "close", header: "<unistd.h>".}
+proc hostFstat(fd: int32; buf: pointer): int32 {.importc: "fstat", header: "<sys/stat.h>".}
 proc hostIsatty(fd: int32): int32 {.importc: "isatty", header: "<unistd.h>".}
 
-proc duplicate(fd: int32) =
-  ## Descriptor 2 is used if there is none, for example because few open files are allowed.
-  messageFile = 2'i32
+proc duplicate(fd: int32): int32 =
+  ## Under a high number. -1 if there is none, for example because few open files are allowed.
+  result = -1'i32
   for least in [1000'i32, 200'i32, 20'i32]:
-    let copy = hostFcntl(fd, DupFdCloexec, least)
-    if copy >= 0'i32:
-      messageFile = copy
-      return
+    result = hostFcntl(fd, DupFdCloexec, least)
+    if result >= 0'i32: return
+
+proc keepMessages(fd: int32) =
+  let copy = duplicate(fd)
+  messageFile = if copy >= 0'i32: copy else: 2'i32
 
 proc keepStderr*() =
   ## At the start of a run.
-  duplicate 2'i32
+  keepMessages 2'i32
+
+proc keepResult*(fd: int32) =
+  ## The run will write what it finds to this file. The number `fd` is free afterwards.
+  let copy = duplicate(fd)
+  if resultFile > 2'i32: discard hostClose(resultFile)      # that of the process which has started this one
+  resultFile = if copy >= 0'i32: copy else: fd
+  if copy >= 0'i32: discard hostClose(fd)
+
+proc passResult*(): int32 =
+  ## The number of that file for the program that is about to replace this process, -1 if there is none.
+  if resultFile >= 0'i32: discard hostFcntl(resultFile, SetFlags, 0'i32)
+  result = resultFile
+
+proc writeResult*(finding: uint8): bool =
+  var value = finding
+  result = resultFile < 0'i32 or hostPwrite(resultFile, addr value, 1, 0) == 1
+
+proc renewStderr*() =
+  ## Descriptor 2 is another file now, and lengi has changed it, not the program.
+  if messageFile > 2'i32: discard hostClose(messageFile)
+  keepMessages 2'i32
 
 proc visible*(fd: int32): int32 {.inline.} =
-  ## The descriptor for a call of the program, -1 instead of the duplicate.
-  if fd == messageFile and fd > 2'i32: -1'i32 else: fd
+  ## The descriptor for a call of the program, -1 instead of one that belongs to lengi.
+  if fd > 2'i32 and (fd == messageFile or fd == resultFile): -1'i32 else: fd
 
 proc makeRoom*(fd: int32) =
   ## The program is about to use this number for a descriptor of its own, by `dup2`.
-  if visible(fd) != fd: duplicate fd
+  if visible(fd) == fd: return
+  if fd == messageFile: keepMessages fd
+  else: resultFile = duplicate(fd)
+
+var startFolder = ""
+var halfLines: array[2, bool]      ## of stdout and stderr, after the last write of the program
+
+proc keepFolder*(folder: string) =
+  ## Before the program changes it. The files in reports are relative to the first one.
+  if startFolder.len == 0: startFolder = folder
+
+proc fromStart*(file: string): string =
+  if startFolder.len > 0 and file.len > 0 and file[0] != '/': startFolder & "/" & file else: file
+
+proc noteOutput*(fd: int32; last: uint8) =
+  if fd == 1'i32 or fd == 2'i32: halfLines[int(fd) - 1] = last != uint8('\n')
+
+proc isSameFile(a, b: int32): bool =
+  const Size = 144
+  var x = default(array[Size, uint8])
+  var y = default(array[Size, uint8])
+  if hostFstat(a, addr x[0]) != 0'i32 or hostFstat(b, addr y[0]) != 0'i32: return false
+  result = true
+  for i in 0 ..< 16:                   # device and inode
+    if x[i] != y[i]: return false
+
+proc afterHalfLine*(): bool =
+  ## The program has written no newline at the end to the file that gets the messages.
+  result = false
+  for i in 0 ..< halfLines.len:
+    if halfLines[i] and isSameFile(int32(i + 1), messageFile): return true
 
 proc messagesOnTerminal*(): bool = hostIsatty(messageFile) != 0'i32
 

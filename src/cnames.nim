@@ -8,6 +8,7 @@ type
     FnStrlen = "strlen",
     FnPrintf = "printf", FnDprintf = "dprintf", FnSprintf = "sprintf", FnSnprintf = "snprintf", FnPuts = "puts",
     FnPutchar = "putchar",
+    FnVprintf = "vprintf", FnVfprintf = "vfprintf", FnVsprintf = "vsprintf", FnVsnprintf = "vsnprintf",
     FnPopcount = "__builtin_popcount", FnPopcountll = "__builtin_popcountll",
     FnClz = "__builtin_clz", FnClzll = "__builtin_clzll", FnCtz = "__builtin_ctz", FnCtzll = "__builtin_ctzll",
     FnBswap16 = "__builtin_bswap16", FnBswap32 = "__builtin_bswap32", FnBswap64 = "__builtin_bswap64",
@@ -123,6 +124,7 @@ type
 proc within(id: int32; first, last: CFn): bool {.inline.} = id >= int32(ord(first)) and id <= int32(ord(last))
 
 # the groups of the enum above, one for each module
+proc isListCall*(id: int32): bool {.inline.} = within(id, FnVprintf, FnVsnprintf)
 proc isStdioCall*(id: int32): bool {.inline.} = within(id, FnFopen, FnFileno)
 proc isTimeCall*(id: int32): bool {.inline.} = within(id, FnClockGettime, FnStrftime)
 proc isFolderCall*(id: int32): bool {.inline.} = within(id, FnOpendir, FnClosedir)
@@ -156,6 +158,8 @@ proc makeNames(): Table[string, int32] =
   result = initTable[string, int32]()
   for i in 0 .. ord(high(CFn)): result[$CFn(i)] = int32(i)   # a loop over the enum needs fewer than 128 values
   for f in Missing: result.del $f       # the system does not have it
+  result["getc"] = int32(ord(FnFgetc))
+  result["putc"] = int32(ord(FnFputc))
   when defined(macosx):
     result["__error"] = int32(ord(FnErrno))
     for prefix in ["_OSSwapInt", "__DARWIN_OSSwapInt"]:   # what `htons` and `htonl` stand for

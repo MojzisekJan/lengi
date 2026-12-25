@@ -5,7 +5,7 @@ import platform, values, memory, code, cnames, messages, transfer, externs, race
 
 const
   EventSize = 12        ## `struct epoll_event` is packed on x86-64
-  AnyFile = 0x4000_0000_0000_0000'u64   ## one clock for all descriptors: a read may see what was written to any of them
+  AnyFile* = 0x4000_0000_0000_0000'u64   ## the clock of sockets and of calls that wait for several descriptors
 
 proc hostFcntl(fd, command: int32; arg: int): int32 {.importc: "fcntl", header: "<fcntl.h>".}
 proc hostSocket(domain, kind, protocol: int32): int32 {.importc: "socket", header: "<sys/socket.h>".}
@@ -114,7 +114,7 @@ proc epollWait(t: var Threads; m: Machine; a: Regs; now: int64; code: var int; a
     if result.failed: return
 
 proc pollCall(t: var Threads; m: Machine; a: Regs; now: int64; code: var int; act: var Action): Failure =
-  let n = int(a[1].bits)
+  let n = limit(a[1])
   var files: seq[WaitFile] = @[]
   result = ok()
   code = 0
@@ -288,7 +288,8 @@ proc fileControl(t: var Threads; m: Machine; a: Regs; n: int; code: var int): Fa
   let fd = visible(int32At(a, 0))
   let command = int32At(a, 1)
   if command == Preallocate and command > 0'i32 and n > 2: return preallocate(m, a, code)
-  if (command < DupFd or command > 4'i32) and command != DupFdCloexec:   # the others take a pointer
+  let isPipeSize = defined(linux) and (command == 1031'i32 or command == 1032'i32)
+  if (command < DupFd or command > 4'i32) and command != DupFdCloexec and not isPipeSize:   # the others take a pointer
     return failure(Unsupported, "fcntl with command " & $command)
   code = int(hostFcntl(fd, command, (if n > 2: int(int32At(a, 2)) else: 0)))
   if code >= 0 and (command == DupFd or command == DupFdCloexec):
@@ -363,14 +364,22 @@ proc ioCall*(t: var Threads; m: Machine; h: var Host; f: CFn; a: Regs; n: int; n
   if f in {FnAccept, FnAccept4, FnRecv, FnRecvFrom, FnEpollWait, FnKevent, FnPoll}: acquire t.races, t.current, AnyFile
   dest = number(code)
 
-proc noteFile*(t: var Threads; f: CFn; a: Regs; code: Scalar) =
-  ## After a call. `read`, `write` and `close` order threads too, if they use a pipe or socket.
+proc fileClock*(fd: int32): uint64 =
+  ## A read of a pipe or file can only see what was written to the same one.
+  let number = fileNumber(fd)
+  if number == 0'u64: AnyFile else: AnyFile or (number shr 2) or 1'u64
+
+proc noteFile*(t: var Threads; f: CFn; a: Regs; code: Scalar; file: uint64) =
+  ## After a call. `read`, `write` and `close` order threads too. `file` is the `fileClock` of the descriptor.
+  template releaseFile() {.untyped.} =
+    release t.races, t.current, file
+    if file != AnyFile: release t.races, t.current, AnyFile     # for `poll` and `epoll_wait`
   let fd = int32At(a, 0)
   case f
-  of FnRead, FnReadv: acquire t.races, t.current, AnyFile
-  of FnWrite, FnWritev: release t.races, t.current, AnyFile
+  of FnRead, FnReadv: acquire t.races, t.current, file
+  of FnWrite, FnWritev: releaseFile()
   of FnClose:
-    release t.races, t.current, AnyFile
+    releaseFile()
     forget t.files, fd
   else:
     if int32Of(code) >= 0'i32: copied t.files, fd, int32Of(code)

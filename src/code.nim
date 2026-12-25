@@ -49,24 +49,26 @@ type
     OpIndex,        ## a = b + c * imm
     OpBound,        ## b must be in 0 .. imm, or 0 ..< imm when k is 0
     OpAlloc,        ## slot a = new variable vars[imm]
+    OpAllocBytes,   ## slot a = new variable vars[imm] of b bytes, an array of variable length in C
     OpTrack,        ## the variable at address a is the one of `--track`. It is a parameter if k is 1
     OpTemp,         ## the same for a temporary, kept if it exists
     OpRelease,      ## release the slots b ..< c
     OpCopy,         ## imm bytes from b, aligned to k, to a, aligned to x
     OpZero,         ## imm bytes at a
     OpOvf,          ## a = b op c with overflow flag in register imm; OvfOp in k, type size in x (negative: unsigned)
-    OpCall,         ## procs[a], arguments from register b, result to c
+    OpCall,         ## procs[a], imm arguments from register b, result to c
     OpCallReady,    ## the same for a proc whose code is made, its ProcPtr is imm
     OpCallPtr,      ## proc pointer in a, x arguments from b, result to c, signature sigs[imm]
     OpExtern,       ## C function a, arguments from b, result to c, imm arguments
     OpIntrinsic,    ## IntrinsicOp a, arguments from b, result to c, size in x, count in imm
     OpRet,          ## return b, or nothing when b is negative
     OpRetAgg,       ## copy imm bytes from b, aligned to k, to the result
-    OpNoReturn,     ## the end of a proc that must return a value
+    OpNoReturn,     ## the end of a proc that must return a value, or messages[imm - 1]
     OpStop,         ## the end of an initialiser
     OpFuse,         ## a = b * c + register imm with one rounding, width in x. The product is negated for 1 in k,
                     ## the other operand for 2
     OpChunkSize     ## a = the `size` the allocator would keep for the heap block at b, see `chunkSize` in lower.nim
+    OpTraced        ## the jump, `case` or comparison in k, or two strings at b and c for OpNop. Noted for `lengi fuzz`
     OpUnsupported   ## messages[imm]
 
   FloatOp* = enum
@@ -106,7 +108,7 @@ type
 
   AggParam* = object
     reg*: int32
-    size*, align*: int32
+    size*, align*: int32       ## the size is `VariableArguments` for all arguments behind the last parameter
     site*: Site
 
   Position* = object
@@ -173,14 +175,18 @@ type
     layout*: Layout
     mem*: Memory
     heapRoom*: int           ## bytes that the program may still allocate, -1 without a limit
+    heapRefused*: bool         ## the program wanted more
     procs*: seq[Proc]
     procIds*: Table[SymId, int32]
     procOfAlloc*: Table[int32, int32]
     globals*: Table[SymId, GlobalVar]
     globalIds*: seq[Pointer]    ## the memory of all globals
     environ*: Pointer          ## the C variable of this name
+    traced*: bool              ## branches and comparisons are noted, see `OpTraced`
     clearsAll*: bool           ## for `--leaks`: no register keeps the value of an earlier call
     hooks*: HookMap            ## for `--costs`
+    streams*: array[3, Pointer]    ## the `FILE` of stdin, stdout and stderr, made for a C file that mentions them
+    streamVars*: array[3, Pointer]
     notesTouches*: bool        ## fill `touches`
     touches*: seq[Touch]
     trackName*: string         ## of the variables for `--track`, or ""
@@ -197,6 +203,8 @@ type
     errv*: Pointer
     fromLib*: seq[int8]      ## by FileId: 0 not known, 1 a file of the standard library, 2 another one
   Machine* = ref MachineObj
+
+const VariableArguments* = -1'i32
 
 proc isJump*(op: Op): bool {.inline.} =
   ## Its target is in `a`.
@@ -231,18 +239,19 @@ proc contains*(v: ValidValues; x: int64): bool =
     if x == y: return true
 
 proc validOperand*(m: MachineObj; index: int): int32 =
-  ## For OpLoadValid: the index in `valid`, and above it the highest value if all from 0 to there are allowed, else -1.
+  ## For OpLoadValid: the index in `valid`, and above it the first value to look up, 0 unless all below are allowed.
   let v = addr m.valid[index]
-  let simple = v.lo == 0'i64 and v.list.len == 0 and v.hi < 0x8000'i64
-  result = ((if simple: int32(v.hi) else: -1'i32) shl 16'i32) or int32(index)
+  let simple = v.lo == 0'i64 and v.list.len == 0 and v.hi < 0x7fff'i64
+  result = ((if simple: int32(v.hi) + 1'i32 else: 0'i32) shl 16'i32) or int32(index)
 
 proc instr*(op: Op; a, b, c: int32; imm: int64 = 0'i64; k = 0'u8; x = 0'i16): Instr =
   Instr(op: op, k: k, x: x, a: a, b: b, c: c, imm: imm)
 
 proc newMachine*(prog: Program; seed: int): Machine =
-  Machine(prog: prog, layout: initLayout(prog), mem: initMemory(seed), heapRoom: -1, procs: @[],
-          procIds: initTable[SymId, int32](), globalIds: @[], environ: nilPointer(),
+  Machine(prog: prog, layout: initLayout(prog), mem: initMemory(seed), heapRoom: -1, heapRefused: false, procs: @[],
+          procIds: initTable[SymId, int32](), globalIds: @[], environ: nilPointer(), traced: false,
           clearsAll: false, hooks: initHookMap(),
+          streams: [nilPointer(), nilPointer(), nilPointer()], streamVars: [nilPointer(), nilPointer(), nilPointer()],
           notesTouches: false, touches: @[], trackName: "",
           procOfAlloc: initTable[int32, int32](),
           globals: initTable[SymId, GlobalVar](), threadVars: @[], strings: initTable[string, Pointer](),

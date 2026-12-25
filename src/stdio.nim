@@ -2,7 +2,9 @@
 ## file after `fclose` and a file that is never closed. The buffer and the position are in the C library of the host.
 
 import std / tables
-import platform, values, memory, code, cnames, transfer, printf, externs, folders, macos, cstrings, times, hostinfo
+import platform, values, memory, code, cnames, messages, transfer, printf, externs, folders, macos, cstrings, times, hostinfo
+
+{.feature: "assumeSync".}      # lengi has one thread
 
 const
   Eof = -1
@@ -20,6 +22,9 @@ proc hostRewind(f: pointer) {.importc: "rewind", header: "<stdio.h>".}
 proc hostFeof(f: pointer): int32 {.importc: "feof", header: "<stdio.h>".}
 proc hostFerror(f: pointer): int32 {.importc: "ferror", header: "<stdio.h>".}
 proc hostFileno(f: pointer): int32 {.importc: "fileno", header: "<stdio.h>".}
+
+var hostStdin {.importc: "stdin", header: "<stdio.h>".}: pointer
+var hostStderr {.importc: "stderr", header: "<stdio.h>".}: pointer
 
 proc flushFiles*() =
   ## At the end of the program, for files that it did not close. `quit` of lengi itself does not do it.
@@ -54,6 +59,7 @@ proc writeText(s: Buffer; file: pointer): Scalar =
   if s.len == 0: return number(0)
   let n = uint(s.len)
   result = number(if hostFwrite(cast[pointer](addr s[0]), 1'u, n, file) == n: s.len else: Eof)
+  if file == hostStderr: noteOutput 2'i32, s[s.len - 1]
 
 proc readLine(m: Machine; a: Regs; file: pointer; dest: var Scalar): Failure =
   ## As `fgets`: at most one line, with its end and a zero.
@@ -64,7 +70,7 @@ proc readLine(m: Machine; a: Regs; file: pointer; dest: var Scalar): Failure =
     if c < 0'i32: break
     s.add uint8(c)
   result = ok()
-  if s.len == 0: return
+  if s.len == 0 and room != 1: return
   s.add 0'u8
   dest = a[0]
   result = put(m, toPointer(a[0]), s, s.len)
@@ -86,6 +92,30 @@ proc moveBlocks(m: Machine; f: CFn; a: Regs; file: pointer; dest: var Scalar): F
     dest = number(got div int(size))
     result = put(m, toPointer(a[0]), s, got)
 
+proc callC*(m: Machine; h: var Host; id: int32; a: Regs; n: int; dest: var Scalar): Failure
+
+proc printedCall(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Scalar): Failure =
+  ## A call for `stdout`. Its text goes the way of `printf`.
+  result = ok()
+  var s: Buffer = @[]
+  case f
+  of FnFputs: result = fetchText(m, toPointer(a[0]), high(int), s)
+  of FnFprintf: result = format(m, toPointer(a[1]), a, 2, n, s)
+  of FnFputc: s.add uint8(a[0].bits and 0xff'u64)
+  of FnFwrite:
+    result = fetch(m, toPointer(a[0]), max(cast[int](a[1].bits * a[2].bits), 0), s)
+  of FnFflush: return callExtern(m, h, f, a, n, dest)
+  of FnFileno: dest = number(1)
+  of FnFerror, FnFeof: dest = number(0)
+  else: return failure(Unsupported, $f & " of stdout")
+  if result.failed: return
+  case f
+  of FnFputs, FnFprintf: dest = number(s.len)
+  of FnFputc: dest = number(int(s[0]))
+  of FnFwrite: dest = a[2]
+  else: discard
+  printText h, s
+
 proc callStdio(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Scalar): Failure =
   if f == FnFopen: return openFile(m, h, a, dest)
   if f == FnFflush and a[0].bits == 0'u64:   # all files, and what `printf` wrote
@@ -93,7 +123,11 @@ proc callStdio(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Scala
     return callExtern(m, h, f, a, n, dest)
   let p = settled(m.mem, toPointer(a[fileArg(f)]))
   var file: nil pointer = nil
-  result = openHandle(m, h, f, p, FileSize, "FILE", file)
+  result = ok()
+  if p.prov != NoAlloc and p.prov == m.streams[1].prov: return printedCall(m, h, f, a, n, dest)
+  if p.prov != NoAlloc and p.prov == m.streams[0].prov: file = hostStdin
+  elif p.prov != NoAlloc and p.prov == m.streams[2].prov: file = hostStderr
+  else: result = openHandle(m, h, f, p, FileSize, "FILE", file)
   if result.failed or file == nil: return
   case f
   of FnFclose: result = closeFile(m, h, p, file, dest)
@@ -102,7 +136,7 @@ proc callStdio(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Scala
     var s: Buffer = @[]
     result = if f == FnFputs: fetchText(m, toPointer(a[0]), high(int), s) else: format(m, toPointer(a[1]), a, 2, n, s)
     if not result.failed: dest = writeText(s, file)
-  of FnFputc: dest = number(int(hostFputc(int32Of(a[0]), file)))
+  of FnFputc: dest = writeText(@[uint8(a[0].bits and 0xff'u64)], file)
   of FnFgets: result = readLine(m, a, file, dest)
   of FnFgetc: dest = number(int(hostFgetc(file)))
   of FnFread, FnFwrite: result = moveBlocks(m, f, a, file, dest)
@@ -115,6 +149,27 @@ proc callStdio(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Scala
   else: result = misplaced(f)
   keepErrno m, h
 
+proc callWithList(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Scalar): Failure =
+  ## `vprintf` and its variants: the last argument is a `va_list`, the call gets what is in it. The arguments of a C
+  ## function are in a block of their own, see `takeVariable` in eval.nim. The list has the address of the next one.
+  var at = unset()
+  result = loadScalar(m.mem, toPointer(a[n - 1]), 8, 8, at)
+  if result.failed: return
+  if not at.init: return failure(UninitUse, "a va_list before va_start")
+  var all: seq[Scalar] = @[]
+  for i in 0 ..< n - 1: all.add a[i]
+  let first = settled(m.mem, toPointer(at))
+  if first.prov == NoAlloc: return failure(InvalidPointer, "a va_list without arguments")
+  var base, bytes = 0'u64
+  bounds m.mem, first.prov, base, bytes
+  for i in 0 ..< int((base + bytes - first.address) div 8'u64):
+    var v = unset()
+    result = loadScalar(m.mem, first + 8 * i, 8, 8, v)
+    if result.failed: return
+    all.add v
+  let plainId = externId(($f).substr(1))
+  result = callC(m, h, plainId, cast[Regs](addr all[0]), all.len, dest)
+
 proc callC*(m: Machine; h: var Host; id: int32; a: Regs; n: int; dest: var Scalar): Failure =
   ## Any C function that does not wait. `dest` gets the result as C returns it, the caller extends it to its type.
   let f = CFn(id)
@@ -122,7 +177,8 @@ proc callC*(m: Machine; h: var Host; id: int32; a: Regs; n: int; dest: var Scala
   dest = number(0)
   result = checkArgs(f, a, n)
   if result.failed: return
-  if isStdioCall(id): result = callStdio(m, h, f, a, n, dest)
+  if isListCall(id): result = callWithList(m, h, f, a, n, dest)
+  elif isStdioCall(id): result = callStdio(m, h, f, a, n, dest)
   elif isFolderCall(id): result = folderCall(m, h, f, a, dest)
   elif isMacCall(id): result = macCall(m, h, f, a, dest)
   elif isStringCall(id): result = stringCall(m, h, f, a, dest)

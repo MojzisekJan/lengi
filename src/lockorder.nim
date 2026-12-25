@@ -24,7 +24,7 @@ type
     ## A thread waited for `wanted` while it held `held` and the other locks in `all`.
     thread*: int
     held*, wanted*: HeldLock
-    all: seq[uint64]
+    all: seq[uint64]           ## and the read-write locks, `ReadOnly` higher if it holds them for reading
     clock: Clock
 
   LockGraph* = object
@@ -33,6 +33,8 @@ type
     clocks: seq[Clock]         ## of the threads, without the order that locks make
     released: Table[uint64, Clock]   ## by the address of an atomic variable
     locks: HashSet[uint64]     ## their addresses, which also are atomic variables of the library
+
+const ReadOnly* = 1'u64
 
 proc initLockGraph*(): LockGraph =
   LockGraph(held: @[newSeq[HeldLock](0)], requests: @[], clocks: @[@[1'u32]], released: initTable[uint64, Clock](),
@@ -80,7 +82,8 @@ proc canMeet(a, b: Request): bool =
   result = a.thread != b.thread and not orders(a, b) and not orders(b, a)
   if not result: return
   for lock in a.all:
-    if b.all.find(lock) >= 0: return false
+    let whole = lock and not ReadOnly
+    if b.all.find(whole) >= 0 or lock == whole and b.all.find(whole + ReadOnly) >= 0: return false
 
 proc closes(o: LockGraph; path: var seq[Request]): bool =
   ## The last request waits for a lock. Is there a thread that holds it and waits for the next one, up to the lock that
@@ -114,7 +117,8 @@ proc isHeld*(o: LockGraph; me: int; address: uint64): bool =
   for h in o.held[me]:
     if h.lock.address == address: return true
 
-proc request*(o: var LockGraph; me: int; lock: Pointer; site: Site; threaded: bool): seq[Request] =
+proc request*(o: var LockGraph; me: int; lock: Pointer; site: Site; threaded: bool;
+              guards: seq[uint64]): seq[Request] =
   ## Before the running thread waits for the lock. The result is the circle, empty if there is none. The first request
   ## is the new one.
   result = @[]
@@ -122,6 +126,7 @@ proc request*(o: var LockGraph; me: int; lock: Pointer; site: Site; threaded: bo
   if not threaded or isHeld(o, me, lock.address): return
   var all: seq[uint64] = @[]
   for h in o.held[me]: all.add h.lock.address
+  for g in guards: all.add g
   for i in 0 ..< o.held[me].len:
     let r = Request(thread: me, held: o.held[me][i], wanted: wanted, all: all, clock: o.clocks[me])
     remember o, r
@@ -140,10 +145,16 @@ proc drop(o: var LockGraph; thread: int; address: uint64): bool =
       o.held[thread].delete i
       return true
 
-proc give*(o: var LockGraph; me: int; address: uint64) =
-  ## A lock of the standard library may be released by another thread than the one that took it.
-  if drop(o, me, address): return
+proc give*(o: var LockGraph; me: int; address: uint64): bool {.discardable.} =
+  ## False if the thread does not hold the lock.
+  drop(o, me, address)
+
+proc giveOther*(o: var LockGraph; address: uint64; waiting: seq[int]) =
+  ## A lock of the standard library may be released by another thread than the one that took it. The threads that still
+  ## wait for a lock have an entry too, but they come last.
   for thread in 0 ..< o.held.len:
+    if waiting.find(thread) < 0 and drop(o, thread, address): return
+  for thread in waiting:
     if drop(o, thread, address): return
 
 proc locksOf*(o: LockGraph; thread: int): seq[HeldLock] = o.held[thread]

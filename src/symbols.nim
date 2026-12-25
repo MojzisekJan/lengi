@@ -5,7 +5,8 @@
 ## procs are replaced and every request becomes an allocation of its own. See `heapOpOf`.
 
 import std / [tables, strutils]
-import platform, values, memory, modules, layout, code, cnames
+import "../compiler/src/lib" / nifcore
+import platform, values, memory, modules, layout, code, cnames, cfiles
 
 proc voidTy*(): Ty = Ty(kind: TVoid, size: 0'i32, align: 1'i32, cur: default(Cursor))
 proc badTy*(): Ty = Ty(kind: TBad, size: 0'i32, align: 1'i32, cur: default(Cursor))
@@ -42,6 +43,31 @@ proc parseSig*(m: Machine; decl: Cursor): Sig =
       else: result.params.add tyOf(m, d.typ)
       skip p
   result.ret = tyOf(m, t.returnType)
+
+proc sameClass(a, b: Ty): bool =
+  ## Values of both types are passed in the same way.
+  if a.kind == TAgg or b.kind == TAgg: a.kind == b.kind and a.size == b.size
+  elif a.kind == TFloat or b.kind == TFloat: a.kind == b.kind and a.size == b.size
+  else: a.size == b.size
+
+proc describe(t: Ty): string =
+  case t.kind
+  of TVoid: result = "nothing"
+  of TAgg: result = "an object of " & plural(t.size, "byte")
+  of TFloat: result = "a float of " & plural(t.size, "byte")
+  else: result = "a value of " & plural(t.size, "byte")
+
+proc checkSignature*(want, have: Sig): string =
+  result = ""
+  if want.params.len != have.params.len:
+    return "a proc with " & plural(have.params.len, "parameter") & " is called with " & $want.params.len
+  for i in 0 ..< want.params.len:
+    if not sameClass(want.params[i], have.params[i]):
+      return "parameter " & $(i + 1) & " of the proc is " & describe(have.params[i]) &
+        ", but the call passes " & describe(want.params[i])
+  let aggregates = want.ret.kind == TAgg or have.ret.kind == TAgg
+  if (want.ret.kind != TVoid or aggregates) and not sameClass(want.ret, have.ret):
+    result = "the proc returns " & describe(have.ret) & ", but the call expects " & describe(want.ret)
 
 proc isAllocator(file: string): bool =
   file.endsWith("/std/system/memory.nim") or file.endsWith("/std/system/mimalloc.nim")
@@ -94,6 +120,13 @@ proc procId*(m: Machine; s: SymId): int32 =
     p.name = cname
     p.kind = ExternProc
     p.fn = externId(libraryName(cname, sig))
+    let header = findPragma(pragmasOf(decl), HeaderP)
+    if p.fn < 0'i32 and not cursorIsNil(header):
+      let inlined = headerFunction(m.prog, cname, strVal(sub(header), m.prog.pool))
+      if inlined != NoSymId:
+        result = procId(m, inlined)
+        m.procIds[s] = result
+        return
   elif posOf(m.prog, decl).file.endsWith("/std/system/alloc.nim"): p.kind = DefaultHeapProc
   else:
     p.fn = heapOpOf(m, p.name, decl, sig)
@@ -176,6 +209,24 @@ proc newGlobal*(m: Machine; s: SymId): GlobalVar =
   if size > 0: discard fillBytes(m.mem, result.address, size, 0'u8)
   if not isConst and isTracked(m, name, node): track m.mem, result.address
 
+proc streamIndex*(name: string): int =
+  ## Of a C variable, -1 for any other.
+  case name
+  of "stdin": 0
+  of "stdout": 1
+  of "stderr": 2
+  else: -1
+
+proc streamVariable*(m: Machine; index: int): Pointer =
+  ## The variable `stdin`, `stdout` or `stderr`. `stdio.nim` knows the block that it points to.
+  if m.streamVars[index].prov == NoAlloc:
+    let site = newSite(m.mem, ["stdin", "stdout", "stderr"][index], noPos())
+    m.streams[index] = allocate(m.mem, FileSize, 8, Global, site)
+    discard fillBytes(m.mem, m.streams[index], FileSize, 0'u8)
+    m.streamVars[index] = allocate(m.mem, 8, 8, Global, site)
+    discard storeScalar(m.mem, m.streamVars[index], 8, 8, toScalar(m.streams[index]))
+  result = m.streamVars[index]
+
 proc threadVarIndex*(m: Machine; s: SymId): int =
   for i in 0 ..< m.threadVars.len:
     if m.threadVars[i] == s: return i
@@ -198,4 +249,4 @@ proc cConstant*(name: string): int64 =
   of "FP_NORMAL": result = int64(FpNormal)
   else: result = -1'i64
 
-proc isKnownConstant*(name: string): bool {.nimcall.} = name == "environ" or cConstant(name) >= 0'i64
+proc isKnownConstant*(name: string): bool {.nimcall.} = name == "environ" or streamIndex(name) >= 0 or cConstant(name) >= 0'i64

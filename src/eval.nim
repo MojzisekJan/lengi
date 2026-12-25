@@ -9,8 +9,9 @@ import std / [tables, syncio, strutils]
 import "../compiler/src/lib" / intrinsics
 import values, memory, modules, code, symbols, expressions, lower, arithmetic, partial, builtins
 import cnames, transfer, externs, stdio, sockets, descriptors, threads, races, lockorder, processes, signals
-import leaks, messages, report
-import backwards, hooks, costs
+import leaks, marks, messages, report, capture, orders, points
+import peephole, backwards, inputs, trace, hooks, costs
+from stores import Kept
 
 type
   Track* = object
@@ -28,6 +29,8 @@ type
     maxHeap*: int        ## in megabytes, 0: no limit. Above it `malloc` returns nil.
     style*: Style        ## of the reports
     restart*: Restart    ## the options without --seed
+    orders*: OrderSettings
+    batch*: nil Batch        ## runs the program with many inputs
 
   Frame = object
     p: ProcPtr
@@ -46,7 +49,9 @@ type
     regs: Regs
 
   Outcome = enum
-    Done, Failed, Exited
+    Done, Failed, Exited,
+    Stopped,     ## by a signal that the program does not handle
+    Back         ## the thread `parked` has its turn, or the program is over
 
   Writes = object
     ## To one tracked variable, or to the tracked block.
@@ -59,6 +64,7 @@ type
     thread: int
     held: HeldLock
     report: Report
+    key: uint64          ## see `foundKey`
 
   Vm = object
     m: Machine
@@ -78,14 +84,21 @@ type
     family: Family
     signals: Signals
     forkedAt: SrcPos     ## the call that made this process, without a file for the first one
+    divided: bool        ## see `divide`
     fixed: int           ## above 0 no other thread may run
     pauseNow: bool     ## before the next atomic operation
     atomicNow: bool
     watch: bool          ## there are several threads, so accesses are recorded to find data races
+    ordered: bool        ## the option --all-orders: threads take turns only at the points of points.nim
+    quiet: int           ## the depth of the frame of a lock of the library, whose steps are no points, or 0
+    quietProc: nil ProcPtr
+    parked: int          ## a thread that has no frames because it is at the end of the program, or -1
     raced: Failure       ## found while variables were released
     writes: seq[Writes]
     other: Access        ## the access that a data race conflicts with
     abandoned: seq[Abandoned]
+    stoppedBy: int32             ## the signal
+    failedCheck: Report          ## why the program ended itself, without a note if it was no failed check
     heldAtEnd: HeldLock          ## for the report `held-lock`
     endedVars: Table[int, int]   ## with `--leaks`: the thread variables of ended threads, by the blocks they had
 
@@ -307,6 +320,7 @@ proc accessName(vm: Vm): string =
 proc noteAccess(vm: var Vm; pc: int; address: Pointer; size: int; write, atomic: bool): Failure {.noinline.} =
   let p = settled(vm.m.mem, address)
   result = ok()
+  if vm.ordered and write and not atomic: hasWritten vm.threads.orders, vm.threads.current, p.prov
   if access(vm.threads.races, vm.m.mem, vm.threads.current, p, size, write, atomic, blockSite(vm, pc), vm.other):
     let what = (if atomic: "atomic " else: "") & (if write: "write" else: "read")
     result = failure(DataRace, what & " of " & plural(size, "byte") & " of " & title(vm.m.mem, p.prov) &
@@ -319,6 +333,30 @@ proc noteRelease(vm: var Vm; address: Pointer): Failure {.noinline.} =
     result = failure(DataRace, "the release of " & title(vm.m.mem, p.prov) & " races with the " & accessName(vm),
                      p.prov)
 
+proc isQuiet(vm: Vm): bool =
+  ## The running steps belong to one operation of a lock.
+  vm.quiet > 0 and vm.frames.len >= vm.quiet and vm.frames[vm.quiet-1].p == vm.quietProc
+
+proc olderStore(vm: var Vm; stores: int): int =
+  ## How far an atomic load goes back, for --all-orders.
+  let me = vm.threads.current
+  if isQuiet(vm): return 0
+  if stores == Kept: hole vm.threads.orders, OldStores
+  result = if wantsNewest(vm.threads.orders, me): 0 else: pick(vm.threads.orders, stores)
+  hasRead vm.threads.orders, me, result > 0
+
+proc noteChange(vm: var Vm; op: IntrinsicOp; p: Pointer; width: int; old, dest: Scalar; flaky: bool) =
+  ## After an atomic operation that can write, for --all-orders.
+  if isQuiet(vm): return
+  let me = vm.threads.current
+  if op == AtomicCompareExchangeOp and dest.bits == 0'u64: notWritten vm.threads.orders
+  var now = unset()
+  discard loadScalar(vm.m.mem, p, width, width, now)
+  if now.bits == old.bits and now.prov == old.prov and now.init == old.init:
+    sameValue vm.threads.orders
+    hasRead vm.threads.orders, me, flaky
+  else: vm.threads.orders.loops[me].progress = true
+
 proc noteAtomic(vm: var Vm; pc: int; op: IntrinsicOp; a: Regs; width: int; dest: var Scalar): Failure =
   ## `dest` is the result of the operation. A load may get an older value. The order is an argument of the GCC function.
   let me = vm.threads.current
@@ -326,7 +364,8 @@ proc noteAtomic(vm: var Vm; pc: int; op: IntrinsicOp; a: Regs; width: int; dest:
   template order(i: int): int {.untyped.} = int(a[i].bits and 0xff'u64)
   template load(order: int) {.untyped.} =
     let n = choices(vm.threads.races, me, p, width, order)
-    atomicLoad vm.threads.races, me, p, width, order, (if n > 1: below(vm.threads, n) else: 0), dest
+    let back = if vm.ordered: olderStore(vm, n) elif n > 1: below(vm.threads, n) else: 0
+    atomicLoad vm.threads.races, me, p, width, order, back, dest
   template store(order: int; update: bool) {.untyped.} =
     if update: atomicRead vm.threads.races, me, p, order
     var now = unset()
@@ -347,6 +386,10 @@ proc noteAtomic(vm: var Vm; pc: int; op: IntrinsicOp; a: Regs; width: int; dest:
       atomicLoad vm.threads.races, me, p, width, order(5), 0, newest
   else: store order(2), true
 
+proc instrPlace(vm: Vm; pc: int): int =
+  ## A number for the running instruction.
+  cast[int](addr vm.frames[vm.frames.len-1].p.code[pc])
+
 proc isAtomic(op: IntrinsicOp): bool {.inline.} = op >= AtomicLoadOp and op <= AtomicThreadFenceOp
 
 proc atomicCall(vm: var Vm; pc: int; op: IntrinsicOp; a: Regs; n, size: int; dest: var Scalar): Failure {.noinline.} =
@@ -361,11 +404,14 @@ proc atomicCall(vm: var Vm; pc: int; op: IntrinsicOp; a: Regs; n, size: int; des
   result = callIntrinsic(vm.m, op, a, n, width, dest)
   if result.failed or not valid: return
   if op != AtomicLoadOp: beforeStore vm.threads.races, p, width, old
-  if op == AtomicCompareExchangeOp and a[3].bits != 0'u64 and dest.bits != 0'u64 and
-      below(vm.threads, WeakFailure) == 0:
+  let flaky = op == AtomicCompareExchangeOp and a[3].bits != 0'u64 and dest.bits != 0'u64 and
+    (if vm.ordered: failsOnce(vm.threads.orders, vm.threads.current, instrPlace(vm, pc))
+     else: below(vm.threads, WeakFailure) == 0)
+  if flaky:
     result = storeScalar(vm.m.mem, p, width, width, old)
     dest = number(0)
   if not result.failed: result = noteAtomic(vm, pc, op, a, width, dest)
+  if vm.ordered and op != AtomicLoadOp: noteChange vm, op, p, width, old, dest, flaky
 
 proc noteTouches(vm: var Vm; pc: int): Failure {.noinline.} =
   ## The accesses of a C function that has just returned.
@@ -407,6 +453,18 @@ proc notePoll(vm: var Vm; pc: int; a: Regs; done: bool): Failure =
       result = if done: noteAccess(vm, pc, list + 8 * i + 6, 2, true, false)
                else: noteAccess(vm, pc, list + 8 * i, 6, false, false)
 
+proc waitingForLocks(vm: Vm): seq[int] =
+  ## The threads that are in `acquire` of a lock of the standard library.
+  result = @[]
+  for i in 0 ..< vm.stacks.len:
+    if i == vm.threads.current: continue
+    for k in 0 ..< vm.stacks[i].frames.len:
+      let p = vm.stacks[i].frames[k].p
+      var event = LockGone
+      if lockEvent(vm.m, p.name, p.decl, event) and event == LockWanted:
+        result.add i
+        break
+
 proc lockCall(vm: var Vm; pc: int; event: LockEvent; address, value: Scalar): Failure {.noinline.} =
   ## The program is in a proc of a lock of the standard library. `value` is the result of `tryAcquire`.
   let me = vm.threads.current
@@ -415,12 +473,15 @@ proc lockCall(vm: var Vm; pc: int; event: LockEvent; address, value: Scalar): Fa
   result = ok()
   case event
   of LockWanted:
-    vm.pauseNow = vm.threads.alive > 1 and below(vm.threads, LockPause) == 0
+    vm.pauseNow = not vm.ordered and vm.threads.alive > 1 and below(vm.threads, LockPause) == 0
     result = wantLock(vm.threads, p, site)
     take vm.threads.races.order, me, p, site
   of LockTried:
     if value.bits != 0'u64: take vm.threads.races.order, me, p, site
-  of LockGiven: give vm.threads.races.order, me, p.address
+  of LockGiven:
+    if not give(vm.threads.races.order, me, p.address):
+      giveOther vm.threads.races.order, p.address, waitingForLocks(vm)
+      if vm.ordered: handedOver vm.threads.orders, p.address
   of LockGone: destroyed vm.threads.races.order, p.address
 
 proc noteHeap(vm: var Vm; f: CFn; a: Regs): Failure =
@@ -460,6 +521,7 @@ proc heapCall(vm: var Vm; p: ProcPtr; args: Regs; pc: int; dest: var Scalar): Fa
   for i in 0 ..< n:
     if not args[i].init: return unsetValue("argument " & $(i + 1) & " of " & p.name, args[i])
   let last = args[n-1]
+  if vm.ordered: vm.threads.orders.loops[vm.threads.current].progress = true
   if vm.watch and HeapOp(p.fn) in {HeapFree, HeapRealloc}:
     result = noteRelease(vm, toPointer(if HeapOp(p.fn) == HeapFree: last else: args[n-2]))
     if result.failed: return
@@ -471,11 +533,29 @@ proc heapCall(vm: var Vm; p: ProcPtr; args: Regs; pc: int; dest: var Scalar): Fa
   of HeapRealloc: result = heapRealloc(vm.m, toPointer(args[n-2]), cast[int](last.bits), heapSite(vm, pc), dest)
   if vm.watch and HeapOp(p.fn) in {HeapAlloc, HeapAlloc0, HeapRealloc} and not result.failed: noteNewBlock vm, pc, dest
 
-proc takeAggregates(vm: var Vm; p: ProcPtr; r: Regs; pc: int): Failure =
+proc takeVariable(vm: var Vm; a: AggParam; r: Regs; count: int): Failure =
+  ## The arguments from register `a.reg` on go to memory, each into 8 bytes. The register gets the address, the next
+  ## one has the address for the result, which is behind the arguments.
+  let first = int(a.reg)
+  let resultAt = r[max(count, first)]
+  let list = allocate(vm.m.mem, 8 * max(count - first, 0), 8, StackVar, a.site)
+  result = ok()
+  for i in first ..< count:
+    let place = list + 8 * (i - first)
+    result = if r[i].init: storeScalar(vm.m.mem, place, 8, 8, r[i]) else: partlyStored(vm.m, place, 8, 8, r[i])
+    if result.failed: return
+  r[first] = toScalar(list)
+  r[first + 1] = resultAt
+
+proc takeAggregates(vm: var Vm; p: ProcPtr; r: Regs; pc, count: int): Failure =
   ## The aggregate parameters arrive as addresses. The proc gets copies of those that `borrowParams` did not spare.
   result = ok()
   for i in 0 ..< p.aggParams.len:
     let a = p.aggParams[i]
+    if a.size == VariableArguments:
+      result = takeVariable(vm, a, r, count)
+      if result.failed: return
+      continue
     if not r[int(a.reg)].init: return unsetValue("an uninitialised value is used as an address", r[int(a.reg)])
     var v = toPointer(r[int(a.reg)])
     result = allocateCopy(vm.m.mem, toPointer(r[int(a.reg)]), int(a.size), int(a.align), a.site, v)
@@ -502,39 +582,14 @@ proc addFrame(vm: var Vm; p: ProcPtr; r: Regs; base, pc: int; dest: int32) {.inl
   goOnAt vm, pc + 1
   vm.frames.add Frame(p: p, base: base, pc: 0, dest: dest)
 
-proc enter(vm: var Vm; p: ProcPtr; base, pc: int; dest: int32): Failure =
-  ## Makes the frame of `p`, its arguments are at `base`.
+proc enter(vm: var Vm; p: ProcPtr; base, pc: int; dest: int32; count = 0): Failure =
+  ## Makes the frame of `p`, its arguments are at `base`. Only a C function with variable arguments needs `count`.
   if not hasRoom(vm, p, base):
     return failure(TooDeep, "the calls are " & $vm.frames.len & " deep, lengi cannot run more")
   let r = offset(vm.regs, base)
   result = ok()
-  if hasAggregates(p): result = takeAggregates(vm, p, r, pc)
+  if hasAggregates(p): result = takeAggregates(vm, p, r, pc, count)
   if not result.failed: addFrame vm, p, r, base, pc, dest
-
-proc sameClass(a, b: Ty): bool =
-  ## Values of both types are passed in the same way.
-  if a.kind == TAgg or b.kind == TAgg: a.kind == b.kind and a.size == b.size
-  elif a.kind == TFloat or b.kind == TFloat: a.kind == b.kind and a.size == b.size
-  else: a.size == b.size
-
-proc describe(t: Ty): string =
-  case t.kind
-  of TVoid: result = "nothing"
-  of TAgg: result = "an object of " & plural(t.size, "byte")
-  of TFloat: result = "a float of " & plural(t.size, "byte")
-  else: result = "a value of " & plural(t.size, "byte")
-
-proc checkSignature(want, have: Sig): string =
-  result = ""
-  if want.params.len != have.params.len:
-    return "a proc with " & plural(have.params.len, "parameter") & " is called with " & $want.params.len
-  for i in 0 ..< want.params.len:
-    if not sameClass(want.params[i], have.params[i]):
-      return "parameter " & $(i + 1) & " of the proc is " & describe(have.params[i]) &
-        ", but the call passes " & describe(want.params[i])
-  let aggregates = want.ret.kind == TAgg or have.ret.kind == TAgg
-  if (want.ret.kind != TVoid or aggregates) and not sameClass(want.ret, have.ret):
-    result = "the proc returns " & describe(have.ret) & ", but the call expects " & describe(want.ret)
 
 proc procBehind(vm: Vm; value: Scalar; sig: Sig; id: var int32): Failure =
   ## The proc a pointer points to.
@@ -576,7 +631,8 @@ proc newVariable(vm: var Vm; info: int): Scalar =
 
 proc setStop(vm: var Vm) =
   vm.stopAt = if vm.opts.maxSteps > 0'i64: vm.opts.maxSteps else: high(int64)
-  if vm.threads.alive > 1: vm.stopAt = min(vm.stopAt, vm.steps + int64(1 + below(vm.threads, Quantum)))
+  if vm.threads.alive > 1 and not vm.ordered:
+    vm.stopAt = min(vm.stopAt, vm.steps + int64(1 + below(vm.threads, Quantum)))
   if anyArrived(): vm.stopAt = min(vm.stopAt, vm.steps + 2'i64)   # its handler has to wait a little
 
 proc switchTo(vm: var Vm; next: int) =
@@ -620,11 +676,47 @@ proc enterHandler(vm: var Vm; sig: int32; h: Handler): Failure =
   result = enter(vm, p, base, next - 1, HandlerDest)
   started vm.signals, sig, h, vm.threads.current, vm.frames.len
 
+proc isStopped(vm: var Vm): bool =
+  vm.stoppedBy = stopSignal(vm.signals)
+  result = vm.stoppedBy != 0'i32
+
+proc leaveThread(vm: var Vm; value: Scalar)
+
+proc waitingInTurn(vm: var Vm) =
+  ## For the report of a deadlock: these threads have not started the call where they wait.
+  for i in 0 ..< vm.threads.list.len:
+    if vm.threads.orders.where[i] == AtPoint:
+      if i == vm.threads.current: inc vm.frames[vm.frames.len-1].pc
+      else: inc vm.stacks[i].frames[vm.stacks[i].frames.len-1].pc
+
+proc nextTurn(vm: var Vm): Outcome =
+  ## What `schedule` does for --all-orders.
+  while true:
+    let next = nextInOrder(vm.threads, vm.m, vm.steps)
+    if next == NothingLeft: return Back
+    if next < 0:
+      let n = vm.threads.alive
+      waitingInTurn vm
+      vm.threads.orders.stuck = true
+      vm.failure = failure(Deadlock, if n == 1: "the only thread waits for " & reason(vm.threads, vm.threads.current)
+                                     else: "all " & $n & " threads wait")
+      return Failed
+    if next != vm.threads.current: switchTo vm, next
+    if vm.frames.len > 0:
+      setStop vm
+      return Done
+    vm.threads.orders.granted = false
+    if next == vm.parked: return Back
+    leaveThread vm, vm.threads.orders.results[next]
+    vm.threads.orders.where[next] = Over
+
 proc schedule(vm: var Vm): Outcome {.noinline.} =
   ## Puts the frames of the next thread into `vm.frames`.
   if vm.fixed > 0:
     vm.failure = failure(Unsupported, "a thread waits while lengi sets an initial value or flushes the output")
     return Failed
+  if isStopped(vm): return Stopped
+  if vm.ordered: return nextTurn(vm)
   if vm.threads.alive == 0:   # the thread that called `fork` was not the main one
     vm.host.exited = true
     vm.host.exitCode = 0
@@ -678,6 +770,7 @@ proc noteThreadVars(vm: var Vm) =
       for k in 0 ..< blocks.len: vm.endedVars[blockNumber(vm.m.mem, blocks[k])] = i
 
 proc makeReport(vm: Vm): Report {.noinline.}
+proc foundKey(vm: Vm): uint64
 
 proc heldLock(vm: var Vm; held: HeldLock): Failure =
   vm.heldAtEnd = held
@@ -694,7 +787,7 @@ proc checkLocks(vm: var Vm; pc: int): Failure {.noinline.} =
   goOnAt vm, pc + 1
   for held in locksOf(vm.threads.races.order, me):
     vm.failure = heldLock(vm, held)
-    vm.abandoned.add Abandoned(thread: me, held: held, report: makeReport(vm))
+    vm.abandoned.add Abandoned(thread: me, held: held, report: makeReport(vm), key: foundKey(vm))
   vm.failure = ok()
 
 proc isAbandoned(vm: Vm; a: Abandoned): bool =
@@ -703,16 +796,31 @@ proc isAbandoned(vm: Vm; a: Abandoned): bool =
   for held in locksOf(vm.threads.races.order, a.thread):
     if held.lock.address == a.held.lock.address: return true
 
+proc noteThreadEnd(vm: var Vm) =
+  ## The end of a thread variable counts as a write, as that of any other one.
+  if not vm.watch or vm.threads.current == 0: return
+  let me = vm.threads.current
+  for i in 0 ..< vm.threads.list[me].tls.len:
+    let p = vm.threads.list[me].tls[i]
+    if p.prov != NoAlloc and not vm.raced.failed: vm.raced = noteRelease(vm, p)
+
 proc leaveThread(vm: var Vm; value: Scalar) =
   ## The end of a thread that is not the main one. Its thread variables are gone.
   let me = vm.threads.current
   if vm.opts.leaks: noteThreadVars vm
   for i in 0 ..< vm.threads.list[me].tls.len:
     if vm.threads.list[me].tls[i].prov != NoAlloc:
-      if vm.watch: discard noteRelease(vm, vm.threads.list[me].tls[i])
       discard release(vm.m.mem, vm.threads.list[me].tls[i], Global, vm.host.site)
   vm.threads.list[me].tls = @[]
   endThread vm.threads, value
+
+proc endOfThread(vm: var Vm; value: Scalar) =
+  ## Its frames are gone. With --all-orders the end waits for its turn, see `nextTurn`.
+  if vm.ordered:
+    let me = vm.threads.current
+    vm.threads.orders.results[me] = value
+    arrive vm.threads.orders, me, endPoint(vm.threads, me)
+  else: leaveThread vm, value
 
 proc programFrame(vm: Vm): int =
   ## The innermost frame that is not in the library.
@@ -806,9 +914,10 @@ proc exitThread(vm: var Vm; a: Regs; pc: int; act: var Action): Failure =
   for i in countdown(vm.frames.len - 1, 0):
     let f = vm.frames[i]
     leave vm, f.p, offset(vm.regs, f.base), max(f.pc - 1, 0)
+  noteThreadEnd vm
   if vm.raced.failed: return vm.raced   # the report still needs the frames
   vm.frames.len = 0
-  leaveThread vm, a[0]
+  endOfThread vm, a[0]
   act = Wait
 
 proc fileCall(vm: var Vm; fn: CCall; a: Regs; n, pc: int; dest: var Scalar; act: var Action): Failure =
@@ -825,9 +934,10 @@ proc fileCall(vm: var Vm; fn: CCall; a: Regs; n, pc: int; dest: var Scalar; act:
     if interrupted(vm.threads): endWait vm.threads, vm.m, vm.host, dest
     else: act = waitForFile(vm.threads, f, a)
   else:
+    let file = if vm.watch and a[0].init: fileClock(int32Of(a[0])) else: AnyFile     # before `close`
     result = callC(vm.m, vm.host, fn.id, a, n, dest)
     finished vm.threads
-    if not result.failed: noteFile vm.threads, f, a, dest
+    if not result.failed: noteFile vm.threads, f, a, dest, file
   if vm.watch and not sends and act == Go and not result.failed:
     result = if polls: notePoll(vm, pc, a, true) else: noteTransfer(vm, pc, f, a, cast[int](dest.bits))
 
@@ -859,7 +969,8 @@ proc noteLock(vm: var Vm; f: CFn; a: Regs; pc: int): Failure =
      FnRwLockUnlock, FnCondSignal, FnCondBroadcast:
     result = touch(a[0], false)
   of FnCondWait, FnCondTimedWait:
-    result = touch(a[0], false)
+    # a thread that was woken needs only the mutex, the condition variable may be gone
+    if isFirstTry(vm.threads): result = touch(a[0], false)
     if not result.failed: result = touch(a[1], false)
   else: discard
 
@@ -904,12 +1015,185 @@ proc plainCall(vm: var Vm; id: int32; a: Regs; n, pc: int; dest: var Scalar): Fa
     noteNewBlock vm, pc, dest
   result = noteTouches(vm, pc)
 
+proc addState(vm: var Vm; state: var seq[Scalar]; slots: seq[AllocId]; v: Scalar) =
+  ## An address in a variable of the thread counts as number of the variable and offset, because a variable in the body
+  ## of a loop has another address each time.
+  var v = v
+  if v.prov != NoAlloc:
+    let i = slots.find(v.prov)
+    if i >= 0:
+      var base, size = 0'u64
+      bounds vm.m.mem, v.prov, base, size
+      v = Scalar(bits: v.bits - base, prov: AllocId(-2'i32 - int32(i)), init: v.init)
+  state.add v
+
+proc addSlots(r: Regs; first, last: int32; slots: var seq[AllocId]) =
+  for i in first ..< last:
+    if r[int(i)].prov != NoAlloc: slots.add r[int(i)].prov
+
+proc localState(vm: var Vm; pc: int): seq[Scalar] =
+  ## All that decides what the running thread does next, apart from what it reads from other memory. Empty when it is
+  ## too much.
+  const Most = 4096
+  var slots: seq[AllocId] = @[]
+  result = @[]
+  for i in 0 ..< vm.frames.len:
+    let p = vm.frames[i].p
+    let r = offset(vm.regs, vm.frames[i].base)
+    addSlots r, p.slotLo, p.slotHi, slots
+    addSlots r, p.tempLo, p.tempHi, slots
+    for a in p.aggParams: addSlots r, a.reg, a.reg + 1'i32, slots
+  for i in 0 ..< vm.frames.len:
+    let p = vm.frames[i].p
+    let r = offset(vm.regs, vm.frames[i].base)
+    result.add number(cast[int](p))
+    result.add number(if i == vm.frames.len - 1: pc else: vm.frames[i].pc)
+    if result.len + int(p.nregs) > Most: return @[]
+    for k in 0 ..< int(p.nregs): addState vm, result, slots, r[k]
+  for id in slots:
+    var base, size = 0'u64
+    bounds vm.m.mem, id, base, size
+    if result.len + int(size shr 3) > Most: return @[]
+    var at = 0'u64
+    while at < size:
+      let n = if size - at >= 8'u64: 8 else: 1
+      var v = unset()
+      if loadScalar(vm.m.mem, Pointer(address: base + at, prov: id), n, 1, v).failed: return @[]
+      addState vm, result, slots, v
+      at += uint64(n)
+  let me = vm.threads.current
+  for i in 0 ..< vm.threads.orders.loops[me].written.len:
+    let id = vm.threads.orders.loops[me].written[i]
+    var base, size = 0'u64
+    bounds vm.m.mem, id, base, size
+    if size > 0'u64 and slots.find(id) < 0: vm.threads.orders.loops[me].progress = true
+
+proc mustWaitForTurn(vm: var Vm; p: Point): bool =
+  ## The running thread is before the operation `p`. False when it has its turn.
+  if vm.threads.orders.granted:
+    vm.threads.orders.granted = false
+    return false
+  result = not isLocal(p)
+  if result: arrive vm.threads.orders, vm.threads.current, p
+
+proc atomicTurn(vm: var Vm; pc: int; op: IntrinsicOp; a: Regs; size: int): bool =
+  if vm.threads.orders.granted:
+    vm.threads.orders.granted = false
+    return false
+  if isQuiet(vm) or not a[0].init: return false
+  let p = pointOf(op, a, size, settled(vm.m.mem, toPointer(a[0])))
+  if op != AtomicThreadFenceOp:
+    let state = localState(vm, pc)
+    comesToRead vm.threads.orders, vm.threads.current, state
+  result = mustWaitForTurn(vm, p)
+
+proc lockTurn(vm: var Vm; event: LockEvent; address: Scalar): bool =
+  result = false
+  if not vm.watch or event notin {LockWanted, LockGiven} or not address.init: return
+  let p = settled(vm.m.mem, toPointer(address))
+  let isOwner = isHeld(vm.threads.races.order, vm.threads.current, p.address)
+  if mustWaitForTurn(vm, lockPoint(event, p, isOwner)): return true
+  vm.quiet = vm.frames.len
+  vm.quietProc = vm.frames[vm.frames.len-1].p
+  vm.threads.orders.loops[vm.threads.current].progress = true
+
 type
   AfterCall = enum
     GoOn, Entered, Switch, Leave, Fail   ## Entered: the frame of another proc is on top now
 
+proc callTurn(vm: var Vm; id: int32; a: Regs; pc: int; act: var AfterCall): bool =
+  ## Before a C function. True when it must not run now.
+  result = false
+  let f = CFn(id)
+  let me = vm.threads.current
+  let effect = effectOf(vm.threads.orders, f, a)
+  if effect == Refused:
+    discard stop(vm, pc, failure(Unsupported, $f & " with --all-orders"))
+    act = Fail
+    return true
+  if not vm.watch: return
+  if effect == Shared and a[0].init and not isQuiet(vm) and mustWaitForTurn(vm, pointOf(vm.threads, f, a)):
+    goOnAt vm, pc
+    act = Switch
+    return true
+  if isFutexWait(f, a): hasRead vm.threads.orders, me, false
+  elif not isRepeatable(f, a): vm.threads.orders.loops[me].progress = true
+
 const HeapFunctions = {FnMalloc, FnMiMalloc, FnCalloc, FnMiCalloc, FnRealloc, FnMiRealloc, FnFree, FnMiFree, FnMemalign,
                        FnAlignedAlloc, FnStrdup, FnStrndup, FnFopen, FnFclose}
+
+proc noteFailedCheck(vm: var Vm) {.noinline.}
+
+proc fetchText(m: Machine; address: Pointer; n: int; dest: var Text): bool =
+  ## False if some byte cannot be read, which is no error here.
+  result = true
+  for i in 0 ..< min(n, MaxText):
+    var c = unset()
+    if loadScalar(m.mem, address + i, 1, 1, c).failed or not c.init: return false
+    dest.add chr(int(c.bits and 0xff'u64))
+
+proc fetchString(m: Machine; address: Pointer; dest: var Text): bool =
+  ## Of a `string` of the library, see system/stringimpl.nim there: a length byte and up to 14 characters, or 254 or 255
+  ## and a pointer to the length, two more words and the characters.
+  const
+    Inline = 14
+    Header = 24
+  var first, more, len = unset()
+  dest = emptyText()
+  if loadScalar(m.mem, address, 1, 1, first).failed or not first.init: return false
+  let n = int(first.bits and 0xff'u64)
+  if n <= Inline: return fetchText(m, address + 1, n, dest)
+  if loadScalar(m.mem, address + 8, 8, 8, more).failed or not more.init: return false
+  if loadScalar(m.mem, toPointer(more), 8, 8, len).failed or not len.init: return false
+  result = fetchText(m, toPointer(more) + Header, cast[int](len.bits), dest)
+
+proc noteStrings(vm: Vm; t: TracePtr; a, b: Scalar) {.noinline.} =
+  var x, y = emptyText()
+  if a.init and b.init and fetchString(vm.m, toPointer(a), x) and
+      fetchString(vm.m, toPointer(b), y): noteTexts t, x, y
+
+proc noteBytes(vm: Vm; t: TracePtr; a: Regs) =
+  ## Of `memcmp`.
+  var x, y = emptyText()
+  if a[0].init and a[1].init and a[2].init:
+    let n = cast[int](a[2].bits)
+    if fetchText(vm.m, toPointer(a[0]), n, x) and fetchText(vm.m, toPointer(a[1]), n, y): noteTexts t, x, y
+
+proc makeReady(vm: var Vm; id: int32; free: int): Outcome {.noinline.} =
+  ## Makes the code of a proc. The caller has set the `pc` of the frame on top.
+  prepare vm.m, id
+  result = if vm.m.pending.len > 0: runPending(vm, free) else: Done
+  let b = vm.opts.batch
+  if b != nil and result == Done: noteLearned b, vm.m.procs[id].sym
+
+proc callReady(m: Machine; p: Proc) =
+  ## Does now what the first call of each instruction does later.
+  for i in 0 ..< p.code.len:
+    if p.code[i].op == OpCall:
+      let q = procPtr(m, p.code[i].a)
+      if q.kind == LengProc and q.ready and not q.sig.varargs:
+        p.code[i].imm = cast[int64](q)
+        p.code[i].op = OpCallReady
+
+proc learn(vm: var Vm; b: Batch) =
+  ## Makes the code that the last run needed, so that the next one starts with it.
+  var some = false
+  for s in takeLearned(b):
+    let id = procId(vm.m, s)
+    if not vm.m.procs[id].ready and makeReady(vm, id, freeRegister(vm)) == Done:
+      some = true
+      learn b, vm.m.prog, vm.m.procs[id].decl
+      for i in 0 ..< vm.m.procs[id].positions.len: fillPosition vm.m, procPtr(vm.m, id), i
+  if some:
+    for i in 0 ..< vm.m.procs.len: callReady vm.m, vm.m.procs[i]
+
+proc divide(vm: var Vm) {.noinline.} =
+  ## The program is about to do what the system can notice. From here each input gets its own process.
+  let b = vm.opts.batch
+  if b != nil:
+    for i in 0 ..< vm.m.procs.len:
+      if vm.m.procs[i].ready: learn b, vm.m.prog, vm.m.procs[i].decl
+    while not runNext(b): learn vm, b
 
 proc runC(vm: var Vm; id: int32; r: Regs; base, n, pc: int; dest: int32): AfterCall {.noinline.} =
   ## The arguments are in `n` registers from `base`. `dest` is the register for the result or -1. The next instruction
@@ -922,6 +1206,16 @@ proc runC(vm: var Vm; id: int32; r: Regs; base, n, pc: int; dest: int32): AfterC
   let fn = realCall(id, a, n)
   let own = offset(a, fn.skipped)
   let frames = vm.frames.len
+  if vm.ordered:
+    var instead = GoOn
+    if callTurn(vm, fn.id, own, pc, instead): return instead
+  if vm.opts.batch != nil and not vm.divided and not isPrivate(fn.id):
+    goOnAt vm, pc + 1
+    vm.divided = true
+    divide vm
+  if vm.m.traced and fn.id == int32(ord(FnMemcmp)):
+    let b = vm.opts.batch
+    if b != nil: noteBytes vm, b.trace, own
   var value = unset()
   var act = Go
   let f = if waits(vm, fn.id): blockingCall(vm, fn, own, n - fn.skipped, pc, value, act)
@@ -933,7 +1227,9 @@ proc runC(vm: var Vm; id: int32; r: Regs; base, n, pc: int; dest: int32): AfterC
   if act != Wait and dest >= 0'i32: r[int(dest)] = value
   if vm.frames.len > frames: return Entered   # pthread_once
   if vm.frames.len > 0: goOnAt vm, pc + 1
-  if vm.host.exited: Leave
+  if vm.host.exited:
+    noteFailedCheck vm
+    Leave
   elif act == Wait or act == Pass and vm.threads.alive > 1 or vm.stopAt == 0'i64 and vm.fixed == 0: Switch
   else: GoOn
 
@@ -1067,7 +1363,7 @@ proc offsetOf(m: Machine; p: Pointer): int =
 proc validLoad(m: Machine; v: var Scalar; size, valid: int; address: Pointer): Failure =
   ## The value must be one of the type. Negative values of an enum get their sign here.
   let values = addr m.valid[valid]
-  if values.lo < 0'i64: extendSign v, uint8(size)
+  if values.lo < 0'i64 and size < 8: extendSign v, uint8(size)
   if values[].contains(cast[int64](v.bits)): result = ok()
   else:
     let p = settled(m.mem, address)
@@ -1097,6 +1393,9 @@ template switchThread() {.untyped.} =
   continue
 
 template pauseAt(next: int) {.untyped.} =
+  if vm.fixed == 0 and isStopped(vm):
+    goOnAt vm, pc + 1
+    return Stopped
   if vm.opts.maxSteps > 0'i64 and vm.steps >= vm.opts.maxSteps:
     return stop(vm, pc, failure(StepLimit, "stopped after " & plural(int(vm.steps), "step")))
   goOnAt vm, next
@@ -1117,7 +1416,10 @@ template watched(p: Pointer; size: int; write: bool) {.untyped.} =
 template finish(value: Scalar) {.untyped.} =
   ## Leaves the running proc.
   let res = value
-  if vm.frames.len == 1 and vm.threads.current != owner: check checkLocks(vm, pc)
+  if vm.frames.len == 1 and vm.threads.current != owner:
+    check checkLocks(vm, pc)
+    noteThreadEnd vm
+    noRaced
   if hasVars(p):
     leave vm, p, r, pc
     noRaced
@@ -1127,26 +1429,24 @@ template finish(value: Scalar) {.untyped.} =
     if depth == 0: vm.regs[0] = res
     return Done
   if vm.frames.len == 0:
-    leaveThread vm, res
+    endOfThread vm, res
     switchThread
   reload
   if dest >= 0'i32: r[int(dest)] = res
   continue
 
-template callProc(id: int32) {.untyped.} =
+template callProc(id: int32; count: int) {.untyped.} =
   inc vm.steps
   if vm.steps >= vm.stopAt: pauseAt pc
   let q = procPtr(vm.m, id)
   let base = vm.frames[vm.frames.len-1].base + int(i.b)
   if q.kind == LengProc:
     if not q.ready:
-      prepare vm.m, id
-      if vm.m.pending.len > 0:
-        goOnAt vm, pc + 1
-        let done = runPending(vm, base + q.sig.params.len + 1)
-        if done != Done: return done
-    check enter(vm, q, base, pc, i.c)
-    if i.op == OpCall:
+      goOnAt vm, pc + 1
+      let done = makeReady(vm, id, base + max(q.sig.params.len, count) + 1)
+      if done != Done: return done
+    check enter(vm, q, base, pc, i.c, count)
+    if i.op == OpCall and not q.sig.varargs:
       i.imm = cast[int64](q)
       i.op = OpCallReady
     reload
@@ -1167,7 +1467,11 @@ template callExternal(id: int32; count: int) {.untyped.} =
   of Fail: return Failed
 
 template runIntrinsic(op: IntrinsicOp) {.untyped.} =
-  if vm.threads.alive > 1 and vm.fixed == 0:
+  if vm.ordered:
+    if vm.watch and isAtomic(op) and atomicTurn(vm, pc, op, offset(r, int(i.b)), int(i.x)):
+      goOnAt vm, pc
+      switchThread
+  elif vm.threads.alive > 1 and vm.fixed == 0:
     if op == CpuRelaxOp:
       goOnAt vm, pc + 1
       switchThread
@@ -1184,6 +1488,57 @@ template runIntrinsic(op: IntrinsicOp) {.untyped.} =
   noteEvent pc
   if i.c >= 0'i32: r[int(i.c)] = value
 
+proc noReturn(m: Machine; message: int64): string =
+  if message == 0'i64: "the end of a proc that must return a value" else: m.messages[int(message) - 1]
+
+proc holds(op: Op; a, b: uint64): bool =
+  case op
+  of OpJTrue: a != 0'u64
+  of OpJFalse: a == 0'u64
+  of OpJEq, OpJEqI, OpSetEq: a == b
+  of OpJNe, OpJNeI, OpSetNe: a != b
+  of OpJLtS, OpJLtSI, OpSetLtS: cast[int64](a) < cast[int64](b)
+  of OpJLeS, OpJLeSI, OpSetLeS: cast[int64](a) <= cast[int64](b)
+  of OpJGtSI: cast[int64](a) > cast[int64](b)
+  of OpJGeSI: cast[int64](a) >= cast[int64](b)
+  of OpJLtU, OpJLtUI, OpSetLtU: a < b
+  of OpJLeU, OpJLeUI, OpSetLeU: a <= b
+  of OpJGtUI: a > b
+  else: a >= b
+
+const
+  NoJump = -1'i32
+  NoValue = -2'i32       ## something is not initialised
+
+proc traced(vm: var Vm; p: ProcPtr; i: InstrPtr; r: Regs; pc: int): int32 {.noinline.} =
+  ## Does and notes what `OpTraced` stands for. The result is the target of the jump, or one of the constants above.
+  let op = Op(i.k)
+  let b = vm.opts.batch
+  if b == nil: return NoJump
+  let t = b.trace
+  let here = place(uint32(p.sym), pc)
+  result = NoJump
+  if op == OpNop:
+    noteStrings vm, t, r[int(i.b)], r[int(i.c)]
+    return
+  let x = r[int(i.b)]
+  if not x.init: return NoValue
+  if op == OpSwitch:
+    let at = x.bits - cast[uint64](i.imm)
+    let n = vm.m.tables[int(i.c)].len
+    if at < uint64(n): result = vm.m.tables[int(i.c)][int(at)]
+    noteBranch t, here, int(result) + 2
+    return
+  let inReg = (op >= OpJEq and op <= OpJLeU) or not isJump(op)
+  let y = if inReg: r[int(i.c)] else: number(int(i.imm))
+  if not y.init: return NoValue
+  let yes = holds(op, x.bits, y.bits)
+  noteBranch t, here, ord(yes)
+  if op notin {OpJTrue, OpJFalse} and int32(x.prov) == 0'i32 and int32(y.prov) == 0'i32:
+    noteNumbers t, here, x.bits, y.bits
+  if not isJump(op): r[int(i.a)] = number(ord(yes))
+  elif yes: result = i.a
+
 proc exec(vm: var Vm): Outcome =
   ## Runs the frame on top until it returns.
   ##
@@ -1191,7 +1546,7 @@ proc exec(vm: var Vm): Outcome =
   ## call, a return or a switch of threads another frame is on top. Then the frame has the `pc` where it goes on, and
   ## `reload` takes `p`, `code`, `r` and `i` from it. A thread that had to wait does its call again, see `switchThread`.
   let depth = vm.frames.len - 1
-  let owner = vm.threads.current
+  let owner = if vm.parked < 0: vm.threads.current else: -1
   var p = vm.frames[depth].p
   var code = cast[Code](addr p.code[0])
   var r = offset(vm.regs, vm.frames[depth].base)
@@ -1367,7 +1722,7 @@ proc exec(vm: var Vm): Outcome =
     of OpLoadValid:
       let q = address(i.b, i.imm)
       loadWhole q:
-        if cast[int64](r[int(i.a)].bits) > int64(i.c shr 16'i32):
+        if r[int(i.a)].bits >= uint64(i.c shr 16'i32):
           check validLoad(vm.m, r[int(i.a)], int(i.k), int(i.c and 0xffff'i32), q)
       watched q, int(i.k), false
     of OpStore:
@@ -1414,6 +1769,16 @@ proc exec(vm: var Vm): Outcome =
         releaseSlots vm, r, i.a, i.a + 1'i32, userSite(vm.m, p, pc)
         noRaced
       r[int(i.a)] = newVariable(vm, int(i.imm))
+    of OpAllocBytes:
+      let n = r[int(i.b)]
+      if not n.init: return uninit(vm, pc, "the length of an array")
+      if s(n.bits) <= 0'i64 or n.bits > 0x7fffffff'u64:
+        return stop(vm, pc, failure(OutOfBounds, "an array of variable length with " & $s(n.bits) & " bytes"))
+      if r[int(i.a)].prov != NoAlloc:
+        releaseSlots vm, r, i.a, i.a + 1'i32, userSite(vm.m, p, pc)
+        noRaced
+      let info = addr vm.m.vars[int(i.imm)]
+      r[int(i.a)] = toScalar(allocate(vm.m.mem, int(n.bits), int(info.align), StackVar, info.site))
     of OpTrack:
       let q = toPointer(r[int(i.a)])
       track vm.m.mem, q
@@ -1449,7 +1814,7 @@ proc exec(vm: var Vm): Outcome =
       let keep = if OvfOp(i.k) == OvfSub: difference(x.prov, y.prov) else: merged(x.prov, y.prov)
       r[int(i.a)] = Scalar(bits: checkedOp(OvfOp(i.k), x.bits, y.bits, int(i.x), overflow), prov: keep, init: true)
       r[int(i.imm)] = number(ord(overflow))
-    of OpCall: callProc i.a
+    of OpCall: callProc i.a, int(i.imm)
     of OpCallReady:
       inc vm.steps
       if vm.steps >= vm.stopAt: pauseAt pc
@@ -1467,11 +1832,15 @@ proc exec(vm: var Vm): Outcome =
       var id = -1'i32
       check procBehind(vm, r[int(i.a)], vm.m.sigs[int(i.imm)], id)
       let target = procPtr(vm.m, id)
-      if target.kind in {LengProc, HeapProc}: callProc id
+      if target.kind in {LengProc, HeapProc}: callProc id, int(i.x)
       elif target.fn < 0'i32: return stop(vm, pc, failure(Unsupported, "C function " & target.name))
       else: callExternal target.fn, int(i.x)
     of OpExtern: callExternal i.a, int(i.imm)
-    of OpLock: check lockCall(vm, pc, LockEvent(int(i.imm)), r[int(i.b)], r[int(i.a)])
+    of OpLock:
+      if vm.ordered and lockTurn(vm, LockEvent(int(i.imm)), r[int(i.b)]):
+        goOnAt vm, pc
+        switchThread
+      check lockCall(vm, pc, LockEvent(int(i.imm)), r[int(i.b)], r[int(i.a)])
     of OpIntrinsic: runIntrinsic IntrinsicOp(i.a)
     of OpRet:
       finish((if i.b >= 0'i32: r[int(i.b)] else: unset()))
@@ -1483,10 +1852,30 @@ proc exec(vm: var Vm): Outcome =
       watched src, int(i.imm), false
       watched q, int(i.imm), true
       finish unset()
-    of OpNoReturn: return stop(vm, pc, failure(Unreachable, "the end of a proc that must return a value"))
+    of OpNoReturn: return stop(vm, pc, failure(Unreachable, noReturn(vm.m, i.imm)))
     of OpStop: finish unset()
-    of OpUnsupported: return stop(vm, pc, failure(Unsupported, vm.m.messages[int(i.imm)]))
+    of OpTraced:
+      let to = traced(vm, p, i, r, pc)
+      if to == NoValue:
+        return uninit(vm, pc, (case Op(i.k)
+                               of OpSwitch: "a case selector"
+                               of OpJTrue, OpJFalse: "a condition"
+                               else: "a comparison"))
+      if to != NoJump: jumpTo to
+    of OpUnsupported: return stop(vm, pc, failure((if i.a == 0'i32: Unsupported else: BadCall), vm.m.messages[int(i.imm)]))
     i = after(i, 1)
+
+proc addInlined(m: Machine; p: ProcPtr; at: int; stack: var seq[Place]) =
+  ## The calls in the program that were replaced by the code around this position. The name of the proc goes to the
+  ## last one, because the code does not tell the names of the others.
+  var i = p.positions[at].inlined
+  while i >= 0'i32:
+    let pos = posOf(m.prog, p.inlinedCalls[int(i)].call)
+    let last = stack.len - 1
+    if not isLibrary(pos) and pos.file.len > 0 and (pos.line != stack[last].pos.line or pos.file != stack[last].pos.file):
+      stack[last].procName = ""
+      stack.add Place(pos: pos, inlinedFrom: noPos(), procName: p.name)
+    i = p.inlinedCalls[int(i)].outer
 
 proc callStack(m: Machine; frames: Frames; omitted: var int): seq[Place] =
   result = @[]
@@ -1497,6 +1886,7 @@ proc callStack(m: Machine; frames: Frames; omitted: var int): seq[Place] =
     var site = Place(pos: p.positions[at].userPos, inlinedFrom: noPos(), procName: p.name)
     if isLibrary(p.positions[at].pos) and not p.positions[at].userInLib: site.inlinedFrom = p.positions[at].pos
     result.add site
+    addInlined m, p, at, result
     dec i
   omitted = i + 1
 
@@ -1519,11 +1909,12 @@ proc addAbandoned(vm: Vm; r: var Report) =
       r.steps.add Step(text: threadName(a.thread) & " ended without releasing " &
                              title(vm.m.mem, a.held.lock.prov) & ", taken", pos: sitePos(vm.m.mem, a.held.site))
 
-proc addWaiting(vm: Vm; r: var Report) =
-  ## A deadlock: where each thread waits, the main thread first.
+proc addThreads(vm: Vm; r: var Report) =
+  ## Where each thread is, the main thread first.
   for i in 0 ..< vm.threads.list.len:
     if not isEnded(vm.threads, i):
-      var s = ThreadStack(title: threadName(i) & " waits for " & reason(vm.threads, i), stack: @[], omitted: 0)
+      let does = if isWaiting(vm.threads, i): " waits for " & reason(vm.threads, i) else: " runs"
+      var s = ThreadStack(title: threadName(i) & does, stack: @[], omitted: 0)
       s.stack = callStack(vm.m, (if i == vm.threads.current: vm.frames else: vm.stacks[i].frames), s.omitted)
       r.threads.add s
 
@@ -1542,7 +1933,7 @@ proc eventText(m: Machine; p: ProcPtr; pc: int; e: BlockEvent): string =
   of NoEvent, Written, Copied: result = ""
   of Allocated: result = "allocated"
   of Freed: result = "freed"
-  of Made, FirstRead: result = ""
+  of Made, FirstRead, Filled: result = ""
   of Stored:
     result = ""
     let file = p.positions[positionIndex(m, p, pc)].pos.file
@@ -1670,6 +2061,30 @@ proc sourceOf(vm: Vm; pc: int; reg: int32; isAddress: bool): Pointer =
     else: return
     at = d
 
+proc copiedBlock(vm: Vm; pc: int; id: AllocId): AllocId =
+  ## The heap block that the first item of the copy `id` comes from, `NoAlloc` if it is not certain.
+  let top = vm.frames[vm.frames.len-1]
+  let i = top.p.code[pc]
+  let r = offset(vm.regs, top.base)
+  var p = nilPointer()
+  case i.op
+  of OpStore: p = sourceOf(vm, pc, i.b, false)
+  of OpCopy: p = settled(vm.m.mem, toPointer(r[int(i.b)]))
+  of OpExtern: p = settled(vm.m.mem, toPointer(r[int(i.b)+1]))
+  else: discard
+  if p.prov != id and blockNumber(vm.m.mem, p.prov) > 0 and isAlive(vm.m.mem, p.prov): return p.prov
+  # The items are copied by a hook of their own. Then a register has the address of the original.
+  result = NoAlloc
+  var base, size, own = 0'u64
+  bounds vm.m.mem, id, base, own
+  for k in 0 ..< int(top.p.nregs):
+    let q = r[k].prov
+    if q == id or q == NoAlloc or q == result or not isAlive(vm.m.mem, q) or blockNumber(vm.m.mem, q) == 0: continue
+    bounds vm.m.mem, q, base, size
+    if r[k].bits != base or size < own or not startAlike(vm.m.mem, id, q): continue
+    if result != NoAlloc: return NoAlloc
+    result = q
+
 proc refusedSide(m: Machine; dest, src: int32; r: Regs; size: int): int32 =
   ## The register with the address that a copy did not accept. `copyBytes` checks the source first.
   if checkRead(m.mem, toPointer(r[int(src)]), size).failed: src else: dest
@@ -1758,6 +2173,9 @@ proc showEvent(vm: var Vm; pc: int) {.noinline.} =
   if e.kind in {Made, FirstRead}:
     countEvent vm, pc, e
     return
+  if e.kind == Filled:
+    setSource vm.m.mem, e.id, copiedBlock(vm, pc, e.id)
+    return
   let top = vm.frames.len - 1
   let isWrite = e.kind in {Written, Copied}
   var what = if isWrite: writeText(vm, pc, e) else: eventText(vm.m, vm.frames[top].p, pc, e)
@@ -1774,19 +2192,63 @@ proc shownHistory(o: Options): int =
   ## The number of the heap block, 0 if `--track` asks for a place.
   if o.track.offset < 0: o.track.heapBlock else: 0
 
+proc addCreator(vm: Vm; r: var Report) =
+  let p = vm.threads.list[r.thread].creator
+  if p != nil and r.threads.len == 0:
+    r.created = p.positions[positionIndex(vm.m, p, vm.threads.list[r.thread].creatorPc)].userPos
+
+proc makeNote(vm: Vm; note, msg: string): Report =
+  ## No error, but where the program is.
+  result = Report(note: note, msg: msg, stack: @[], omitted: 0, origins: @[], unset: @[], otherPos: noPos(),
+                  steps: @[], threads: @[], thread: vm.threads.current, created: noPos(), forkedAt: vm.forkedAt,
+                  seed: vm.opts.seed, threaded: vm.threads.list.len > 1)
+
+proc noteFailedCheck(vm: var Vm) {.noinline.} =
+  ## The program ends itself. The frames are gone when the output of the program has been written.
+  if vm.ordered and vm.threads.orders.ended: return      # another thread, the exit code is known already
+  var r = makeNote(vm, "failed-check", "a failed check ended the program with exit code " & $vm.host.exitCode)
+  r.stack = callStack(vm.m, vm.frames, r.omitted)
+  let first = failedCheck(r.stack)
+  if first < 0: return
+  for i in 0 ..< first: r.stack.delete 0
+  addCreator vm, r
+  vm.failedCheck = r
+
+proc stopReport(vm: Vm): Report =
+  result = makeNote(vm, "stopped", "stopped by " & signalName(vm.stoppedBy))
+  if vm.threads.alive > 1: addThreads vm, result
+  else: result.stack = callStack(vm.m, vm.frames, result.omitted)
+  addCreator vm, result
+
+proc foundKey(vm: Vm): uint64 =
+  ## Tells the process that started this run what the error is and where: in the library and in the program.
+  result = 0'u64
+  let n = vm.frames.len
+  if vm.opts.batch == nil or n == 0: return
+  let inner = vm.frames[n-1].p
+  let outer = vm.frames[programFrame(vm)]
+  result = errorKey(vm.failure.kind, [inner.positions[positionIndex(vm.m, inner, max(vm.frames[n-1].pc - 1, 0))].pos,
+                                      outer.p.positions[positionIndex(vm.m, outer.p, max(outer.pc - 1, 0))].userPos])
+
 proc makeReport(vm: Vm): Report {.noinline.} =
+  if vm.m.traced:   # the report reads the instructions
+    for i in 0 ..< vm.m.procs.len: untrace vm.m.procs[i]
   let f = vm.failure
   let me = vm.threads.current
   var r = Report(kind: f.kind, msg: f.msg, stack: @[], omitted: 0, origins: origins(vm.m.mem, f.alloc),
                  unsetName: "", unset: @[], heapBlock: blockNumber(vm.m.mem, f.alloc),
                  place: rejectedPlace(vm), other: "", otherPos: noPos(), steps: @[], threads: @[],
                  thread: me, created: noPos(), forkedAt: vm.forkedAt, seed: vm.opts.seed,
-                 threaded: vm.threads.list.len > 1)
-  if f.kind == Deadlock and vm.threads.alive > 1: addWaiting vm, r
+                 threaded: vm.threads.list.len > 1, order: orderText(vm.threads.orders))
+  if f.kind == Deadlock and vm.threads.alive > 1: addThreads vm, r
   else: r.stack = callStack(vm.m, vm.frames, r.omitted)
   if f.kind == UninitUse and vm.unset != NoSite:
     r.unsetName = siteName(vm.m.mem, vm.unset)
     addOrigin vm.m.mem, Allocated, vm.unset, r.unset
+  if f.kind in {UseAfterFree, DoubleFree} and vm.frames.len > 0:
+    let i = vm.frames.len - 1
+    let p = vm.frames[i].p
+    if countsReferences(p.positions[positionIndex(vm.m, p, callPc(vm.frames[i]))].pos.file): r.help = CountHelp
   if f.kind == LockOrder: addCircle vm, r
   if f.kind == Deadlock: addAbandoned vm, r
   if f.kind == LockKept: addHeld vm, r, me, vm.heldAtEnd
@@ -1795,15 +2257,15 @@ proc makeReport(vm: Vm): Report {.noinline.} =
     r.otherPos = sitePos(vm.m.mem, vm.other.site)
   if r.place == trackedPlace(vm) or "block " & r.place == trackedPlace(vm): r.place = ""
   r.showsHistory = r.heapBlock > 0 and r.heapBlock == shownHistory(vm.opts)
-  let p = vm.threads.list[me].creator
-  if p != nil and r.threads.len == 0:
-    r.created = p.positions[positionIndex(vm.m, p, vm.threads.list[me].creatorPc)].userPos
+  addCreator vm, r
   result = r
 
 proc callFromHost(vm: var Vm; id: int32; free: int): Outcome =
   ## Calls a proc without parameters. Its registers begin at `free`.
   let q = procPtr(vm.m, id)
   if q.kind != LengProc: return Done
+  let b = vm.opts.batch
+  if b != nil and not q.ready: noteLearned b, q.sym
   if not q.ready: prepare vm.m, id
   if free + int(q.nregs) + 10000 > vm.regCount: return Done
   result = runPending(vm, free)
@@ -1882,30 +2344,67 @@ proc leakReport(m: Machine; g: LeakGroup; tracked: int): Report =
     result.msg.add "; " & plural(g.more, "more leak") & " of the same origin, " & plural(g.moreBytes, "byte") &
       " in total"
 
-proc reportLeaks(vm: var Vm): bool =
+proc lostBlocks(m: Machine; roots: seq[Pointer]): seq[AllocId] =
+  result = @[]
+  for id in leaks(m.mem, roots):
+    # The start of a library module allocates once, and the program cannot free that.
+    if not isLibrary(allocatedAt(m.mem, id)): result.add id
+
+proc totalSize(m: Machine; blocks: seq[AllocId]): int =
+  result = 0
+  for id in blocks:
+    var base, size = 0'u64
+    bounds m.mem, id, base, size
+    result += int(size)
+
+proc addIntended(m: Machine; lost: seq[AllocId]; roots: var seq[Pointer]) =
+  ## A block that is lost on purpose keeps what it refers to.
+  var marks = initMarks()
+  for id in lost:
+    if isIntended(marks, m.mem, id):
+      var base, size = 0'u64
+      bounds m.mem, id, base, size
+      roots.add Pointer(address: base, prov: id)
+
+proc printLeaks(vm: var Vm; lost: seq[AllocId]) =
+  let groups = groupLeaks(vm.m.mem, lost, vm.endedVars)
+  let shown = if vm.opts.style.json: groups.len else: min(groups.len, 20)
+  for i in 0 ..< shown: print leakReport(vm.m, groups[i], shownHistory(vm.opts)), vm.opts.style
+  if groups.len > shown: writeMessage "lengi: ... and " & plural(groups.len - shown, "more leak") & "\n"
+
+proc allRoots(vm: Vm): seq[Pointer] =
+  ## Everything that the program can use without a pointer in memory.
   var roots: seq[Pointer] = @[]
   for i in 0 ..< vm.m.globalIds.len: roots.add vm.m.globalIds[i]
   for i in 0 ..< vm.threads.list.len:
     for k in 0 ..< vm.threads.list[i].tls.len: roots.add vm.threads.list[i].tls[k]
     if i == vm.threads.current: addRoots vm.frames, vm.regs, true, roots
     elif not isEnded(vm.threads, i): addRoots vm.stacks[i].frames, vm.stacks[i].regs, false, roots
-  var lost: seq[AllocId] = @[]
-  for id in leaks(vm.m.mem, roots):
-    # The start of a library module allocates once, and the program cannot free that.
-    if not isLibrary(allocatedAt(vm.m.mem, id)): lost.add id
+  result = roots
+
+proc reportLeaks(vm: var Vm): bool =
+  var roots = allRoots(vm)
+  let all = lostBlocks(vm.m, roots)
+  let known = roots.len
+  addIntended vm.m, all, roots
+  let lost = if roots.len > known: lostBlocks(vm.m, roots) else: all
   result = lost.len > 0
-  if not result: return
-  let groups = groupLeaks(vm.m.mem, lost, vm.endedVars)
-  let shown = if vm.opts.style.json: groups.len else: min(groups.len, 20)
-  for i in 0 ..< shown: print leakReport(vm.m, groups[i], shownHistory(vm.opts)), vm.opts.style
-  if groups.len > shown: writeMessage "lengi: ... and " & plural(groups.len - shown, "more leak") & "\n"
+  let b = vm.opts.batch
+  if result and b != nil: noteFound b, errorKey(Leak, [allocatedAt(vm.m.mem, lost[0])])
+  if result: printLeaks vm, lost
+  if roots.len > known:
+    printIntended all.len - lost.len, totalSize(vm.m, all) - totalSize(vm.m, lost), vm.opts.style
 
 proc reportAbandoned(vm: Vm): bool =
   ## The first lock that nobody released after its thread had ended.
   result = false
+  let b = vm.opts.batch
   for a in vm.abandoned:
     if isAbandoned(vm, a):
-      print a.report, vm.opts.style
+      var r = a.report
+      r.order = orderText(vm.threads.orders)   # with what came after the end of the thread
+      print r, vm.opts.style
+      if b != nil: noteFound b, a.key
       return true
 
 proc showWrites(vm: Vm; site: Site; size: int) =
@@ -1922,13 +2421,35 @@ proc showWrites(vm: Vm; site: Site; size: int) =
 
 proc endVariable(vm: Vm) =
   let sites = vm.m.mem.trackedVars
-  if sites.len == 0: writeMessage "lengi: no variable " & vm.opts.track.name & " was created\n"
+  if sites.len == 0:
+    writeMessage "lengi: no variable " & vm.opts.track.name & " was created. A parameter or the variable of a `for` " &
+      "loop may have no memory of its own\n"
   for i in 0 ..< sites.len:
     if sites.len > 1:
       writeMessage "lengi: variable " & vm.opts.track.name & " of " & show(sitePos(vm.m.mem, sites[i])) & ":\n"
     showWrites vm, sites[i], vm.m.mem.trackedSizes[i]
 
-proc endHistory(vm: Vm; outcome: Outcome) =
+proc showKeepers(vm: var Vm; number: int) =
+  ## The tracked block is still there at the end.
+  const Shown = 10
+  let way = wayTo(vm.m.mem, allRoots(vm), blockOf(vm.m.mem, number))
+  var s = "lengi: block " & $number & " was not freed"
+  if way.len == 0: s.add ", the program cannot reach it any more\n"
+  elif way.len == 1: s.add ", a running proc has a pointer to it\n"
+  else:
+    s.add ", it is kept by\n"
+    for i in 0 ..< way.len - 1:
+      if i == Shown and way.len - 1 > Shown + 1:
+        s.add "  ... " & $(way.len - 2 - i) & " more blocks\n"
+        break
+      let pos = allocatedAt(vm.m.mem, way[i][0])
+      let id = blockNumber(vm.m.mem, way[i][0])
+      let offset = if way[i][1] > 0: "+" & $way[i][1] else: ""
+      if id > 0: s.add "  block " & $id & offset & ", allocated at " & show(pos) & "\n"
+      else: s.add "  " & title(vm.m.mem, way[i][0]) & (if way[i][1] > 0: ", at offset " & $way[i][1] else: "") & "\n"
+  writeMessage s
+
+proc endHistory(vm: var Vm; outcome: Outcome) =
   let number = vm.opts.track.heapBlock
   if vm.opts.track.name.len > 0: endVariable vm
   elif number > vm.m.mem.heapBlocks:
@@ -1936,8 +2457,7 @@ proc endHistory(vm: Vm; outcome: Outcome) =
       plural(vm.m.mem.heapBlocks, "block") & "\n"
   elif vm.opts.track.offset >= 0:
     showWrites vm, (if vm.writes.len > 0: vm.writes[0].site else: NoSite), vm.m.mem.trackedSizes[0]
-  elif outcome != Failed and isLive(vm.m.mem, number):
-    writeMessage "lengi: block " & $number & " was not freed\n"
+  elif outcome != Failed and blockOf(vm.m.mem, number) != NoAlloc: showKeepers vm, number
 
 proc startGlobals(vm: var Vm): Outcome =
   ## All global variables get their value before `main`, as in C. Constants and thread variables get it when they are
@@ -1964,7 +2484,7 @@ proc exitProcs(vm: var Vm): Outcome =
 proc start(vm: var Vm; args: seq[string]): Outcome =
   vm.m.environ = allocate(vm.m.mem, 8, 8, Global, newSite(vm.m.mem, "environ", noPos()))
   let envp = fillEnviron(vm.m)
-  if not cursorIsNil(moduleEmit(vm.m.prog)): refuseEmit vm.m, moduleEmit(vm.m.prog)
+  if vm.m.prog.emitProblem.len > 0: refuseEmit vm.m, moduleEmits(vm.m.prog)[0]
   result = startGlobals(vm)
   if result != Done: return
   let id = procId(vm.m, mainProc(vm.m.prog))
@@ -1992,11 +2512,13 @@ proc freeStacks(vm: Vm) =
 
 proc newVm(prog: Program; opts: Options; regs: Regs): Vm =
   result = Vm(m: newMachine(prog, opts.seed), host: initHost(), opts: opts, regs: regs, frames: noFrames(),
-              steps: 0'i64, stopAt: 0'i64, failure: ok(), unset: NoSite, threads: initThreads(opts.seed),
+              steps: 0'i64, stopAt: 0'i64, failure: ok(), unset: NoSite, threads: initThreads(opts.seed, opts.orders),
               stacks: @[Stack(frames: noFrames(), regs: nil)], spareStacks: @[], stopped: @[],
               regCount: RegCount, family: initFamily(), signals: initSignals(), forkedAt: noPos(), fixed: 0,
               pauseNow: false, atomicNow: false, watch: false, raced: ok(), writes: @[],
-              other: default(Access), abandoned: @[], heldAtEnd: default(HeldLock), endedVars: initTable[int, int]())
+              other: default(Access), abandoned: @[], heldAtEnd: default(HeldLock), endedVars: initTable[int, int](),
+              stoppedBy: 0'i32, failedCheck: default(Report), divided: false,
+              ordered: opts.orders.mode != Off, quiet: 0, quietProc: nil, parked: -1)
   result.m.clearsAll = opts.leaks
   if opts.maxHeap > 0: result.m.heapRoom = opts.maxHeap * 1024 * 1024
 
@@ -2014,13 +2536,66 @@ proc checkThreads(vm: var Vm): Outcome =
   vm.failure = failure(UnfinishedThread, "the main thread ended, but " & threadName(first) & " " & doing & others)
   result = Failed
 
+proc runOthers(vm: var Vm): Outcome =
+  ## Until the thread `parked` has its turn, or nobody can go on.
+  while true:
+    result = schedule(vm)
+    if result == Done: result = exec(vm)
+    if result != Done: break
+  if result == Back: result = Done
+
+proc comeToTheEnd(vm: var Vm): Outcome =
+  ## With --all-orders: the main thread has returned, and that waits for its turn as everything else.
+  vm.parked = vm.threads.current
+  arrive vm.threads.orders, vm.parked, lastPoint()
+  result = runOthers(vm)
+
+proc runOut(vm: var Vm): Outcome =
+  ## With --all-orders: the program is over, which can stop the other threads anywhere. They go on for as long as they
+  ## can, so that none of their errors is missed. Without this every place where they can stop would be an order.
+  ## Those of the library wait for work without an end, so they stop.
+  let me = vm.threads.current
+  let code = vm.host.exitCode
+  let exited = vm.host.exited
+  let atOnce = vm.host.atOnce
+  if vm.parked >= 0: vm.threads.orders.where[vm.parked] = Suspended
+  vm.parked = me
+  vm.threads.orders.ended = true
+  vm.threads.orders.where[me] = Suspended
+  stopLibrary vm.threads, me
+  while true:
+    vm.host.exited = false
+    result = runOthers(vm)
+    if result != Exited: break
+    vm.threads.orders.where[vm.threads.current] = Suspended
+  if result in {Failed, Stopped}: return
+  if vm.threads.current != me: switchTo vm, me
+  vm.host.exitCode = code
+  vm.host.exited = exited
+  vm.host.atOnce = atOnce
+
+proc failsCheck(vm: Vm): bool =
+  ## The program ends itself because of a wrong index, a failed assertion and the like.
+  for i in 0 ..< vm.frames.len:
+    let file = posOf(vm.m.prog, vm.frames[i].p.decl).file
+    if file.endsWith("/std/system/panics.nim") or vm.frames[i].p.name == "raiseAssert": return true
+  result = false
+
 proc finish(vm: var Vm; outcome: Outcome): Outcome =
   ## What the C library does at the end of a program.
   result = outcome
+  if result == Exited and vm.opts.batch != nil and failsCheck(vm):
+    vm.failure = failure(Panic, "a check in the program failed")
+    return Failed
   if result == Done or (result == Exited and not vm.host.atOnce):
     let last = exitProcs(vm)
     if last != Done: result = last
+  let ordered = vm.ordered and vm.threads.races.active
+  if ordered and result == Done: result = comeToTheEnd(vm)
   if result == Done: result = checkThreads(vm)
+  if ordered and result in {Done, Exited}:
+    let last = runOut(vm)
+    if last != Done: result = last
   if result == Failed or not vm.host.atOnce:
     flushPrinted vm.host
     flushFiles()
@@ -2029,22 +2604,6 @@ proc finish(vm: var Vm; outcome: Outcome): Outcome =
     if f.failed:
       vm.failure = f
       result = Failed
-
-type
-  Finding* = enum
-    NothingFound, ErrorFound, LeaksFound, UnsupportedFound
-
-  Ending* = object
-    ## The exit code alone is not enough, a program may end with 101 to 103 itself.
-    code*: int
-    finding*: Finding
-
-proc endingWith(finding: Finding): Ending =
-  Ending(finding: finding, code: case finding
-                                 of NothingFound: 0
-                                 of ErrorFound: 101
-                                 of LeaksFound: 102
-                                 of UnsupportedFound: 103)
 
 proc endProcess(vm: var Vm; ending: Ending): Ending =
   ## A child process ends here. The first process also answers for its children.
@@ -2069,7 +2628,10 @@ proc run*(prog: Program; args: seq[string]; opts: Options): Ending =
   keepStderr()
   var vm = newVm(prog, opts, regs)
   listen addr vm.stopAt
+  let own = opts.batch
+  if own == nil: catchStops()     # Ctrl-C ends the search or the list of inputs at once
   setStop vm
+  vm.m.traced = own != nil and own.trace != nil
   if opts.costs: countCosts vm.m.mem
   elif tracks(opts.track): trackBlock vm.m.mem, opts.track.heapBlock, opts.track.offset
   vm.m.trackName = opts.track.name
@@ -2078,16 +2640,32 @@ proc run*(prog: Program; args: seq[string]; opts: Options): Ending =
   let last = finish(vm, outcome)
   case last
   of Done: discard
-  of Exited: result.code = vm.host.exitCode
+  of Exited, Back: result.code = vm.host.exitCode
   of Failed:
+    if vm.ordered and vm.failure.kind == StepLimit: tooLong vm.threads.orders
     flushProgram vm
     print makeReport(vm), vm.opts.style
+    if own != nil: noteFound own, foundKey(vm)
     result = endingWith(if vm.failure.kind == Unsupported: UnsupportedFound else: ErrorFound)
-  let abandoned = last != Failed and reportAbandoned(vm)
+  of Stopped:
+    flushProgram vm
+    print stopReport(vm), vm.opts.style
+  if last == Exited and vm.failedCheck.note.len > 0:
+    vm.failedCheck.order = orderText(vm.threads.orders)
+    print vm.failedCheck, vm.opts.style
+  let abandoned = last in {Done, Exited} and reportAbandoned(vm)
   if abandoned: result = endingWith(ErrorFound)
   if tracks(opts.track): endHistory vm, last
-  if last != Failed and not abandoned and opts.leaks and reportLeaks(vm): result = endingWith(LeaksFound)
+  if last in {Done, Exited} and not abandoned and opts.leaks and reportLeaks(vm): result = endingWith(LeaksFound)
   if opts.costs and not vm.family.isChild: printCosts costs(vm.m.mem), opts.style
+  if last == Stopped:
+    flushPrinted vm.host
+    flushFiles()
+    if not vm.family.isChild: finish vm.family
+    endBy vm.stoppedBy
+  leaveStops vm.signals
   result = endProcess(vm, result)
+  if own != nil: endRun own, result.code, result.finding, vm.m.heapRefused
+  endOrder vm.threads.orders, result
   clear vm.threads.races
   freeStacks vm

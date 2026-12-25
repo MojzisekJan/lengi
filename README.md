@@ -6,9 +6,8 @@ lengi finds memory errors in [Nimony](https://github.com/nim-lang/nimony) progra
 checks every memory access, and stops at the first error with the source line and the place where the memory was allocated
 and freed.
 
-The idea comes from [Miri](https://github.com/rust-lang/miri), the interpreter that finds undefined behaviour in Rust programs.
-lengi follows its memory model, where a pointer remembers which allocation it belongs to, and its way of repeating a thread
-order with a seed.
+A pointer remembers which allocation it belongs to, so an access that lands in another valid object is found too. The order of
+the threads depends on a seed, so a run that failed can be repeated.
 
 It is intended for testing code with `ptr`, `addr`, `cast`, `alloc` or custom `=destroy` hooks. It finds:
 
@@ -80,9 +79,11 @@ lengi prog.nim                    # compile and run
 lengi --leaks prog.nim            # report memory leaks too
 lengi --many-seeds:100 prog.nim   # try 100 orders of the threads
 lengi --seed:24 prog.nim          # repeat one of them
+lengi --all-orders prog.nim       # try all orders of the threads of a small program
 lengi --sandbox prog.nim          # keep the program from changing files, only on Linux
 lengi --format:json prog.nim      # reports as JSON
 lengi test tests                  # run every tests/t*.nim
+lengi fuzz prog.nim               # make up inputs until one fails, only on Linux
 ```
 
 The compiler is taken from `--nimony:FILE`, then from the variable `NIMONY`, then from `PATH`. The exit code is 101 for an error,
@@ -104,7 +105,8 @@ tests/tparser.nim: ok
 - Only code that runs is checked, so the result depends on the tests.
 - Programs run much slower, a simple loop about 20 times and code with strings or tables 50 to 90 times. Before each run the
   program is compiled, the first time this takes several seconds.
-- Only common C functions are supported. C files of the project, `emit` and `dlopen` are not.
+- Only common C functions are supported. C files of the project are checked too, with [some exceptions](doc/guide.md#c-files).
+  `emit` inside of a proc and `dlopen` are not supported.
 - The program has access to real files, unless `--sandbox` is used, which works only on Linux.
 
 The [guide](doc/guide.md) has all options, an example of every kind of error, and a comparison with valgrind and the sanitizers.

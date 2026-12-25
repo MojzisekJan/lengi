@@ -15,9 +15,22 @@ proc hostTimegm(tm: pointer): int {.importc: "timegm", header: "<time.h>".}
 proc hostStrftime(buf: pointer; n: uint; format, tm: pointer): uint {.importc: "strftime", header: "<time.h>".}
 proc hostGetres(clock: int32; ts: pointer): int32 {.importc: "clock_getres", header: "<time.h>".}
 
-proc putCalendar(m: Machine; p: Pointer; tm: Buffer): Failure =
+proc putCalendar(m: Machine; h: var Host; p: Pointer; tm: Buffer): Failure =
+  ## `tm_zone` points into the C library, so the program gets a copy of the name.
+  const Room = 32
   result = put(m, p, tm, TmSize - 8)
-  if not result.failed: result = storeScalar(m.mem, p + 48, 8, 8, number(0))   # tm_zone is in the host
+  if result.failed: return
+  var address = 0'u64
+  for i in 0 ..< 8: address = address or (uint64(tm[48 + i]) shl uint64(8 * i))
+  var zone = number(0)
+  if address != 0'u64:
+    let name = $cast[cstring](address)
+    var bytes = buffer(Room)
+    for i in 0 ..< min(name.len, Room - 1): bytes[i] = uint8(ord(name[i]))
+    let place = ownPlace(m, h, "tm_zone " & name, Room)
+    zone = toScalar(place)
+    result = put(m, place, bytes, Room)
+  if not result.failed: result = storeScalar(m.mem, p + 48, 8, 8, zone)
 
 proc calendarTime(m: Machine; h: var Host; f: CFn; a: Regs; dest: var Scalar): Failure =
   var t: Buffer = @[]
@@ -28,7 +41,7 @@ proc calendarTime(m: Machine; h: var Host; f: CFn; a: Regs; dest: var Scalar): F
   keepErrno m, h
   if r == nil: return
   dest = if f in {FnLocaltime, FnGmtime}: toScalar(ownPlace(m, h, "gmtime", TmSize)) else: a[1]
-  result = putCalendar(m, toPointer(dest), tm)
+  result = putCalendar(m, h, toPointer(dest), tm)
 
 proc fromCalendar(m: Machine; h: var Host; f: CFn; p: Pointer; dest: var Scalar): Failure =
   ## It does not read the day of the week and of the year.
@@ -41,7 +54,7 @@ proc fromCalendar(m: Machine; h: var Host; f: CFn; p: Pointer; dest: var Scalar)
   for i in 0 ..< 4: tm[32 + i] = part[i]
   dest = number(if f == FnMktime: hostMktime(data(tm)) else: hostTimegm(data(tm)))
   keepErrno m, h
-  result = putCalendar(m, p, tm)
+  result = putCalendar(m, h, p, tm)
 
 proc needsZone(format: Buffer): bool =
   ## `%z`, `%Z` or `%+`, whose zone the program cannot give.
@@ -69,7 +82,7 @@ proc formatTime(m: Machine; a: Regs; dest: var Scalar): Failure =
   if n > 0: result = put(m, toPointer(a[0]), text, n + 1)
 
 proc readClock(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure =
-  let clock = clockKind(int(a[0].bits and 0xff'u64))
+  let clock = clockKind(int(int32Of(a[0])))
   if clock == NoClock:
     setErrno m, h, EINVAL
     dest = number(-1)

@@ -73,6 +73,11 @@ tests/unit/programs/tquit.nim: exit code 3
 half
 4 programs: 2 ok, 2 failed, 0 unsupported
 """
+check "closed descriptors", linesOf(Folder & "/closes.nim", "--many-seeds:2", ["lengi: "]), """lengi: seed 0 fails
+lengi: error: null-access: 8-byte write at address 8, probably a field or element of nil
+"""
+check "the file of the program", (try: readFile("nimcache/closes.out") except: "none"), "hello"
+
 check "options", lengi(Folder & " --leaks --many-seeds:2"), """101
 tests/unit/programs/tfreed.nim: error
 tests/unit/programs/tgood.nim: ok
@@ -107,11 +112,33 @@ check "no such block", history("--track:1000"), """
 lengi: block 1000 was not allocated, the program allocated 6 blocks
 """
 check "costs", costs("--costs"), """
-         1          800            0        1  tests/unit/programs/costs.nim(15)  var unused {.used.} = newSeq[int](100)
-         3           88           88        2  tests/unit/programs/costs.nim(17)  var more = items
-         2           24           24        0  tests/unit/programs/costs.nim(10)  let it = items[i]
+         1          800            0        1          0      0  tests/unit/programs/costs.nim(15)  var unused {.used.} = newSeq[int](100)
+         3           88           88        2          2      0  tests/unit/programs/costs.nim(17)  var more = items
+         2           24           24        0          2      0  tests/unit/programs/costs.nim(10)  let it = items[i]
 """
-check "costs as JSON", costs("--costs --format:json"), "\"line\":10,\"blocks\":2,\"bytes\":24,\"copied\":24,\"unread\":0\n"
+check "copies that were not needed", linesOf(Folder & "/copies.nim", "--costs",
+    ["         1           24", "         1           32", "         2           40", "         3           48", "lengi: the"]), """
+         3           48           48        1          2      0  tests/unit/programs/copies.nim(30)  let t = s             # needless, with the blocks of both items
+         2           40           40        1          1      0  tests/unit/programs/copies.nim(27)  let t = s             # needless, with the block of the item
+         1           32           32        0          1      0  tests/unit/programs/copies.nim(24)  let t = s             # needless
+         1           32           24        0          0      0  tests/unit/programs/copies.nim(21)  t.add 1
+         1           24           24        0          1      0  tests/unit/programs/copies.nim(9)  let t = s             # needless
+         1           24           24        0          0      0  tests/unit/programs/copies.nim(12)  let t = s             # needed, the original changes
+         1           24           24        0          0      0  tests/unit/programs/copies.nim(16)  var t = s             # needed, the copy changes
+         1           24           24        0          0      0  tests/unit/programs/copies.nim(20)  var t = s             # needed, the copy grows
+lengi: the original of 2 copied blocks is not known, the column `needless` leaves them out
+"""
+check "who keeps a block", linesOf(Folder & "/kept.nim", "--track:4", ["lengi: block 4 was", "  global", "  block"]), """
+lengi: block 4 was not freed, it is kept by
+  global cache of 16 bytes, at offset 8
+  block 6+16, allocated at tests/unit/programs/kept.nim(16, 20)
+  block 5+16, allocated at tests/unit/programs/kept.nim(16, 20)
+"""
+check "a block that is lost", linesOf(Folder & "/lib/std/lost.nim", "--track:1", ["lengi: block 1 was"]),
+  "lengi: block 1 was not freed, the program cannot reach it any more\n"
+check "the line that keeps most", linesOf(Folder & "/kept.nim", "--costs", ["lengi: see"]),
+  "lengi: see who keeps the last block of tests/unit/programs/kept.nim(16) with --track:6\n"
+check "costs as JSON", costs("--costs --format:json"), "\"line\":10,\"blocks\":2,\"bytes\":24,\"copied\":24,\"unread\":0,\"needless\":2,\"unknown\":0,\"kept\":0,\"lastKept\":0\n"
 for number in ["4", "5"]:
   check "a partly initialised copy, history of block " & number,
     linesOf(Folder & "/partly.nim", "--track:" & number, ["lengi: error", "lengi: block " & number & " freed"]),
@@ -221,8 +248,10 @@ proc seeds(target: string): string =
 check "seeds, exit code of the program", seeds("tests/unit/endings/tquit103.nim"), "103 lengi: seed 0 ends with exit code 103"
 check "result file closed by the program", seeds("tests/unit/programs/closes_all.nim"),
   "0 lengi: 2 seeds without an error"
-check "result file closed before an error", seeds("tests/unit/programs/closes_all.nim x"),
-  "101 lengi: the kind of the error could not be kept, only the exit code 101"
+check "result file closed before an error",
+  linesOf("tests/unit/programs/closes_all.nim x", "--many-seeds:2", ["lengi: "]), """lengi: seed 0 fails
+lengi: error: use-after-free: 8-byte read of released heap block of 8 bytes
+"""
 check "no folder", message("bin/lengi test tests/unit/nothing"), "2 lengi: cannot read the folder tests/unit/nothing"
 check "no programs", message("bin/lengi test tests/leng"), "2 lengi: no programs t*.nim in tests/leng"
 check "heap limit", message("bin/lengi -d:nimMaxHeap=x --help"),
@@ -264,6 +293,83 @@ proc reported(program: string): string =
 proc output(program: string): string =
   discard reported(program)
   result = try: readFile(Out) except: ""
+
+proc notes(program: string; options = ""): string =
+  ## The exit code, stdout, and stderr without the lines of the source.
+  let nimony = quoteShell(getEnv("NIMONY", "compiler/bin/nimony"))
+  result = $execShellCmd("bin/lengi --nimony:" & nimony & " " & options & " " & Folder & "/" & program & " >" & Out &
+                         " 2>" & Err) & "\n"
+  try:
+    result.add readFile(Out)
+    for line in splitLines(readFile(Err)):
+      if line.len > 0 and not line.contains(" | "): result.add line & "\n"
+  except: discard
+
+check "failed assert", notes("failed.nim"), """1
+4
+[Assertion Failure] nobody is there
+lengi: a failed check ended the program with exit code 1
+  at tests/unit/programs/failed.nim(3, 22)
+    inlined from std/assertions.nim(34, 7)
+  called from tests/unit/programs/failed.nim(5, 33) in report
+  called from tests/unit/programs/failed.nim(7, 1) in the top level of failed.nim
+"""
+check "failed assert as JSON", notes("failed.nim", "--format:json").contains("{\"note\":\"failed-check\",\"message\":" &
+  "\"a failed check ended the program with exit code 1\",\"stack\":[{\"file\":\"tests/unit/programs/failed.nim\",\"line\":3,"),
+  true
+for (which, line) in [("seq", 6), ("array", 10), ("div", 12), ("do", 22), ("thread", 15)]:
+  let text = notes("checks.nim " & which)
+  check "failed check " & which, text.startsWith("1\n") and
+    text.contains("lengi: a failed check ended the program with exit code 1\n") and
+    text.contains("programs/checks.nim(" & $line & ", "), true
+check "quit is no failed check", notes("checks.nim quit"), "1\n"
+
+check "intended leak", notes("intended.nim", "--leaks"),
+  "0\nhello\nlengi: 1 lost heap block with 16 bytes is marked as intended\n"
+check "intended leak as JSON", notes("intended.nim", "--leaks --format:json"),
+  "0\nhello\n{\"note\":\"intended-leaks\",\"blocks\":1,\"bytes\":16}\n"
+check "intended leaks that belong together", linesOf(Folder & "/leak_intended.nim", "--leaks", ["lengi: "]),
+  "lengi: 4 lost heap blocks with 64 bytes in total are marked as intended\n"
+check "intended leak beside another one", linesOf(Folder & "/leak_beside_intended.nim", "--leaks", ["lengi: "]), """
+lengi: error: leak: heap block of 8 bytes is not reachable and was not freed
+lengi: 1 lost heap block with 8 bytes is marked as intended
+"""
+
+proc stopped(how: string; options = ""; input = ""): string =
+  ## Like `notes`, for a program that gets SIGTERM when it is ready. It is compiled before.
+  const Ready = "nimcache/stopped.ready"
+  let nimony = quoteShell(getEnv("NIMONY", "compiler/bin/nimony"))
+  result = $execShellCmd("{ rm -f " & Ready & "; " & input & "bin/lengi --nimony:" & nimony & " " & options & " " & Folder &
+    "/stopped.nim " & how & " >" & Out & " 2>" & Err & " & p=$!; n=0; until [ -s " & Ready & " ] || [ $n -gt 900 ]; do " &
+    "sleep 0.1; n=$((n+1)); done; sleep 0.3; kill $p; wait $p; } 2>/dev/null") & "\n"
+  try:
+    result.add readFile(Out)
+    for line in splitLines(readFile(Err)):
+      if line.len > 0 and not line.contains(" | "): result.add line & "\n"
+  except: discard
+
+const Spinning = """
+lengi: stopped by SIGTERM
+  at tests/unit/programs/stopped.nim(18, 19) in spin
+    inlined from std/system/comparisons.nim(105, 10)
+  called from tests/unit/programs/stopped.nim(36, 9) in main
+  called from tests/unit/programs/stopped.nim(39, 6) in the top level of stopped.nim
+"""
+check "program that gets SIGINT from itself", notes("stopped.nim itself").startsWith(
+  "130\noutput\nlengi: stopped by SIGINT\n"), true
+check "stopped program", stopped("spin"), "143\noutput\n" & Spinning
+check "stopped program, default action set again", stopped("default").startsWith(
+  "143\noutput\nlengi: stopped by SIGTERM\n"), true
+check "stopped program with a handler", stopped("handler"), "5\noutput\nsignal 15\n"
+check "stopped while it reads", stopped("input", "", "sleep 5 | ").startsWith(
+  "143\noutput\nlengi: stopped by SIGTERM\n"), true
+let both = stopped("threads")
+check "stopped with threads", both.startsWith("143\noutput\nlengi: stopped by SIGTERM\n") and
+  both.contains("\n  the main thread waits for the end of thread 1\n") and both.contains("\n  thread 1 runs\n"), true
+check "stopped with seeds", stopped("spin", "--many-seeds:3").startsWith(
+  "143\noutput\nlengi: stopped during seed 0\nlengi: stopped by SIGTERM\n"), true
+check "stopped as JSON", stopped("spin", "--format:json").contains("{\"note\":\"stopped\",\"message\":" &
+  "\"stopped by SIGTERM\",\"stack\":[{"), true
 
 check "struct of a header", reported(Folder & "/header.nim"), "lengi: error: unsupported: size of an unknown type: " &
   "field rlim_cur of struct rlimit has 8 bytes in C and 4 in the declaration"
@@ -359,7 +465,7 @@ lengi: block 4+8 set to 0 at tests/unit/programs/writers.nim(20, 26) in the top 
 lengi: block 4+8 copied from limits+8 at tests/unit/programs/writers.nim(22, 1) in the top level of writers.nim
 """
 check "behind the block", writes("4+99"), "lengi: block 4+99 is behind the end, there are only 24 bytes\n"
-check "no such variable", writes("nosuch"), "lengi: no variable nosuch was created\n"
+check "no such variable", writes("nosuch"), "lengi: no variable nosuch was created. A parameter or the variable of a `for` loop may have no memory of its own\n"
 for program in ["writer_enum 4+4", "writer_nil 4+0", "writer_index 4+64", "writer_copy 5+8",
                 "writer_copymem 4+0"]:
   let at = program.find(' ')
@@ -371,6 +477,23 @@ for program in ["writer_enum 4+4", "writer_nil 4+0", "writer_index 4+64", "write
 for name in ["writer_moved", "writer_constant"]:
   check "a place that is not certain or cannot be tracked, " & name, linesOf("tests/bad/" & name & ".nim", "", ["  see who"]), ""
 check "bytes of two sources", linesOf("tests/bad/origin_two_sources.nim", "", ["  the unset"]), ""
+check "a call that was inlined", linesOf(Folder & "/inlined.nim", "", ["  at ", "  called"]), """
+  at tests/unit/programs/inlined.nim(4, 12)
+  called from tests/unit/programs/inlined.nim(9, 8) in main
+  called from tests/unit/programs/inlined.nim(12, 1) in the top level of inlined.nim
+"""
+discard execShellCmd("bin/lengi --nimony:" & quoteShell(getEnv("NIMONY", "compiler/bin/nimony")) & " " & Folder &
+  "/inlined.nim >" & Out & " 2>&1")
+check "a message after half a line", (try: readFile(Out) except: "").startsWith("half a line\nlengi: error: "), true
+check "calls that repeat", linesOf(Folder & "/mutual.nim", "", ["  ... 7"]),
+  "  ... 7 more rounds of these 6 calls\n"
+check "another folder and another stderr", linesOf(Folder & "/moves_away.nim", "--costs", ["   12 |", "lengi: costs"]), """
+   12 | echo first[]
+lengi: costs of the heap blocks by line
+"""
+check "a folder lib/std of the program", linesOf(Folder & "/lib/std/lost.nim", "--leaks", ["lengi: error"]),
+  "lengi: error: leak: heap block of 8 bytes is not reachable and was not freed\n"
+check "a reference that was not counted", linesOf(Folder & "/history.nim", "", ["  help: a reference"]).len > 0, true
 for option in ["--track:4+x", "--track:+4", "--track:", "--track:-a"]:
   check "wrong place " & option, message("bin/lengi " & option & " tests/unit/programs/writers.nim"),
     "2 lengi: cannot use the option " & option & ", see lengi --help"

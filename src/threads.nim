@@ -4,7 +4,7 @@
 ## threads wait the clock jumps to the next one that wakes up. If none has a time limit, it is a deadlock.
 
 import std / tables
-import platform, values, memory, code, cnames, externs, races, lockorder, descriptors, signals
+import platform, values, memory, code, cnames, externs, races, lockorder, descriptors, signals, orders
 
 type
   Action* = enum
@@ -13,7 +13,9 @@ type
     Pass      ## the call is done, another thread may run
 
   WaitFor* = enum
-    Nothing, OnFutex, OnMutex, OnRwLock, OnCond, OnThread, OnSleep, OnOnce, OnFile, Ended
+    Nothing, OnFutex, OnMutex, OnRwLock, OnCond, OnThread, OnSleep, OnOnce, OnFile,
+    InLoop,      ## for a value that nobody will write, see `Loop` in orders.nim
+    Ended
 
   Creator* = nil ptr ProcObj     ## nil for the main thread
 
@@ -76,6 +78,7 @@ type
     mutexes: Table[uint64, Mutex]
     rwLocks: Table[uint64, RwLock]
     onces: Table[uint64, int]     ## -1: done, else the thread that runs the proc
+    orders*: Orders          ## for `--all-orders`
 
 const
   FirstId = 0x7000_0000        ## of `pthread_t`
@@ -94,16 +97,19 @@ proc newThread(creator: Creator; pc: int): Thread =
          errno: nilPointer(), steps: 0'i64, creator: creator,
          creatorPc: pc)
 
-proc initThreads*(seed: int): Threads =
-  Threads(list: @[newThread(nil, 0)],
+proc initThreads*(seed: int; settings: OrderSettings): Threads =
+  result = Threads(list: @[newThread(nil, 0)],
           current: 0, alive: 1, living: @[0], races: initRaces(), circle: @[], files: initDescriptors(),
           fromOutside: false, interrupts: @[],
           skipped: 0'i64, turns: 0, turnStart: 0'i64,
           random: uint64(seed) * 0x9e3779b97f4a7c15'u64 + 0x2545f4914f6cdd1d'u64,
-          mutexes: initTable[uint64, Mutex](), rwLocks: initTable[uint64, RwLock](), onces: initTable[uint64, int]())
+          mutexes: initTable[uint64, Mutex](), rwLocks: initTable[uint64, RwLock](), onces: initTable[uint64, int](),
+          orders: initOrders(settings))
+  if settings.mode != Off: addThread result.orders
 
 proc below*(t: var Threads; n: int): int =
   ## A random number from 0 to n - 1 (splitmix64).
+  if t.orders.mode != Off: return pick(t.orders, n)
   t.random += 0x9e3779b97f4a7c15'u64
   var x = t.random
   x = (x xor (x shr 30'u64)) * 0xbf58476d1ce4e5b9'u64
@@ -188,11 +194,12 @@ proc chooseReady(t: var Threads; steps: int64): int =
 
 proc passTime(t: var Threads; steps: int64; signals: bool): bool =
   ## Nobody can run. The clock goes on to the next event. False when there is none. With `signals` a handler may still
-  ## come and wake a thread.
+  ## come and end the wait of a thread, but it cannot release a lock.
   var first = Never
-  var outside = signals
+  var outside = false
   for i in t.living:
     first = min(first, t.list[i].wakeAt)
+    outside = outside or signals and t.list[i].waits in {OnFile, OnSleep, OnFutex}
     if t.list[i].waits == OnFile:
       first = min(first, nextTimer(t.files, t.list[i].files))
       for f in t.list[i].files: outside = outside or not isInner(t.files, f.fd)
@@ -287,6 +294,12 @@ proc finished*(t: var Threads) =
   ## The call that waited is done.
   t.list[t.current].phase = Fresh
 
+proc wokenInOrder(t: var Threads; i: int; hadLimit: bool) =
+  ## With a time limit the thread could have gone on before.
+  if not hadLimit:
+    let p = t.orders.points[i]
+    woken t.orders, i, p
+
 proc wake(t: var Threads; what: WaitFor; address: uint64; most: int): int =
   ## Wakes up to `most` threads in random order and returns their number.
   var found: seq[int] = @[]
@@ -294,11 +307,13 @@ proc wake(t: var Threads; what: WaitFor; address: uint64; most: int): int =
     if t.list[i].waits == what and t.list[i].address == address: found.add i
   result = 0
   while result < most and found.len > 0:
-    let k = below(t, found.len)
+    let k = if t.orders.mode != Off and most - result >= found.len: 0 else: below(t, found.len)
     let i = found[k]
     found.del k
+    let hadLimit = t.list[i].wakeAt != Never
     t.list[i].waits = Nothing
     t.list[i].wakeAt = Never
+    if t.orders.mode != Off: wokenInOrder t, i, hadLimit
     if what in {OnFutex, OnCond}: t.list[i].phase = Woken
     inc result
 
@@ -309,6 +324,7 @@ proc addThread*(t: var Threads; creator: Creator; pc: int; ofLibrary, detached: 
   t.list[result].detached = detached
   inc t.alive
   t.living.add result
+  if t.orders.mode != Off: addThread t.orders
   started t.races, t.current, result
 
 proc threadId*(i: int): Scalar = number(FirstId + i)
@@ -334,6 +350,7 @@ proc reason*(t: Threads; i: int): string =
   of OnThread: result = "the end of thread " & $t.list[i].target
   of OnOnce: result = "a pthread_once of another thread"
   of OnSleep: result = "the end of its sleep"
+  of InLoop: result = "a value that no other thread will write. It reads the value again and again"
   of OnFile:
     result = "a file"
     if t.list[i].files.len > 0: result = "descriptor " & $t.list[i].files[0].fd
@@ -399,9 +416,17 @@ proc hangsNow(t: Threads): bool =
     if t.list[other.thread].waits notin {OnFutex, OnMutex} or
         not isHeld(t.races.order, other.thread, other.held.lock.address): return false
 
+proc guards(t: Threads): seq[uint64] =
+  ## The read-write locks that the running thread holds, as `LockGraph` wants them.
+  result = @[]
+  if not t.races.active: return
+  for place, x in pairs(t.rwLocks):
+    if x.writer == t.current: result.add place
+    elif x.readers.find(t.current) >= 0: result.add place + ReadOnly
+
 proc wantLock*(t: var Threads; lock: Pointer; site: Site): Failure =
   ## The running thread may have to wait for the lock. A deadlock that is there already gets its own report.
-  t.circle = request(t.races.order, t.current, lock, site, t.races.active)
+  t.circle = request(t.races.order, t.current, lock, site, t.races.active, guards(t))
   result = ok()
   if t.circle.len > 0 and not hangsNow(t):
     result = failure(LockOrder, "threads take these locks in different orders, so another run may end in a deadlock")
@@ -505,7 +530,7 @@ proc freeRwLock(): RwLock = RwLock(place: nilPointer(), writer: -1, readers: @[]
 
 proc readersOf(address: uint64): uint64 {.inline.} =
   ## What readers release goes only to the next writer, so it has a place of its own.
-  address + 1'u64
+  address + ReadOnly
 
 proc readLock(t: var Threads; p: Pointer; site: Site; code: var int) =
   var x = t.rwLocks.getOrDefault(p.address, freeRwLock())
@@ -516,7 +541,7 @@ proc readLock(t: var Threads; p: Pointer; site: Site; code: var int) =
     x.sites.add site
     x.place = p
     code = 0
-    acquire t.races, t.current, p.address
+    acquire t.races, t.current, p.address, ofLock = true
     t.rwLocks[p.address] = x
 
 proc writeLock(t: var Threads; p: Pointer; site: Site; code: var int) =
@@ -528,8 +553,8 @@ proc writeLock(t: var Threads; p: Pointer; site: Site; code: var int) =
     x.sites = @[site]
     x.place = p
     code = 0
-    acquire t.races, t.current, p.address
-    acquire t.races, t.current, readersOf(p.address)
+    acquire t.races, t.current, p.address, ofLock = true
+    acquire t.races, t.current, readersOf(p.address), ofLock = true
     t.rwLocks[p.address] = x
 
 proc rwUnlock(t: var Threads; p: Pointer): Failure =
@@ -538,7 +563,7 @@ proc rwUnlock(t: var Threads; p: Pointer): Failure =
   if x.writer == t.current:
     x.writer = -1
     x.sites = @[]
-    release t.races, t.current, p.address
+    release t.races, t.current, p.address, ofLock = true
   else:
     var i = 0
     while i < x.readers.len and x.readers[i] != t.current: inc i
@@ -546,7 +571,7 @@ proc rwUnlock(t: var Threads; p: Pointer): Failure =
       return failure(BadCall, "unlock of a read-write lock that this thread does not hold", p.prov)
     x.readers.del i
     x.sites.del i
-    release t.races, t.current, readersOf(p.address)
+    release t.races, t.current, readersOf(p.address), ofLock = true
   t.rwLocks[p.address] = x
   discard wake(t, OnRwLock, p.address, high(int))
 
@@ -585,7 +610,7 @@ proc rwLockCall(t: var Threads; m: Machine; f: CFn; p: Pointer; site: Site; code
   elif f in {FnRwLockTryRead, FnRwLockTryWrite} and code != 0: code = EBUSY
   if code < 0: act = suspend(t, OnRwLock, p.address)
 
-proc wakeOf(address: uint64): uint64 {.inline.} =
+proc wakeOf*(address: uint64): uint64 {.inline.} =
   ## A wake-up orders the two threads, but it is not a release of the atomic variable at this address.
   address or 0x8000_0000_0000_0000'u64
 
@@ -722,7 +747,7 @@ proc sleepShort(t: var Threads; m: Machine; h: var Host; f: CFn; a: Regs; now: i
   setErrno m, h, EINTR
   code = if f == FnSleep: int((left + unit div 2'i64) div unit) else: -1
 
-proc threadIndex(t: Threads; s: Scalar): int =
+proc threadIndex*(t: Threads; s: Scalar): int =
   result = int(s.bits) - FirstId
   if result < 0 or result >= t.list.len: result = -1
 
@@ -876,3 +901,118 @@ proc threadCall*(t: var Threads; m: Machine; h: var Host; f: CFn; a: Regs; n: in
     result = rwLockCall(t, m, f, p, h.site, code, act)
   else: result = failure(Unsupported, "C function " & $f)
   dest = number(code)
+
+# --- the turns for `--all-orders`
+
+const NothingLeft* = -3
+
+proc isFutexWait*(f: CFn; a: Regs): bool =
+  f == FnUlockWait or f == FnFutex and int(a[1].bits and 0x7f'u64) in [0, 9]
+
+proc mustBeJoined*(t: Threads; i: int): bool = i != 0 and not t.list[i].detached and not t.list[i].ofLibrary
+
+proc waitPoint(t: Threads; i: int): Point =
+  ## What the thread `i`, which has to wait in a call, does when it goes on.
+  result = t.orders.points[i]
+  case t.list[i].waits
+  of OnFutex: result = point(nowhere(), area(wakeOf(t.list[i].address), 1, true), fence = true)
+  of OnCond:
+    result.role = Acquires       # the mutex
+    result.need = FreeMutex
+  of OnSleep: result = point(nowhere())
+  else: discard
+
+proc mayTakeAgain(m: Machine; p: Point): bool =
+  ## The lock is an `RLock`.
+  var recursive = number(0)
+  result = not loadScalar(m.mem, Pointer(address: p.first.lo + 4'u64, prov: p.prov), 1, 1, recursive).failed and
+    recursive.bits == 1'u64
+
+proc hasWhatItNeeds(t: Threads; m: Machine; i: int): bool =
+  let p = t.orders.points[i]
+  let address = p.first.lo
+  result = true
+  case p.need
+  of FreeLock:
+    var state = number(0)
+    if not loadScalar(m.mem, Pointer(address: address, prov: p.prov), 4, 4, state).failed and state.bits != 0'u64:
+      result = isHeld(t.races.order, i, address) and mayTakeAgain(m, p)
+  of FreeMutex:
+    let owner = t.mutexes.getOrDefault(address, Mutex(owner: -1, count: 0, kind: 0))
+    result = owner.owner < 0 or owner.owner == i and owner.kind != 0
+  of NoWriter:
+    let writer = t.rwLocks.getOrDefault(address, freeRwLock()).writer
+    result = writer < 0 or writer == i
+  of NoOwner:
+    let x = t.rwLocks.getOrDefault(address, freeRwLock())
+    result = x.writer == i or x.writer < 0 and x.readers.len == 0
+  of ThreadEnded:
+    let other = int(address - EndOf)
+    result = other == i or isEnded(t, other) or t.list[other].joined or t.list[other].detached
+  else: discard
+
+proc canGoOn(t: Threads; m: Machine; i: int): bool =
+  t.orders.where[i] == AtPoint and (t.list[i].waits == Nothing or t.list[i].wakeAt != Never) and
+    not isIdle(t.orders, i) and hasWhatItNeeds(t, m, i)
+
+proc goOn(t: var Threads; i: int; steps: int64) =
+  ## A thread that sleeps or has a time limit may go on at any moment: the others can be slow. The clock follows.
+  if t.list[i].waits == Nothing: return
+  t.skipped = max(t.skipped, t.list[i].wakeAt - steps * StepTime)
+  wakeUp t.list[i], TimedOut
+
+proc nameWaits(t: var Threads) =
+  ## For the report of a deadlock: what the threads that did not get their turn wait for.
+  for k in 0 ..< t.living.len:
+    let i = t.living[k]
+    if t.list[i].waits != Nothing: continue
+    if isIdle(t.orders, i):
+      t.list[i].waits = InLoop
+      continue
+    case t.orders.points[i].need
+    of FreeLock, FreeMutex: t.list[i].waits = OnMutex
+    of NoWriter, NoOwner: t.list[i].waits = OnRwLock
+    of ThreadEnded:
+      t.list[i].waits = OnThread
+      t.list[i].target = int(t.orders.points[i].first.lo - EndOf)
+    else: discard
+
+proc stopLibrary*(t: var Threads; me: int) =
+  ## The program is over.
+  for i in t.living:
+    if t.list[i].ofLibrary and i != me:
+      hole t.orders, AfterTheEnd
+      t.orders.where[i] = Suspended
+
+proc nextInOrder*(t: var Threads; m: Machine; steps: int64): int =
+  ## The thread that runs now, -1 when all wait for each other, `NothingLeft` when the program is over.
+  let me = t.current
+  if t.orders.where[me] == Running:
+    if t.list[me].waits == Nothing: return me
+    let p = waitPoint(t, me)
+    if t.list[me].wakeAt != Never or t.list[me].waits == OnFile: arrive t.orders, me, p
+    else:
+      t.orders.points[me] = p
+      blocked t.orders, me
+  settle t.orders
+  var files = false
+  for i in t.living:
+    if t.orders.where[i] == Running: return i      # up to its first point
+    files = files or t.list[i].waits == OnFile
+  if files: discard checkFiles(t, 0'i32)
+  var enabled = 0'u64
+  for k in 0 ..< t.living.len:
+    let i = t.living[k]
+    if canGoOn(t, m, i):
+      if isLocal(t.orders.points[i]):
+        t.orders.where[i] = Running
+        goOn t, i, steps
+        return i
+      enabled = enabled or (1'u64 shl uint64(i))
+  if enabled == 0'u64:
+    if t.orders.ended: return NothingLeft
+    if files: waitsOutside t.orders
+    nameWaits t
+    return -1
+  result = choose(t.orders, enabled)
+  goOn t, result, steps

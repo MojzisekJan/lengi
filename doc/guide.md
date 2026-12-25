@@ -33,6 +33,7 @@ another is not reported. The program is stopped at the first error, and the repo
 | [`held-lock`](#held-lock) | a thread ends without releasing a lock |
 | [`unfinished-thread`](#unfinished-thread) | the program ends before a thread that it created |
 | [`leak`](#leak) | at the end the program cannot reach a heap block that was not freed, only with `--leaks` |
+| [`panic`](#panic) | an input leads to a failed check of the program, only with `--inputs` and `lengi fuzz` |
 | [`unsupported`](#unsupported) | the program needs a feature that is not implemented in lengi, this is not an error in the program |
 
 ## Options
@@ -41,6 +42,7 @@ another is not reported. The program is stopped at the first error, and the repo
 lengi [options] prog.nim [args]
 lengi [options] DIR [args]
 lengi test [options] FOLDER
+lengi fuzz [options] prog.nim [args]
 ```
 
 A `.nim` file is compiled first. The compiled files are written to `nimcache/lengi/` in the current folder. `DIR` is a folder with the `*.c.nif`
@@ -58,6 +60,8 @@ tries 20 thread orders in each program. The exit code is 0 if all programs pass 
 code other than 0 also counts as a failure. The exit code is 103 if a program is not supported and all others pass, and 2 if the
 folder cannot be read or has no such programs.
 
+`lengi fuzz` makes up inputs for a program, see [Inputs](#inputs).
+
 | Option | Meaning |
 |---|---|
 | `-d:NAME`, `--define:NAME`, `--path:DIR` | passed to the compiler |
@@ -68,6 +72,12 @@ folder cannot be read or has no such programs.
 | `--costs` | print the [costs of the heap blocks](#costs-of-heap-blocks) by source line at the end |
 | `--seed:N` | use another order of the threads and other addresses, default 0 |
 | `--many-seeds:N` | try the seeds 0 to N - 1, then show the first run that fails, or the last one. `--seed` is ignored |
+| `--all-orders`, `--all-orders:SECONDS` | try every order of the threads that can make a difference, see [All orders](#all-orders). Default limit: 60 seconds, 0: no limit |
+| `--max-switches:N` | with `--all-orders`: every order with at most N switches away from a thread that could go on |
+| `--outcomes` | with `--all-orders`: do not stop at an error, show each different result once |
+| `--order:TEXT` | repeat one order of `--all-orders` |
+| `--inputs:PATH` | run the program once for each file in the folder PATH, see [Inputs](#inputs) |
+| `--time:N`, `--runs:N` | stop `lengi fuzz` after N seconds, default 60, or after N runs |
 | `--max-steps:N` | stop after N calls and jumps backwards, default 0: no limit |
 | `--max-heap:N` | `malloc` returns nil when the program needs more than N megabytes, default 0: no limit. `-d:nimMaxHeap=N` does the same |
 | `--sandbox`, `--sandbox:FOLDER` | protect the real files, see [Sandbox](#sandbox) |
@@ -80,6 +90,7 @@ folder cannot be read or has no such programs.
 | 101 | an error was found |
 | 102 | leaks were found |
 | 103 | the program needs a feature that is not supported |
+| 104 | `--all-orders` found no error, but did not try all orders |
 | 2 | wrong option, or the program does not compile |
 | other | the exit code of the program |
 
@@ -438,7 +449,7 @@ lengi: error: stack-overflow: the calls are 1200000 deep, lengi cannot run more
 ```
 
 lengi does not know the size of the real stack and does not measure the frames of the compiled program. The limit of lengi is
-about a million calls. A recursion that ends before it is not reported, even if the compiled program would run out of stack.
+about a million calls in the main thread and 200 000 in others, whatever stack size a thread asks for. A recursion that ends before it is not reported, even if the compiled program would run out of stack.
 
 ### overlap
 
@@ -595,9 +606,10 @@ $ lengi lock_order.nim
 lengi: error: lock-order: threads take these locks in different orders, so another run may end in a deadlock
   at std/private/syslocks.nim(256, 5) in acquireSys
   called from std/locks.nim(52, 3) in acquire
-  called from lock_order.nim(14, 3) in main
+  called from lock_order.nim(14, 3)
    14 |   acquire log
       |   ^
+  called from lock_order.nim(21, 3) in main
   called from lock_order.nim(24, 6) in the top level of lock_order.nim
   the main thread took global account of 24 bytes at lock_order.nim(13, 3)
    13 |   acquire account
@@ -614,8 +626,8 @@ lengi: error: lock-order: threads take these locks in different orders, so anoth
   this run had --seed:0
 ```
 
-There is no report if the threads hold a common outer lock, if they use `tryAcquire`, or if they cannot overlap. Thread
-creation, `join`, atomic variables and wake-ups are taken into account for the last case. An order that follows only from a
+There is no report if the threads hold a common outer lock, also a read-write lock that one of them holds for writing, if they use `tryAcquire`, or if they cannot overlap. Thread
+creation, `join`, `pthread_once`, atomic variables and wake-ups are taken into account for the last case. An order that follows only from a
 variable read under a lock is not recognised, so such a program can be reported although it cannot hang.
 
 ### held-lock
@@ -775,6 +787,38 @@ on this way or beside it.
 Nimony does not destroy the thread variables of a thread that ends. If a lost block was in such a variable, the advice names the
 variable. The variable can also belong to the standard library: `getEnv` keeps a copy of the environment for each thread.
 
+### panic
+
+This kind is reported only with `--inputs` and `lengi fuzz`, see [Inputs](#inputs). In a normal run the program prints its message
+and ends with its own exit code. The first input that `fuzz` tries is empty:
+
+```nim
+import std/syncio
+
+proc main() {.raises.} =
+  let text = readAll(stdin)
+  echo "starts with ", text[0]
+
+try: main()
+except: quit "cannot read"
+```
+
+```
+$ lengi fuzz first_char.nim
+starts with 
+nimony/lib/std/system/stringimpl.nim(688, 37): i < len(s) [AssertionDefect]
+lengi: error: panic: a check in the program failed
+  at std/system/panics.nim(55, 39) in die
+  ... 2 calls inside the standard library
+  called from first_char.nim(5, 24) in main
+    5 |   echo "starts with ", text[0]
+      |                        ^
+  called from first_char.nim(7, 6) in the top level of first_char.nim
+lengi: found after 1 run in 0.0 s, 0 branches
+lengi: input: "", saved as first_char-f91044bc.input
+lengi: repeat with: lengi --sandbox first_char.nim < first_char-f91044bc.input
+```
+
 ### unsupported
 
 ```nim
@@ -816,6 +860,130 @@ report is `unsupported` with the name of the struct and the message of the C com
 that stand for a string or another address, and constants with a floating-point type are not supported. Neither are structs with a
 parent object, nested anonymous objects or bit fields in the declaration.
 
+## C files
+
+lengi also runs the C code of the program itself: files that it adds with `{.compile: "helper.c".}`, `emit` with plain text outside
+of the procs, and inline functions of a header that a proc imports with `header`. The code is checked like Nim code, and a report
+shows the line in the C file:
+
+```c
+#include <stdlib.h>
+int last(int n) {
+  int *list = calloc(n, sizeof(int));
+  int result = list[n];
+  free(list);
+  return result;
+}
+```
+
+```nim
+import std/syncio
+{.compile: "helper.c".}
+proc last(n: cint): cint {.importc.}
+echo last(4)
+```
+
+```
+$ lengi c_file.nim
+lengi: error: out-of-bounds: 4-byte read at offset 16 of heap block of 16 bytes
+  at helper.c(4, 20) in last
+    4 |   int result = list[n];
+      |                    ^
+  called from c_file.nim(4, 6) in the top level of c_file.nim
+  allocated at helper.c(3, 15)
+    3 |   int *list = calloc(n, sizeof(int));
+      |               ^
+  see its history with --track:4
+  help: check the index and the size that was allocated. Raw pointers and slices of them have no bounds checks.
+```
+
+For each file lengi asks the C compiler of the build only to run the preprocessor, with the same options for include paths and
+macros. The names of the files and the options come from `DIR.final.build.nif`, see [C headers](#c-headers). lengi reads C11 with the
+extensions of GCC that are common in small libraries. Every function is translated when it is called first, so code that lengi cannot
+read does no harm as long as it does not run. Otherwise the report is `unsupported` with the line and the construct.
+
+What is different in C code:
+
+- The macros for vector instructions, such as `__SSE2__`, are not defined, so a library takes its plain code. `__OPTIMIZE__`,
+  `_FORTIFY_SOURCE` and `__SIZEOF_INT128__` are not defined either.
+- C leaves open in which order the operands of an expression are computed. lengi goes from left to right, a compiler may
+  choose another order.
+- Signed overflow is no error, because Nimony compiles C files with `-fwrapv`.
+- If a proc is declared with `importc` and its parameters or its result have another size than in the C file, the call is reported as
+  `bad-call`. The names of the types are not compared.
+- All atomic operations use the strictest memory order. An error that only a weaker order allows is not found.
+- A report of an uninitialised value can be about bits that the program never uses. If code shifts an uninitialised byte into a
+  larger number and masks it later, the shift is already reported.
+- In a line with macros the column can be wrong, the line is right.
+- `qsort`, `bsearch`, `frexp`, `ldexp`, `modf`, `fmin` and `fmax` work in programs with C code only. Memory from `alloca` counts
+  as a heap block that is freed at the end of the function.
+- Not supported are `long double` except for constants that are converted to another type at once, `__int128`, decimal and complex
+  numbers, operations on vector types, inline assembly, functions in functions, `setjmp`, functions with the attributes
+  `constructor`, `weak`, `alias` and `cleanup`, structs with an array of variable length inside, arrays of arrays of variable length,
+  arithmetic with bit fields of more than 32 bits, `__builtin_add_overflow` and its relatives with different types, and `emit` inside of
+  a proc or with Nim symbols. Assembly outside of functions is ignored.
+
+## Failed checks
+
+A failed `assert`, an index out of range or a division by zero that the program checks itself ends the compiled program
+with a message, but without the calls that led there. lengi adds them on stderr:
+
+```nim
+import std / [syncio, assertions]
+proc share(total, people: int): int =
+  assert people > 0, "nobody is there"
+  total div people
+proc report(people: int) = echo share(12, people)
+report 3
+report 0
+```
+
+```
+$ lengi failed.nim
+4
+[Assertion Failure] nobody is there
+lengi: a failed check ended the program with exit code 1
+  at failed.nim(3, 22)
+    3 |   assert people > 0, "nobody is there"
+      |                      ^
+    inlined from std/assertions.nim(34, 7)
+  called from failed.nim(5, 33) in report
+  called from failed.nim(7, 1) in the top level of failed.nim
+```
+
+This is not an error report, because the program found the mistake itself. The exit code and the output of the program stay as they
+are. A program that ends with `quit` has no such note.
+
+## Stopped programs
+
+If a program does not end, Ctrl-C shows where it is. The same holds for SIGTERM, which `timeout` sends:
+
+```nim
+import std/syncio
+proc collatz(n: int): int =
+  result = n
+  while result != 1:
+    result = if result mod 2 == 0: result div 2 else: 3 * result - 1
+echo collatz(4)
+echo collatz(5)
+```
+
+```
+$ timeout 5 lengi endless.nim
+1
+lengi: stopped by SIGTERM
+  at endless.nim(4, 19) in collatz
+    4 |   while result != 1:
+      |                   ^
+    inlined from std/system/comparisons.nim(105, 10)
+  called from endless.nim(7, 6) in the top level of endless.nim
+```
+
+First the output that the program has kept in its buffers is written. If several threads exist, the calls of each of them
+are shown. lengi then ends by the same signal, so a shell sees the exit code 130 or 143. A second signal more than half a second later
+ends it at once. A program that handles or ignores the signal itself gets it as usual. With `--many-seeds` and `lengi test`
+the output of the run that was stopped is shown. With `--sandbox` the signal ends the sandbox from outside, and there is no note.
+
 ## Leaks
 
 With `--leaks` the heap is checked when the program ends normally. All pointers are followed, starting with the global
@@ -823,6 +991,34 @@ variables, the thread variables, and the variables of the threads that still run
 that the start of a module of the standard library allocates are left out, because the program cannot free them.
 After `quit` the variables of all procs that have not returned count too, so a block that one of them refers to is not a leak.
 All leaks are reported together, the first 20 as text or all of them with `--format:json`.
+
+A block that is meant to live until the end can be marked with a comment:
+
+```nim
+import std/syncio
+type Settings = object
+  verbose: bool
+  level: int
+proc load(): ptr Settings =
+  result = cast[ptr Settings](alloc0(sizeof(Settings)))
+proc greet() =
+  # lengi: intended leak, the settings are needed until the end
+  let settings = load()
+  if settings.level == 0: echo "hello"
+greet()
+```
+
+```
+$ lengi --leaks intended.nim
+hello
+lengi: 1 lost heap block with 16 bytes is marked as intended
+```
+
+The mark belongs on the line that allocates the block, on the line of one of the calls in the report of the leak, or in a comment
+on a line of its own directly before that. Words after it are allowed, for example the reason. Blocks that can be reached
+from a marked block are not reported either, and the last line counts them too. The mark has no effect on other kinds of errors.
+If only marked blocks are lost, the exit code is that of the program.
+lengi reads the comments from the source files. A folder of Leng files with relative paths has to be run from where it was compiled.
 
 ## History of a block
 
@@ -867,6 +1063,20 @@ lengi: block 4 freed at node.nim(3, 11) in main
 
 The third event shows the extra release in line 7. The position 3, 11 is the type, because the compiler generates the code that
 counts its references. For a program with threads the same seed must be used in both runs.
+
+If the block was not freed, the last lines show a way from a variable to it, with the offset of each reference. A cache that never
+gets smaller is found that way, although nothing is lost and `--leaks` is silent. In the column `kept` of
+[`--costs`](#costs-of-heap-blocks) a line stands out that allocates more and more of these blocks:
+
+```
+lengi: block 4 was not freed, it is kept by
+  global cache of 16 bytes, at offset 8
+  block 6+16, allocated at cache.nim(16, 20)
+  block 5+16, allocated at cache.nim(16, 20)
+```
+
+Block 4 is at offset 16 of block 5, which is at offset 16 of block 6, and the variable `cache` refers to block 6. There may be
+other ways, a shortest one is shown.
 
 ### Who wrote a value
 
@@ -918,7 +1128,9 @@ lengi: block 4+4 copied from packet+4 at job.nim(10, 3)
 
 The last write is at the end, and up to three are shown for each block or variable. A variable
 is given by its name, `--track:limit`, or with an offset in bytes, `--track:limits+8`. If several variables have this name,
-each of them is shown with its position. This also works without an error in the program, for example after a failed `assert`.
+each of them is shown with its position. A parameter or the variable of a `for` loop often has no memory of its own, because the
+compiler puts its value in place of the name. lengi then says that no such variable was created. This also works without an error
+in the program, for example after a failed `assert`.
 
 Constants and variables of the standard library cannot be named, and a field needs its offset. The writes to a local variable are
 counted for all calls of its proc together. A thread variable is shown for each thread. A parameter of a large type
@@ -937,9 +1149,51 @@ one object of the kind `costs`.
 | `bytes` | the sum of their sizes |
 | `copied` | the bytes that were copied into heap blocks at this line, for example by a copy of a `seq` or when a block grows |
 | `unread` | the blocks that were freed without a read |
+| `needless` | the copies of a `seq` that were not needed: the original or the copy was freed before one of them changed |
+| `kept` | the blocks that were not freed at the end of the program |
 
 The numbers are the same in every run with the same seed and input. A `=copy` into a block that is already large enough is not
 counted in `copied`. `--costs` and `--track` cannot be used together.
+
+A needless copy can often be avoided. In this program, `let` copies the item with its `values`, but the loop only reads them:
+
+```nim
+import std/syncio
+
+type Item = object
+  id: int
+  values: seq[int]
+
+proc total(items: seq[Item]): int =
+  result = 0
+  for i in 0 ..< items.len:
+    let it = items[i]
+    for v in it.values: result += v
+
+let items = @[Item(id: 1, values: @[1, 2]), Item(id: 2, values: @[3])]
+echo total(items)
+```
+
+```
+$ lengi --costs items.nim
+6
+lengi: costs of the heap blocks by line
+    blocks        bytes       copied   unread   needless   kept  line
+         3          168            0        0          0      3  std/syncio.nim(1)
+         3           72            0        0          0      3  items.nim(13)  let items = @[Item(id: 1, values: @[1, 2]), Item(id: 2, values: @[3])]
+         2           24           24        0          2      0  items.nim(10)  let it = items[i]
+         1            2            2        0          0      1  items.nim(1)  import std/syncio
+         1            1            1        0          0      0  items.nim(14)  echo total(items)
+        10          267           27        0          2      7  all
+lengi: see who keeps the last block of items.nim(13) with --track:6
+```
+
+With `for v in items[i].values` nothing is copied. If the original is not used any more, `move` or a `sink` parameter does the
+same. The column says what happened in this run: with another input the copy may be needed. It counts blocks, so a copy of
+a `seq` of items with a `seq` each can be needed itself while those of the items are not. A `string` is not counted, because its
+copies share one block until one of them changes.
+
+The end of the table names a block of the line that kept the most. `--track` with this number shows [what keeps it](#history-of-a-block).
 
 ## Threads
 
@@ -965,6 +1219,56 @@ that failed.
 The clock is simulated. `sleep` does not wait. When all threads sleep, the time advances to the first wake-up. After `fork` or
 while a handler for a signal is installed, waits take real time, see [Limits](#limits).
 
+### All orders
+
+Seeds find an error only by luck. `--all-orders` tries every order in which the threads can meet. It is for small programs
+and does not replace `--many-seeds`: in a larger one the search can reach its time limit before it comes to an error that a
+seed finds at once. So try some seeds first.
+
+```
+$ lengi --all-orders cond.nim
+lengi: all 14 orders of the threads were tried without an error
+```
+
+`all` in the last line means that no order gives an error, within the limits below and for the same input. If the search was
+cut off, the line begins with `NOT all orders were tried` and the exit code is 104. An order that fails ends the search. It is
+repeated with the option that the first line names. The text belongs to this program, this input and this version of lengi.
+
+Orders that differ only in steps that do not affect each other are the same order. Steps that count are atomic operations,
+locks, condition variables, futexes and the start and end of threads. Ordinary reads and writes do not count, because two
+that conflict without a lock between them are a data race, and every order shows that. The following results are tried as
+well: older values of atomic loads, which thread a signal wakes, the end of a `sleep` or of a wait with a time limit at any
+moment, and one failure without a reason of each weak compare-exchange in the code. So two accesses that only a `sleep`
+keeps apart are reported as a data race, also if no seed shows it. A thread that waits in a loop and changes nothing stands
+still until a value that it has read changes. `acquire` and `release` of a `Lock` are one step each. How the library
+implements them is not checked.
+
+Not covered are
+
+- processors that move a load behind a later store of the same thread,
+- a wait for a condition variable or a futex that ends without a reason. Only the end of a time limit is tried,
+- a compare-exchange that fails because it sees an older value. It always sees the newest one,
+- values that are more than 15 stores old. The output says so if that happened,
+- other data from files, sockets, the clock or a random number generator. The output names what the program used,
+- what threads of the library, such as those of the thread pool, do after the end of the program,
+- behaviour that depends on the numeric value of an address,
+- more than 64 threads or 20000 choices in one order, and orders that take more than 20 million steps, unless `--max-steps`
+  is given. The search then counts as cut off.
+
+`--all-orders` cannot be combined with `--many-seeds`, `--max-heap`, `--inputs` or `--costs`. `--order` accepts `--costs`.
+In JSON reports the field `order` has the text for `--order`. `fork`, other programs and handlers for signals are not
+supported in this mode. Changes to files are made in every order. With `lengi test` a program counts as failed if not all
+orders were tried.
+
+A program whose threads wait in a loop for files or sockets, as the channels of the library do, has no last order. The
+search is then always cut off. An order also does not end while a thread loops without any of the steps that count, for
+example in `while true: cpuRelax()`. Seeds find errors in such a program, this search does not.
+
+The number of orders grows quickly with the number of steps, so use it with two or three threads that do a few steps each. If
+that is still too much, `--max-switches:2` tries all orders with at most two switches away from a thread that could go on. It
+is no proof for the other orders, and the output names the limit. With a limit no order is
+left out as equal to another one, so it can take longer than the search without a limit.
+
 ## Sandbox
 
 By default a program has access to real files. With `--sandbox` all files are read-only for it. `/tmp` and `/run` are replaced by
@@ -985,10 +1289,124 @@ the exit code is 2.
 Not covered:
 
 - Reading. The program can read every file that the user can read.
-- Files that are already open, for example by a redirection of stdout.
+- Files that are already open, for example by a redirection of stdin or stdout. Even one that was opened only for reading can be
+  changed, because `/proc/self/fd` opens it again with the rights of the user.
 - Named pipes and Unix sockets outside `/tmp` and `/run`. A process that listens there can be reached.
 - The compiler. It runs before the program and outside the sandbox, with everything that is executed at compile time.
 - The use of memory, processor time, and space in `/tmp`.
+
+## Inputs
+
+A parser is only checked as far as its input leads. `lengi fuzz` makes up inputs for a program until one of them causes a
+report. The program reads the input from stdin. This one replaces `%41` by `A`:
+
+```nim
+import std / syncio
+
+proc digit(c: char): int =
+  case c
+  of '0'..'9': ord(c) - ord('0')
+  of 'A'..'F': ord(c) - ord('A') + 10
+  else: 0
+
+proc decoded(p: ptr UncheckedArray[char]; len: int): string =
+  ## Replaces %41 by A.
+  result = ""
+  var i = 0
+  while i < len:
+    if p[i] == '%':
+      result.add chr((digit(p[i + 1]) * 16 + digit(p[i + 2])) and 255)
+      i += 3
+    else:
+      result.add p[i]
+      i += 1
+
+proc main() {.raises.} =
+  let text = readAll(stdin)
+  let p = cast[ptr UncheckedArray[char]](alloc(text.len))
+  for i in 0 ..< text.len: p[i] = text[i]
+  echo decoded(p, text.len)
+  dealloc p
+
+try: main()
+except: quit "cannot read"
+```
+
+```
+$ lengi fuzz decode.nim
+lengi: error: out-of-bounds: 1-byte read at offset 2 of heap block of 2 bytes
+  at decode.nim(15, 52)
+   15 |       result.add chr((digit(p[i + 1]) * 16 + digit(p[i + 2])) and 255)
+      |                                                    ^
+  called from decode.nim(25, 8) in main
+  called from decode.nim(28, 6) in the top level of decode.nim
+  allocated at decode.nim(23, 42)
+   23 |   let p = cast[ptr UncheckedArray[char]](alloc(text.len))
+      |                                          ^
+lengi: found after 18 runs in 0.0 s, 126 branches
+lengi: input: "%0", saved as decode-e2a5e82c.input
+lengi: repeat with: lengi --sandbox decode.nim < decode-e2a5e82c.input
+```
+
+lengi makes the failing input as short as it can and saves it in the current folder. The last line is the command that runs the
+program with this input. Without an error the search ends after 60 seconds with exit code 0. `--time:N` and `--runs:N` set
+another limit.
+
+If the program reads a file, the argument `@@` stands for its name:
+
+```
+lengi fuzz prog.nim @@
+```
+
+Good examples help the search a lot, because it changes them instead of starting with nothing. `--inputs:PATH` names a file or a
+folder with examples, small ones are best:
+
+```
+lengi fuzz --inputs:examples prog.nim
+```
+
+Without `fuzz`, `--inputs` makes up nothing and runs the program once for each file. Saved inputs can be checked again
+that way after a correction. An error that several files cause at the same place is shown once:
+
+```
+$ lengi --inputs:examples decode.nim
+examples/percent: error
+lengi: error: out-of-bounds: 1-byte read at offset 5 of heap block of 5 bytes
+  at decode.nim(15, 52)
+   15 |       result.add chr((digit(p[i + 1]) * 16 + digit(p[i + 2])) and 255)
+      |                                                    ^
+  called from decode.nim(25, 8) in main
+  called from decode.nim(28, 6) in the top level of decode.nim
+  allocated at decode.nim(23, 42)
+   23 |   let p = cast[ptr UncheckedArray[char]](alloc(text.len))
+      |                                          ^
+lengi: repeat with: lengi decode.nim < examples/percent
+3 inputs: 2 ok, 1 failed, 0 unsupported, 1 different report
+```
+
+The exit code is 101 if an input fails, 103 if one needs an unsupported feature and no other fails, and 0 otherwise.
+
+In both modes a failed check of the program itself is an error of the kind [`panic`](#panic): a wrong index, a failed assertion, a
+conversion that does not fit. A program that rejects its input with `quit 1` or an exception that it handles has not failed.
+
+An input that takes a new branch is kept and changed further. The search also uses the values that the program has compared, so
+it finds words such as a keyword without an example. The same `--seed`, examples and `--runs` lead to the same inputs in the
+same order.
+
+The following limits apply:
+
+- Both modes are supported only on Linux.
+- `lengi fuzz` runs the program in the [sandbox](#sandbox). If `bwrap` is missing, it says so and the program can
+  change real files. `--inputs` without `fuzz` uses the sandbox only with `--sandbox`.
+- An input has at most 4096 bytes. In the search, the program may make 5 million calls and jumps backwards and use 1024 MB
+  of memory, unless `--max-steps` or `--max-heap` is given. The limits are part of the saved command if they caused the error.
+- With `@@` the name is one like `/dev/fd/5`. A program that looks at the file extension rejects it.
+- An error that needs several exact words and numbers in one input can be missed. In a small HTTP reader, two errors behind the
+  method `POST` and the header `Transfer-Encoding` were not found within a minute, from an example that has neither.
+- While a program waits, for example for a network connection, the search waits too. A run that still waits at the end of the
+  time is stopped, and its input is shown.
+- The start of the program up to the first call that others can notice, such as reading or writing, runs only once. Every run
+  goes on from there.
 
 ## Continuous integration
 
@@ -1016,6 +1434,7 @@ option. A report on stderr begins with `lengi: error:`. Without one the exit cod
 lengi stops at the first error: correct it and run lengi again until there is no report.
 With threads also run `lengi --leaks --many-seeds:100 FILE.nim`. `--seed:N` repeats the run that failed.
 `--track:N` shows where the heap block N of a report was allocated and freed, and who called.
+For code that reads input also run `lengi fuzz FILE.nim`. It saves an input that fails and prints the command for it.
 `lengi test tests` runs all programs tests/t*.nim, exit code 101 if one failed or leaked. `lengi --help` lists the options.
 ```
 
@@ -1031,7 +1450,8 @@ This is the report of `lengi --format:json scores.nim` for the example in the RE
 ```
 
 `stack` begins with the innermost call. `omitted` is the number of callers that were left out. `library` is true for code of
-the standard library. If a template or an inline proc of the library was used, `inlinedFrom` is the place in the library.
+the standard library. `proc` is missing for a call that the compiler put inline. If a template or an inline proc of the library
+was used, `inlinedFrom` is the place in the library.
 `allocated` and `freed` are missing if they are not known. They have `callers`, up to two calls that led there with the innermost
 first, if there are any. `block` is the number of the heap block for `--track`.
 `uninit-use` has `unset` with `variable`, `file`, `line` and `col`, and `callers` if there are any: where the bytes without a value
@@ -1057,10 +1477,15 @@ A `leak` that stands for several of the same origin has their number as `count`.
 `data-race` has `conflict`, the earlier access of the other thread, with `access`, `file`, `line` and `col`.
 
 If the program has several threads, `thread` is the number of the one with the error, `seed` is the seed of the run, and `created`
-is the place where the thread was created, except for the main thread. In a process made by `fork`, `forked` is the place of
-that call.
+is the place where the thread was created, except for the main thread. With `--all-orders`, `order` is the text for `--order`. In
+a process made by `fork`, `forked` is the place of that call.
 
-Only reports are JSON. Other messages of lengi, such as the result of `--many-seeds`, are lines that begin with `lengi:`. An
+Three other messages are objects too. They have `note` instead of `kind`, because they are no errors:
+
+- `failed-check` and `stopped` have `message`, `stack`, `omitted`, and `threads`, `thread`, `seed`, `created` and `forked` as above.
+- `intended-leaks` has the number of `blocks` and their `bytes`.
+
+All other messages of lengi, such as the result of `--many-seeds`, are lines that begin with `lengi:`. An
 event of `--track` has further lines with `  called from` below it. All of them go to stderr too, like everything the program
 itself writes there.
 
@@ -1103,14 +1528,18 @@ reports use the names and lines of the Nim source, and a run with threads can be
 - Only code that runs is checked.
 - Programs run much slower. A loop with 20 million multiplications takes 0.46 seconds in lengi and 0.02 seconds as a
   compiled program.
-- `emit`, assembler and `dlopen` are not supported.
+- `emit` inside of a proc, assembler and `dlopen` are not supported. [C files](#c-files) of the program are, with the exceptions named
+  there.
 - Only the C functions that the standard library commonly uses and the small ones of `string.h`, `stdlib.h`, `ctype.h`,
-  `time.h`, `dirent.h` and the network headers are supported. A call to any other function, such as `qsort` or `popen`, is
+  `time.h`, `dirent.h` and the network headers are supported. A call to any other function, such as `popen`, is
   reported as `unsupported`.
-- Threads take turns on one processor. An error that depends on their order is found only if a seed leads to it. The same
+- Threads take turns on one processor. An error that depends on their order is found only if a seed leads to it, unless
+  `--all-orders` can try them all. The same
   holds for an atomic load that sees an older value, as real processors allow.
 - Two sequentially consistent fences, or two futex calls, order everything before the first and after the second, also for
   plain accesses. This is stricter than the rules of C and can hide a data race.
+- A read from a socket counts as if it could see everything that was written to any socket before. This can hide a data race.
+  Each pipe and file is treated on its own, except on macOS.
 - Bit fields in the same byte share one flag for "has a value". If one of them is set, the others count as set to 0.
 - The program has access to real files, unless `--sandbox` is used. Data written to a shared mapping reaches the
   file at `munmap`, not immediately.
@@ -1161,5 +1590,7 @@ compiler in the variable `NIMONY`:
 nimony c -d:useMimalloc -r tests/unit/tmemory.nim
 nimony c -d:useMimalloc -r tests/unit/treport.nim
 nimony c -d:useMimalloc -r tests/unit/tcommand.nim
+nimony c -d:useMimalloc -r tests/unit/torders.nim
 nimony c -d:useMimalloc -r tests/unit/tsandbox.nim
+nimony c -d:useMimalloc -r tests/unit/tinputs.nim
 ```

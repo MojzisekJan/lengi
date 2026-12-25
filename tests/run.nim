@@ -4,6 +4,7 @@
 ##
 ## bad       The first line is `# expect: <error kind> <line>`, and lengi must stop with this error. The line is that of
 ##           the first position in the program itself, so an error inside the standard library counts for its caller.
+##           `# expect: <error kind> <line> <file>` names another file, a C file of the program in the folder `c`.
 ## leng      Folders with hand-written Leng, for what the compiler does not produce. The folder has the name of the
 ##           error kind, `expect.txt` holds the source file and the line.
 ## good      No report, stdout and exit code are those of the compiled program. A file NAME.input is the input of both.
@@ -46,6 +47,7 @@ type
     compileArgs, lengiArgs: string   ## quoted for the shell
     error: string                    ## the expected kind, "" for a program that must run without a report
     line: int
+    file: string                     ## the name of the file with the line
     skipped: bool
 
   Run = object
@@ -207,17 +209,19 @@ proc readHeader(p: var Program) {.raises.} =
   let lines = readFile(p.path).split('\n')
   if p.group == "bad":
     let words = lines[0].splitWhitespace()
-    if words.len != 4 or words[0] != "#" or words[1] != "expect:":
+    if words.len < 4 or words.len > 5 or words[0] != "#" or words[1] != "expect:":
       stop p.path & ": the first line must be `# expect: <error kind> <line>`"
     p.error = words[2]
     p.line = strutils.parseInt(words[3])
+    if words.len == 5: p.file = words[4]
   for i in 0 ..< min(lines.len, 2):
     if lines[i].startsWith("# lengi:"): p.lengiArgs = quotedWords(lines[i].substr("# lengi:".len))
     if lines[i].startsWith("# system:"): p.skipped = lines[i].substr("# system:".len).strip() != System
     if lines[i].startsWith("# compile:"): p.compileArgs = quotedWords(lines[i].substr("# compile:".len))
 
 proc newProgram(group, name, path: string): Program =
-  Program(group: group, name: name, path: path, compileArgs: "", lengiArgs: "", error: "", line: 0, skipped: false)
+  Program(group: group, name: name, path: path, compileArgs: "", lengiArgs: "", error: "", line: 0,
+          file: extractFilename(path), skipped: false)
 
 proc entries(folder: string): seq[string] {.raises.} =
   result = @[]
@@ -279,6 +283,8 @@ proc findCompilerKey(r: Runner): string {.raises.} =
 
 proc cacheFolder(r: Runner; p: Program): string {.raises.} =
   var key = r.compilerKey & p.compileArgs & "\n" & readFile(p.path)
+  let ownC = splitPath(p.path).head & "/c/" & p.name & ".c"
+  if fileExists(ownC): key.add readFile(ownC)
   if p.group == "compiler": key.add listing(r, splitPath(p.path).head)   # its imports are there
   result = r.cache & "/" & p.group & "/" & p.name.replace("/", "-") & "-" & hash(key)
 
@@ -323,7 +329,7 @@ proc judgeBad(p: Program; run: Run): Outcome =
   var kind, detail, file = ""
   if not findReport(run.err, kind, detail):
     return outcome(MissedError, expected & "exit code " & $run.code & ", " & lastLines(run.err))
-  let line = firstPosition(run.err, extractFilename(p.path), file)
+  let line = firstPosition(run.err, p.file, file)
   if kind != p.error or line != p.line:
     return outcome(WrongReport, expected & "got " & kind & " in line " & $line & ": " & detail)
   let code = case kind

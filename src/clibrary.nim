@@ -1,0 +1,118 @@
+## Functions of the C library that are easier to write in C than to call: they get a function of the program, or they need
+## no host. A program with C files has this file too. It does not go through the preprocessor, so it has no comments.
+## `qsort` is stable, like the one of glibc.
+
+const LibraryText* = """
+typedef unsigned long size_t;
+void *malloc(size_t);
+void free(void *);
+void abort(void);
+void *memcpy(void *, const void *, size_t);
+extern struct _IO_FILE *stderr;
+int fprintf(struct _IO_FILE *, const char *, ...);
+
+void qsort(void *base, size_t count, size_t size, int (*compare)(const void *, const void *)) {
+  char *from = base, *to, *room;
+  if (count < 2 || size == 0) return;
+  room = to = malloc(count * size);
+  if (!room) abort();
+  for (size_t width = 1; width < count; width *= 2) {
+    for (size_t start = 0; start < count; start += 2 * width) {
+      size_t mid = start + width < count ? start + width : count;
+      size_t end = mid + width < count ? mid + width : count;
+      size_t a = start, b = mid;
+      for (size_t i = start; i < end; i++) {
+        size_t next = a < mid && (b >= end || compare(from + a * size, from + b * size) <= 0) ? a++ : b++;
+        memcpy(to + i * size, from + next * size, size);
+      }
+    }
+    char *old = from;
+    from = to;
+    to = old;
+  }
+  if (from != base) memcpy(base, from, count * size);
+  free(room);
+}
+
+void *bsearch(const void *key, const void *base, size_t count, size_t size,
+              int (*compare)(const void *, const void *)) {
+  size_t low = 0, high = count;
+  while (low < high) {
+    size_t mid = (low + high) / 2;
+    const char *p = (const char *)base + mid * size;
+    int order = compare(key, p);
+    if (order == 0) return (void *)p;
+    if (order < 0) high = mid;
+    else low = mid + 1;
+  }
+  return 0;
+}
+
+void *mempcpy(void *dest, const void *source, size_t size) {
+  return (char *)memcpy(dest, source, size) + size;
+}
+
+char *stpcpy(char *dest, const char *source) {
+  while ((*dest = *source++)) dest++;
+  return dest;
+}
+
+double fmax(double a, double b) { return a != a || a < b ? b : a; }
+double fmin(double a, double b) { return a != a || a > b ? b : a; }
+float fmaxf(float a, float b) { return a != a || a < b ? b : a; }
+float fminf(float a, float b) { return a != a || a > b ? b : a; }
+
+double ldexp(double x, int power) {
+  union { unsigned long bits; double real; } scale;
+  while (power > 1000) { x *= 0x1p1000; power -= 1000; if (x == 0 || x - x != 0) return x; }
+  if (power < -1000) {
+    int scaled;
+    double frexp(double, int *);
+    x = frexp(x, &scaled);
+    if (x == 0 || x - x != 0) return x;
+    power += scaled;
+    if (power < -1080) return x * 0x1p-1000 * 0x1p-1000;
+    if (power < -1020) { scale.bits = (unsigned long)(power + 1000 + 1023) << 52; return x * scale.real * 0x1p-1000; }
+  }
+  scale.bits = (unsigned long)(power + 1023) << 52;
+  return x * scale.real;
+}
+
+double frexp(double x, int *power) {
+  union { double real; unsigned long bits; } v = { x };
+  *power = 0;
+  if (x == 0 || x - x != 0) return x;
+  if ((v.bits >> 52 & 2047) == 0) { v.real *= 0x1p64; *power = -64; }
+  *power += (int)(v.bits >> 52 & 2047) - 1022;
+  v.bits = (v.bits & ~(2047ul << 52)) | 1022ul << 52;
+  return v.real;
+}
+
+double trunc(double);
+double copysign(double, double);
+double modf(double x, double *whole) {
+  *whole = trunc(x);
+  return x - x != 0 && x == x ? copysign(0, x) : copysign(x - *whole, x);
+}
+
+void __assert_fail(const char *text, const char *file, unsigned line, const char *function) {
+  fprintf(stderr, "%s:%u: %s: Assertion `%s' failed.\n", file, line, function, text);
+  abort();
+}
+
+void *lengi_alloca(void **list, size_t size) {
+  void **p = malloc(size + 16);
+  if (!p) abort();
+  *p = *list;
+  *list = p;
+  return p + 2;
+}
+
+void lengi_release(void *list) {
+  while (list) {
+    void *next = *(void **)list;
+    free(list);
+    list = next;
+  }
+}
+"""

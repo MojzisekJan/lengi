@@ -395,6 +395,64 @@ proc testCosts() =
   let costs = m.costs()
   check costs.len == 1 and costs[0][1].blocks == 2 and costs[0][1].bytes == 32 and costs[0][1].unread == 1, "costs"
 
+proc copyFor(m: var Memory; source: Pointer; site: Site): Pointer =
+  ## What `=dup` of a seq with two items does.
+  result = m.allocate(16, 8, HeapBlock, site)
+  countContents m, result.prov
+  for at in [0, 8]:
+    var s = unset()
+    fine m.loadScalar(source + at, 8, 8, s), "load an item"
+    fine m.storeScalar(result + at, 8, 8, s), "store an item"
+    if m.event.kind == Filled:
+      m.event.kind = NoEvent
+      setSource m, result.prov, source.prov
+
+proc needlessAfter(change: int): int =
+  ## A block and its copy. Before both are released: 0 nothing, 1 the original changes, 2 the copy changes, 3 the original
+  ## is released before the copy changes, 4 the copy is copied again and that one changes.
+  var m = initMemory()
+  countCosts m
+  let site = newSite(m, "", SrcPos(file: "a.nim", line: 7'i32, col: 1'i32))
+  let a = m.allocate(16, 8, HeapBlock, site)
+  fine m.fillBytes(a, 16, 1'u8), "fill"
+  let b = copyFor(m, a, site)
+  case change
+  of 1: fine m.storeScalar(a, 8, 8, number(5)), "store into the original"
+  of 2: fine m.fillBytes(b + 8, 8, 0'u8), "fill the copy"
+  of 3:
+    fine m.release(a, HeapBlock, site), "free the original"
+    fine m.storeScalar(b, 8, 8, number(5)), "store into the copy"
+  of 4:
+    let c = copyFor(m, b, site)
+    fine m.copyBytes(c, a + 8, 8), "copy into the second copy"
+    fine m.release(c, HeapBlock, site), "free the second copy"
+  else: discard
+  if change != 3: fine m.release(a, HeapBlock, site), "free the original"
+  fine m.release(b, HeapBlock, site), "free the copy"
+  result = m.costs()[0][1].needless
+
+proc testCopies() =
+  check needlessAfter(0) == 1, "nothing changed"
+  check needlessAfter(1) == 0, "the original changed"
+  check needlessAfter(2) == 0, "the copy changed"
+  check needlessAfter(3) == 1, "the original was gone"
+  check needlessAfter(4) == 1, "only the second copy changed"
+
+proc testWay() =
+  ## A global refers to a block, and that one to another.
+  var m = initMemory()
+  let root = m.allocate(16, 8, Global, "root", pos(1))
+  let a = m.block0(24, "a")
+  let b = m.block0(8, "b")
+  let c = m.block0(8, "c")
+  fine m.storeScalar(root + 8, 8, 8, toScalar(a)), "store"
+  fine m.storeScalar(a + 16, 8, 8, toScalar(b)), "store"
+  let way = m.wayTo(@[root], b.prov)
+  check way.len == 3 and way[0][0] == root.prov and way[0][1] == 8 and way[1][0] == a.prov and way[1][1] == 16 and
+    way[2][0] == b.prov, "the way to b"
+  check m.wayTo(@[root], c.prov).len == 0, "no way to c"
+  check m.wayTo(@[c, root], c.prov).len == 1, "c is a root"
+
 proc testTracked() =
   ## The history of the second heap block.
   var m = initMemory()
@@ -416,9 +474,9 @@ proc testTracked() =
   fine m.loadScalar(b, 8, 8, s), "load"
   check s.bits == 3'u64, "copied"
   fails m.storeScalar(b + 16, 8, 8, s), OutOfBounds, "8-byte write at offset 16 of heap block b of 16 bytes"
-  check m.isLive(2), "live"
+  check m.blockOf(2) != NoAlloc, "live"
   fine m.release(b, HeapBlock, pos(1)), "free"
-  check m.event.kind == Freed and not m.isLive(2), "freed"
+  check m.event.kind == Freed and m.blockOf(2) == NoAlloc, "freed"
   fails m.storeScalar(b, 8, 8, s), UseAfterFree, "8-byte write of released heap block b of 16 bytes"
 
 proc testCallers() =
@@ -675,6 +733,8 @@ testPointers()
 testAnyAlloc()
 testTracked()
 testCosts()
+testCopies()
+testWay()
 testCallers()
 testTrackedPlace()
 testOrigins()

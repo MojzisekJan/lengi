@@ -148,9 +148,22 @@ proc borrowParams(p: Proc) =
     if not writesOnlyLocals(p, p.code[k]): return
   var copied: seq[AggParam] = @[]
   for i in 0 ..< p.aggParams.len:
-    if isOnlyLoadedFrom(p, p.aggParams[i].reg): p.borrowed.add p.aggParams[i]
+    if p.aggParams[i].size >= 0'i32 and isOnlyLoadedFrom(p, p.aggParams[i].reg): p.borrowed.add p.aggParams[i]
     else: copied.add p.aggParams[i]
   p.aggParams = copied
+
+proc trace(p: Proc) =
+  ## Lets `eval.nim` note every branch and comparison.
+  for i in 0 ..< p.code.len:
+    let op = p.code[i].op
+    if isCondJump(op) or op == OpSwitch or (op >= OpSetEq and op <= OpSetLeU):
+      p.code[i].k = uint8(ord(op))
+      p.code[i].op = OpTraced
+
+proc untrace*(p: Proc) =
+  ## Gives the code back as `backwards.nim` knows it.
+  for i in 0 ..< p.code.len:
+    if p.code[i].op == OpTraced: p.code[i].op = Op(p.code[i].k)
 
 proc improve*(m: Machine; p: Proc) =
   shortenJumps m, p
@@ -160,3 +173,4 @@ proc improve*(m: Machine; p: Proc) =
     elif p.code[i].op == OpJmp and int(p.code[i].a) == i + 1: p.code[i].op = OpNop
   removeNops m, p
   borrowParams p
+  if m.traced: trace p

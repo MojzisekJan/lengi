@@ -52,6 +52,7 @@ proc hostStat(path, buf: pointer): int32 {.importc: "stat", header: "<sys/stat.h
 proc hostLstat(path, buf: pointer): int32 {.importc: "lstat", header: "<sys/stat.h>".}
 proc hostMkdir(path: pointer; mode: uint32): int32 {.importc: "mkdir", header: "<sys/stat.h>".}
 proc hostRmdir(path: pointer): int32 {.importc: "rmdir", header: "<unistd.h>".}
+proc hostGetcwd(buf: pointer; size: uint): nil pointer {.importc: "getcwd", header: "<unistd.h>".}
 proc hostChdir(path: pointer): int32 {.importc: "chdir", header: "<unistd.h>".}
 proc hostDup(fd: int32): int32 {.importc: "dup", header: "<unistd.h>".}
 proc hostRemove(path: pointer): int32 {.importc: "remove", header: "<stdio.h>".}
@@ -158,9 +159,33 @@ proc putTime*(m: Machine; p: Pointer; nano: int64): Failure =
 
 proc cGetpid*(): int32 = hostGetpid()
 
+proc currentFolder(): string =
+  var s = buffer(4096)
+  result = ""
+  if hostGetcwd(data(s), 4096'u) == nil: return
+  for c in s:
+    if c == 0'u8: break
+    result.add char(c)
+
 proc fileSize(fd: int32): int =
   var s = buffer(StatSize)
   result = if hostFstat(fd, data(s)) == 0'i32: cast[ptr int](addr s[SizeInStat])[] else: 0
+
+proc fileNumber*(fd: int32): uint64 =
+  ## The same for all descriptors of a pipe or a regular file, 0 for anything else. The two ends of a connection have
+  ## nothing in common that `fstat` tells, and neither have the ends of a pipe on macOS.
+  result = 0'u64
+  when not defined(macosx):
+    const
+      ModeInStat = 24
+      Pipe = 0o010000'u32
+      File = 0o100000'u32
+    var s = buffer(StatSize)
+    if hostFstat(fd, data(s)) != 0'i32: return
+    let kind = cast[ptr uint32](addr s[ModeInStat])[] and 0o170000'u32
+    if kind == Pipe or kind == File:
+      result = 0xcbf29ce484222325'u64
+      for i in 0 ..< 16: result = (result xor uint64(s[i])) * 0x100000001b3'u64      # device and inode
 
 proc mapMemory(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure =
   let size = cast[int](a[1].bits)
@@ -240,7 +265,9 @@ proc heapAlloc*(m: Machine; size: int; zero: bool; site: Site; dest: var Scalar;
   const RealLimit = 1 shl 40   ## the compiled program gets nil only for blocks beyond anything the machine has
   if m.heapRoom >= 0:
     dest = number(0)
-    if size > m.heapRoom: return ok()
+    if size > m.heapRoom:
+      m.heapRefused = true
+      return ok()
     m.heapRoom -= size
   let p = allocate(m.mem, size, align, HeapBlock, site)
   dest = toScalar(p)
@@ -260,6 +287,7 @@ proc heapRealloc*(m: Machine; p: Pointer; size: int; site: Site; dest: var Scala
   var old = 0
   result = blockSize(m.mem, p, old)
   if result.failed: return
+  noteChanged m.mem, settled(m.mem, p).prov
   result = heapAlloc(m, size, false, site, dest)
   let q = toPointer(dest)
   if result.failed or q.address == 0'u64: return
@@ -443,6 +471,7 @@ proc writeCall(m: Machine; fd: int32; f: CFn; a: Regs; dest: var int): Failure =
   result = fetch(m, toPointer(a[1]), n, s)
   if not result.failed:
     dest = if f == FnWrite: hostWrite(fd, data(s), n) else: hostPwrite(fd, data(s), n, cast[int](a[3].bits))
+    if dest > 0: noteOutput fd, s[dest - 1]
 
 proc partsCall(m: Machine; h: var Host; f: CFn; a: Regs; dest: var int): Failure =
   ## `readv` and `writev`.
@@ -457,6 +486,7 @@ proc partsCall(m: Machine; h: var Host; f: CFn; a: Regs; dest: var int): Failure
   if f == FnWritev:
     result = gather(m, parts, s)
     if not result.failed: dest = hostWrite(int32Of(a[0]), data(s), s.len - 1)
+    if dest > 0: noteOutput int32Of(a[0]), s[dest - 1]
   else:
     for i in 0 ..< parts.len: parts[i].size = roomAt(m, parts[i].place, parts[i].size)
     s = buffer(total(parts))
@@ -620,7 +650,9 @@ proc pathCall(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Scalar
   of FnUnlink: r = int(hostUnlink(data(path)))
   of FnRemove: r = int(hostRemove(data(path)))
   of FnRmdir: r = int(hostRmdir(data(path)))
-  of FnChdir: r = int(hostChdir(data(path)))
+  of FnChdir:
+    keepFolder currentFolder()
+    r = int(hostChdir(data(path)))
   of FnUnsetenv:
     r = int(hostUnsetenv(data(path)))
     discard fillEnviron(m)
@@ -650,10 +682,15 @@ proc flushPrinted*(h: var Host) =
     let n = hostWrite(1'i32, cast[pointer](addr h.printed[done]), h.printed.len - done)
     if n <= 0: break
     done += n
+  if done > 0: noteOutput 1'i32, h.printed[done - 1]
   h.printed = @[]
 
-proc printCall(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Scalar): Failure =
+proc printText*(h: var Host; text: Buffer; isFlushed = false) =
   const BufferSize = 4096
+  for c in text: h.printed.add c
+  if isFlushed or h.printed.len >= BufferSize or hostIsatty(1'i32) != 0'i32: flushPrinted h
+
+proc printCall(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Scalar): Failure =
   var text: Buffer = @[]
   case f
   of FnPuts:
@@ -680,8 +717,7 @@ proc printCall(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Scala
       text.add 0'u8
       result = put(m, toPointer(a[0]), text, text.len)
   else:
-    for c in text: h.printed.add c
-    if f == FnFflush or h.printed.len >= BufferSize or hostIsatty(1'i32) != 0'i32: flushPrinted h
+    printText h, text, f == FnFflush
     if f == FnFflush: dest = number(0)
 
 proc exitWith(h: var Host; code: uint64) =
@@ -772,5 +808,5 @@ proc callExtern*(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Sca
     # io_uring: answer as a kernel without it, the library then uses epoll
     setErrno m, h, 38   # ENOSYS
     dest = number(-1)
-  of FnFopen, FnFclose .. FnFileno, FnClockGettime .. FnAlarm:   # the other modules have them
+  of FnVprintf .. FnVsnprintf, FnFopen, FnFclose .. FnFileno, FnClockGettime .. FnAlarm:   # the other modules have them
     result = misplaced(f)

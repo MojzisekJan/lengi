@@ -176,7 +176,8 @@ else:
     of 0, 5, 11: RealClock
     of 2: ProcessClock
     of 3: ThreadClock
-    else: Monotonic
+    of 1, 4, 6, 7, 8, 9: Monotonic
+    else: NoClock
 
 proc hostFma*(a, b, c: float64): float64 {.importc: "fma", header: "<math.h>".}
 proc hostFmaf*(a, b, c: float32): float32 {.importc: "fmaf", header: "<math.h>".}
@@ -210,6 +211,7 @@ when defined(macosx):
     result = makeFile(cast[pointer](path.toCString))
     if result >= 0'i32: discard removeFile(cast[pointer](path.toCString))
 
+  proc hostMakeFolder*(path: pointer): nil pointer {.importc: "mkdtemp", header: "<unistd.h>".}
   proc hostPipe*(fds: pointer; flags: int32): int32 = pipe(fds)
   proc hostAccept*(fd: int32; address: nil pointer; size: nil ptr uint32; flags: int32): int32 =
     accept(fd, address, size)
@@ -236,6 +238,7 @@ else:
     var name = "lengi"
     result = memfdCreate(name.toCString, 0'u32)
 
+  proc hostMakeFolder*(path: pointer): nil pointer {.importc: "mkdtemp", header: "<stdlib.h>".}
   proc hostPipe*(fds: pointer; flags: int32): int32 {.importc: "pipe2", header: "<unistd.h>".}
   proc hostAccept*(fd: int32; address: nil pointer; size: nil ptr uint32; flags: int32): int32 {.
     importc: "accept4", header: "<sys/socket.h>".}

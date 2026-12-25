@@ -3,7 +3,8 @@
 ## are read from the object file, behind a mark. A question that does not compile gets the message of the C compiler as
 ## its answer.
 
-import std / [tables, strutils, os, files, paths, syncio]
+import std / [tables, strutils, os, files, dirs, paths, syncio]
+import platform
 
 type
   Question* = object
@@ -24,7 +25,7 @@ const
 
 proc hostGetpid(): int32 {.importc: "getpid", header: "<unistd.h>".}
 
-proc unescaped(s: string): string =
+proc unescaped*(s: string): string =
   ## Of a NIF string, where `\3A` is a colon.
   result = ""
   var i = 0
@@ -37,19 +38,27 @@ proc unescaped(s: string): string =
       result.add s[i]
       inc i
 
-proc compilerCommand(dir: string): string =
+proc quotedParts*(s: string): seq[string] =
+  ## The NIF strings in a piece of a build file.
+  result = @[]
+  var isInside = false
+  for part in s.split('"'):
+    if isInside: result.add unescaped(part)
+    isInside = not isInside
+
+proc buildFile*(dir: string): string =
+  ## The text of the build file next to the folder, or "".
+  try: readFile(dir.strip(leading = false, chars = {'/'}) & ".final.build.nif") except: ""
+
+proc compilerCommand*(dir: string): string =
   ## The call of the C compiler in the build file next to the folder, with the include paths of the program.
   result = ""
-  let text = try: readFile(dir.strip(leading = false, chars = {'/'}) & ".final.build.nif") except: ""
-  for command in text.split("(cmd "):
+  for command in buildFile(dir).split("(cmd "):
     if command.startsWith(":cc "):
-      var isArgument = false
-      for part in command.substr(0, command.find("(args)")).split('"'):
-        if isArgument: result.add quoteShell(unescaped(part)) & " "
-        isArgument = not isArgument
+      for part in quotedParts(command.substr(0, command.find("(args)"))): result.add quoteShell(part) & " "
   if result.len == 0: result = "cc -c "
 
-proc includeLine(header: string): string =
+proc includeLine*(header: string): string =
   if header.startsWith("#"): header
   elif header.startsWith("<"): "#include " & header
   else: "#include \"" & header & "\""
@@ -176,11 +185,21 @@ proc refuse(answers: var Answers; questions: seq[Question]; q: Query; problem: s
     if q.headerOf[i] >= 0 and not answers.hasKey(questions[i].key):
       answers[questions[i].key] = Answer(values: @[], problem: problem)
 
-proc writableName(dir: string): string =
-  ## For the files of the query. The folder of the program is read-only in a sandbox.
+const Endings = [".c", ".o", ".log"]
+
+proc writableName*(dir: string): string =
+  ## For files that `removeFiles` deletes, their names have one of `Endings`. The folder of the program is read-only in
+  ## a sandbox. In a folder for all users the files are in one of their own, where nobody else can put a link.
   result = dir & "/headers-" & $hostGetpid()
   try: writeFile result & ".c", ""
-  except: result = getEnv("TMPDIR", "/tmp") & "/lengi-headers-" & $hostGetpid()
+  except:
+    result = getEnv("TMPDIR", "/tmp") & "/lengi-XXXXXX"
+    discard hostMakeFolder(cast[pointer](result.toCString))   # without a folder no file can be written, and that is reported
+    result.add "/headers"
+
+proc removeFiles*(name: string) =
+  for ending in Endings: discard tryRemoveFile(path(name & ending))
+  if name.endsWith("/headers"): discard tryRemoveFinalDir(path(name.substr(0, name.len - len("/headers") - 1)))
 
 proc ask*(questions: seq[Question]; dir: string): Answers =
   ## `dir` is the folder with the Leng files. No question may be there twice.
@@ -208,4 +227,4 @@ proc ask*(questions: seq[Question]; dir: string): Answers =
       blame errors, questions, q, result
       if result.len == known:
         refuse result, questions, q, (if errors.len > 0: errors[0].text else: "exit code " & $code)
-  for ending in [".c", ".o", ".log"]: discard tryRemoveFile(path(name & ending))
+  removeFiles name

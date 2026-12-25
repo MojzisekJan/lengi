@@ -1,6 +1,9 @@
 ## Handlers for signals. The host tells lengi that a signal came, and the handler runs between two instructions of the
 ## program, see `enterHandler` in `eval.nim`. A thread that waits is interrupted for it. A signal that the program sends
 ## to itself does not go through the host, so its handler runs before the next instruction.
+##
+## SIGINT and SIGTERM end the program if it has no handler for them. lengi catches them, so that it can say where the
+## program was, and ends by the same signal afterwards.
 
 import std / tables
 import platform, values, memory, code, cnames, transfer, externs
@@ -25,17 +28,27 @@ type
 
 const
   MaxSignal = 64
+  StopSignals = [2'i32, 15'i32]   ## SIGINT and SIGTERM
+  Impatient = 500_000_000'i64     ## nanoseconds
 
 type
   HostHandler = proc (sig: int32) {.cdecl.}
 
 proc hostSigaction(sig: int32; act, old: nil pointer): int32 {.importc: "sigaction", header: "<signal.h>".}
 proc hostSetTimer(which: int32; wanted, old: nil pointer): int32 {.importc: "setitimer", header: "<sys/time.h>".}
+proc hostSignal(sig: int32; handler: nil pointer) {.importc: "signal", header: "<signal.h>".}
+proc hostKill(pid, sig: int32): int32 {.importc: "kill", header: "<signal.h>".}
+proc hostGetpid(): int32 {.importc: "getpid", header: "<unistd.h>".}
+proc hostExitNow(code: int32) {.importc: "_exit", header: "<unistd.h>".}
 proc hostAlarm(seconds: uint32): uint32 {.importc: "alarm", header: "<unistd.h>".}
 
 var arrived: array[MaxSignal + 1, int32]   ## 1 for the signals that wait for their handler
 var some: int32               ## 1 when there may be any
 var stopPlace: nil ptr int64  ## `Vm.stopAt`, the step where the program is stopped
+
+var firstStop: int64          ## when the first signal of `StopSignals` came
+var watching: bool            ## lengi catches `StopSignals`
+var child: int32              ## the process that gets these signals too, see `passTo`
 
 proc bit(sig: int32): uint64 {.inline.} = 1'u64 shl uint64(sig - 1'i32)
 
@@ -99,13 +112,103 @@ proc started*(s: var Signals; sig: int32; h: Handler; thread, depth: int) =
   s.running.add Running(thread: thread, depth: depth, blocked: h.mask or (if h.nested: 0'u64 else: bit(sig)))
   if h.once: s.handlers.del sig
 
-proc setHost(sig: int32; handler: uint64): int32 =
-  ## 0 is the default action, 1 to ignore the signal. Errors of an instruction would be those of lengi itself.
+proc setHost*(sig: int32; handler: uint64): int32 =
+  ## 0 is the default action, 1 to ignore the signal. Errors of an instruction would be those of lengi itself. The signal
+  ## ends a call of the host that waits.
   for error in ErrorSignals:
     if int(sig) == error and handler > 1'u64: return 0'i32
   var action = buffer(ActionSize)
   for i in 0 ..< 8: action[i] = uint8((handler shr uint64(8 * i)) and 0xff'u64)
   result = hostSigaction(sig, data(action), nil)
+
+proc catchStop(sig: int32) {.cdecl.} =
+  ## Both this process and its parent may pass on the same signal, so another one counts only if it comes later. Then
+  ## lengi hangs, or somebody does not want to wait, and it ends at once.
+  {.cast(assumeSync).}:
+    let now = clockNow(MonotonicClock)
+    if firstStop == 0'i64: firstStop = now
+    if now - firstStop < Impatient: arrive sig
+    else:
+      hostSignal sig, nil
+      discard hostKill(hostGetpid(), sig)
+
+proc isIgnored(sig: int32): bool =
+  ## By the process that started lengi, for example `nohup`.
+  var old = buffer(ActionSize)
+  discard hostSigaction(sig, nil, data(old))
+  result = old[0] == 1'u8
+  for i in 1 ..< 8: result = result and old[i] == 0'u8
+
+proc catchHost(sig: int32) =
+  let handler: HostHandler = catchStop
+  discard setHost(sig, cast[uint64](handler))
+
+proc catchStops*() =
+  {.cast(assumeSync).}:
+    firstStop = 0'i64
+    watching = true
+  for sig in StopSignals:
+    if not isIgnored(sig): catchHost sig
+
+proc stopSignal*(s: Signals): int32 =
+  ## A signal has come that ends the program, or 0.
+  result = 0'i32
+  if not anyArrived(): return
+  let waiting = blocked(s)
+  {.cast(assumeSync).}:
+    for sig in StopSignals:
+      if atomicLoadN(addr arrived[int(sig)], ATOMIC_SEQ_CST) != 0'i32 and (waiting and bit(sig)) == 0'u64 and
+          s.handlers.getOrDefault(sig, noHandler()).target.bits == 0'u64:
+        atomicStoreN(addr arrived[int(sig)], 0'i32, ATOMIC_SEQ_CST)
+        return sig
+
+proc endBy*(sig: int32) =
+  ## Ends lengi as the signal would have done it. The first process of a container ignores it.
+  hostSignal sig, nil
+  discard hostKill(hostGetpid(), sig)
+  hostExitNow 128'i32 + sig
+
+proc leaveStops*(s: Signals) =
+  ## The program has ended. A signal that came too late for it ends lengi.
+  let sig = stopSignal(s)
+  {.cast(assumeSync).}: watching = false
+  for other in StopSignals:
+    if s.handlers.getOrDefault(other, noHandler()).target.bits == 0'u64 and not isIgnored(other):
+      hostSignal other, nil
+  if sig != 0'i32: endBy sig
+
+proc signalName*(sig: int32): string = (if sig == 2'i32: "SIGINT" else: "SIGTERM")
+
+proc pass(sig: int32) {.cdecl.} =
+  {.cast(assumeSync).}:
+    atomicStoreN(addr arrived[int(sig)], 1'i32, ATOMIC_SEQ_CST)
+    if child > 0'i32: discard hostKill(child, sig)
+
+proc passStops*() =
+  ## Before a process is started that runs the program. It gets the signals that this one gets, and this one stays to
+  ## show its output.
+  {.cast(assumeSync).}: child = 0'i32
+  let handler: HostHandler = pass
+  for sig in StopSignals:
+    if not isIgnored(sig): hostSignal sig, cast[pointer](handler)
+
+proc passedStop*(): int32 =
+  ## A signal that this process got since `passStops`, or 0.
+  result = 0'i32
+  {.cast(assumeSync).}:
+    for sig in StopSignals:
+      if atomicLoadN(addr arrived[int(sig)], ATOMIC_SEQ_CST) != 0'i32: return sig
+
+proc passTo*(pid: int32) =
+  ## The new process. A signal may have come since `passStops`.
+  {.cast(assumeSync).}: child = pid
+  let sig = passedStop()
+  if sig != 0'i32 and pid > 0'i32: discard hostKill(pid, sig)
+
+proc forgetStops*() =
+  ## In the new process.
+  for sig in StopSignals:
+    if not isIgnored(sig): hostSignal sig, nil
 
 proc install(s: var Signals; sig: int32; h: Handler; old: var Scalar): int32 =
   old = s.handlers.getOrDefault(sig, noHandler()).target
@@ -113,6 +216,8 @@ proc install(s: var Signals; sig: int32; h: Handler; old: var Scalar): int32 =
   let isOwn = h.target.bits > 1'u64
   result = setHost(sig, (if isOwn: cast[uint64](arriveProc) else: h.target.bits))
   if result < 0'i32: return
+  {.cast(assumeSync).}:
+    if h.target.bits == 0'u64 and watching and StopSignals.find(sig) >= 0: catchHost sig
   if h.target.bits == 0'u64: s.handlers.del sig
   else: s.handlers[sig] = h
   s.used = s.used or isOwn

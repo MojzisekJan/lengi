@@ -11,7 +11,7 @@
 
 import std / [tables, dirs, paths, algorithm, strutils]
 import "../compiler/src/lib" / [nifcoreparse, nifcdecl, nifreader, bif, stringviews]
-import values, cheaders
+import values, cheaders, cunit
 
 export nifcoreparse, nifcdecl
 
@@ -23,6 +23,18 @@ type
     ## Parsed text: a proc, or the other declarations of a module.
     first, last: int               ## addresses of its tokens
     buf: int32
+
+  PlacedField* = object
+    bit*, width*: int              ## `width` is 0 if it is not a bit field
+
+  PlacedObject* = object
+    ## The layout of a struct of a C file, with the fields in the order of the declaration.
+    size*, align*: int
+    fields*: seq[PlacedField]
+
+  CFunction* = object
+    unit*: int                     ## from 1, number 0 is none
+    name*: NameId
 
   ProgramObj = object
     pool*: Pool
@@ -37,20 +49,32 @@ type
     exports: Table[string, SymId]  ## C name of an `exportc` symbol
     init: seq[SymId]
     main: SymId
-    emit: Cursor                   ## the first `emit` outside of a proc, else a nil cursor
+    emits: seq[Cursor]             ## every `emit` outside of a proc
+    emitProblem*: string           ## why the program cannot start with them, or ""
+    dir*: string                   ## the folder with the Leng files
+    cHeaders*: Table[string, bool]          ## those that were read for an inline function
     answers*: Answers              ## of the C compiler about headers
+    placed: Table[int, PlacedObject]        ## by `toUniqueId` of the body of the type
+    cUnits*: seq[CUnit]            ## the C files of the program
+    cBodies*: Table[SymId, CFunction]       ## the functions in them, whose body is not in the declaration
+    cProblems*: seq[string]        ## why a C file could not be read
     files: seq[string]             ## by FileId, the real file name; "" when not computed yet
   Program* = ref ProgramObj        ## all modules, one shared pool
 
 const
   NoSymId* = SymId(0)
   Suffix = ".c.nif"
+  # the text of an `emit` that comes from ctoleng.nim
+  CProblem* = "\1"                 ## something unsupported, the message follows
+  CUnreachable* = "\2"             ## `__builtin_unreachable()`
 
 proc newProgram*(): Program =
   Program(pool: newPool(), tags: createLengTagPool(), readers: @[], roots: @[], bufs: @[], chunks: @[],
           decls: @[], lazy: initTable[SymId, LazyProc](),
           enumBases: initTable[SymId, Cursor](), exports: initTable[string, SymId](), init: @[],
-          main: NoSymId, emit: default(Cursor), answers: initTable[string, Answer](),
+          main: NoSymId, emits: @[], emitProblem: "", dir: "", cHeaders: initTable[string, bool](),
+          answers: initTable[string, Answer](),
+          placed: initTable[int, PlacedObject](), cUnits: @[], cBodies: initTable[SymId, CFunction](), cProblems: @[],
           files: @[])
 
 proc hasDecl*(p: Program; s: SymId): bool =
@@ -77,7 +101,7 @@ proc initOrder*(p: Program): seq[SymId] =
   ## with a literal value, globals C sets in a constructor.
   p.init
 
-proc moduleEmit*(p: Program): Cursor = p.emit
+proc moduleEmits*(p: Program): seq[Cursor] = p.emits
 
 iterator loadedDecls*(p: Program): Cursor =
   ## All declarations except the procs.
@@ -161,10 +185,25 @@ proc sameCopy(a, b: Cursor): bool =
   else:
     result = sameText(a, b)
 
-proc setDecl(p: Program; s: SymId; decl: Cursor) =
+proc setDecl*(p: Program; s: SymId; decl: Cursor) =
   let i = int(uint32(s))
   while p.decls.len <= i: p.decls.add default(Cursor)
   p.decls[i] = decl
+
+proc setExport*(p: Program; name: string; s: SymId) =
+  ## The first one counts, the program may have an own version of a function of the library.
+  if not p.exports.hasKey(name): p.exports[name] = s
+
+proc setCBody*(p: Program; s: SymId; unit: int; name: NameId) =
+  p.cBodies[s] = CFunction(unit: unit, name: name)
+
+proc setPlaced*(p: Program; typ: SymId; o: PlacedObject) =
+  ## The type is declared already.
+  p.placed[asTypeDecl(findDecl(p, typ)).body.toUniqueId] = o
+
+proc findPlaced*(p: Program; body: Cursor; dest: var PlacedObject): bool =
+  result = p.placed.len > 0 and p.placed.hasKey(body.toUniqueId)
+  if result: dest = p.placed.getOrDefault(body.toUniqueId, dest)
 
 proc register(p: Program; s: SymId; decl: Cursor): string =
   if hasDecl(p, s):
@@ -208,14 +247,14 @@ proc registerToplevel(p: Program; list: Cursor): string =
         if n.stmtKind == TypeS: result = registerEnumFields(p, n)
         else: registerExport(p, s, n)
     of EmitS:
-      if cursorIsNil(p.emit): p.emit = n
+      p.emits.add n
     else:
       if n.kind != DotToken:
         result = "unsupported at module level: " & toString(n, includeLineInfo = false)
     if result.len > 0: return
     skip n
 
-proc addChunk(p: Program; b: sink TokenBuf): Cursor =
+proc addChunk*(p: Program; b: sink TokenBuf): Cursor =
   ## Keeps the buffer and returns its first node.
   internShortSymbols p, b
   result = beginRead(b)

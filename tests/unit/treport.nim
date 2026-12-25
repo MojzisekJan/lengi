@@ -4,6 +4,7 @@
 import std / [syncio, strutils]
 import "../../src/values"
 import "../../src/report"
+import "../../src/marks"
 
 {.feature: "assumeSync".}
 
@@ -38,7 +39,8 @@ proc testKinds() =
     let start = readme.find("### " & name & "\n")
     check start >= 0, name & " is not in doc/guide.md"
     if start < 0: continue
-    let program = content("tests/bad/readme_" & name.replace("-", "_") & ".nim")
+    let program = content(if kind == Panic: "tests/unit/programs/first_char.nim"   # only with `lengi fuzz` or --inputs
+                          else: "tests/bad/readme_" & name.replace("-", "_") & ".nim")
     if kind == Unreachable: continue   # no Nim program is known that ends like this
     check program.len > 0, name & " has no example"
     check readme.find(example(program), start) >= 0, name & ": the example in doc/guide.md is not the tested one"
@@ -114,8 +116,34 @@ proc testHistory() =
   same eventLine("block 3 freed", places), "lengi: block 3 freed at a.nim(9, 1)\n  called from a.nim(10, 3) in walk\n" &
     "  called from a.nim(11, 3) in walk\n  called from a.nim(12, 3) in walk\n"
 
+proc testMarks() =
+  let text = "a = b()  # lengi: intended leak\n" &              # 1
+             "  ## lengi: intended leak, for the cache\n" &      # 2 and 3
+             "c()\n" &
+             "d()  # no lengi: intended leak\n" &
+             "e \"#x\"  #lengi: intended leak\n" &             # 5
+             "lengi: intended leak\n" &
+             "f \"# lengi: intended leak\"\n" &                 # 7
+             "g \"\\\"# lengi: intended leak\", '\"', 1'i32  # lengi: intended leak\n" &   # 8
+             "h r\"\\\"  # lengi: intended leak\n" &             # 9
+             "i \"\"\"# lengi: intended leak\n" &              # 10 to 12 are one string
+             "# lengi: intended leak\n" &
+             "# lengi: intended leak \"\"\"  # lengi: intended leak\n" &
+             "j '\\''  # lengi: intended leak"
+  check marksIn(text) == @[1, 2, 3, 5, 8, 9, 12, 13], "marks of intended leaks"
+
+proc testPrintable() =
+  same printable("řádek\ta \e[1m\x7f\n"), "řádek\ta \\x1b[1m\\x7f\\x0a"
+  same printable("\xff\xc3"), "\\xff\\xc3"
+  same printable("\xc2\x9b\xed\xa0\x80€"), "\\xc2\\x9b\\xed\\xa0\\x80€"
+  var s = ""
+  addJson s, "ř\xff\e€\xe2\x82"
+  same s, "\"ř\\\\xff\\u001b€\\\\xe2\\\\x82\""
+
 testKinds()
 testNames()
+testPrintable()
+testMarks()
 testText()
 testCallers()
 testHistory()

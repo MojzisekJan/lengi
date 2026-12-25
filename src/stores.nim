@@ -5,8 +5,6 @@
 ## operations with sequential consistency have rules of their own on top. The rules are those of C++20, a bit stricter
 ## where that is simpler, so an outcome that lengi shows is possible, but it does not show all of them. The order of
 ## the stores to one variable is the order in which they ran. A load never sees a store of the future.
-##
-## The approach is that of Miri and of Lidbury and Donaldson, "Dynamic Race Detection for C++11".
 
 import std / tables
 import values
@@ -40,7 +38,7 @@ type
     clock*: Clock
     seqCst*: bool
 
-const Kept = 16            ## stores per variable
+const Kept* = 16            ## stores per variable
 
 proc join*(dest: var Clock; source: Clock) =
   while dest.len < source.len: dest.add 0'u32
@@ -137,7 +135,7 @@ proc load*(s: var Stores; address: uint64; width, back: int; reader: AtomicAcces
   if reader.seqCst: v.stores[i].seenSeqCst = true
 
 proc seqCstFence*(s: var Stores; thread: int; clock: var Clock) =
-  ## Such fences are ordered like updates of one global variable. As in Miri this also orders plain accesses, which
+  ## Such fences are ordered like updates of one global variable. This also orders plain accesses, which
   ## can hide a data race but never invents one.
   join s.fences, clock
   join clock, s.fences

@@ -3,5 +3,5 @@ import std/syncio
 
 var limit {.importc: "limit", nodecl.}: cint
 
-{.emit: "int limit = 12;".}
+{.emit: "_Decimal64 price; int limit = 12;".}
 echo limit

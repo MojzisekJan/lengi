@@ -151,6 +151,14 @@ proc isInside(c: Lower; inner, outer: int32): bool =
     b = c.blocks[b].parent
   result = false
 
+proc position(c: var Lower; label: int32): int32 =
+  ## A label that is nowhere can only be in a damaged file. The jump then leads to a message.
+  result = c.labels[label].pc
+  if result < 0'i32:
+    result = int32(c.p.code.len)
+    unsupported c, "jump to a label that is not in the proc"
+    c.labels[label].pc = result
+
 proc resolveJumps(c: var Lower) =
   ## Label numbers become positions, and a jump releases the variables of the blocks it leaves.
   for i in 0 ..< c.p.code.len:
@@ -162,15 +170,18 @@ proc resolveJumps(c: var Lower) =
       while b >= 0'i32 and not isInside(c, l.blk, b):
         left = b
         b = c.blocks[b].parent
-      c.p.code[i].a = l.pc
+      let to = position(c, c.p.code[i].a)     # the code may move
+      c.p.code[i].a = to
       if left < 0'i32 or c.blocks[left].slots >= c.p.code[i].c: c.p.code[i].op = OpJmp
       else: c.p.code[i].b = c.blocks[left].slots
     elif isJump(op):
-      c.p.code[i].a = c.labels[c.p.code[i].a].pc
+      let to = position(c, c.p.code[i].a)
+      c.p.code[i].a = to
     elif op == OpSwitch:
       let t = int(c.p.code[i].c)
       for k in 0 ..< c.m.tables[t].len:
-        c.m.tables[t][k] = c.labels[c.m.tables[t][k]].pc
+        let to = position(c, c.m.tables[t][k])
+        c.m.tables[t][k] = to
 
 proc moveTo*(c: var Lower; v: Val; r: int32) =
   ## Of a scalar.
@@ -310,10 +321,11 @@ proc load*(c: var Lower; v: Val; want = Anywhere): Val =
   if v.kind == VBits:
     let signed = int32(ord(v.ty.kind == TInt))
     emit c, instr(OpLoadBits, result.reg, v.reg, signed, v.imm, uint8(v.pos), int16(v.width))
-  elif v.ty.size == 8'i32 and v.align == 8'i32:
+    return
+  let valid = validIndex(c.m, v.ty)
+  if v.ty.size == 8'i32 and v.align == 8'i32 and valid < 0'i32:
     emit c, OpLoad8, result.reg, v.reg, 0'i32, v.imm
   else:
-    let valid = validIndex(c.m, v.ty)
     let op = if valid >= 0'i32: OpLoadValid
              elif v.ty.kind == TInt and v.ty.size < 8'i32: OpLoadS
              else: OpLoadU

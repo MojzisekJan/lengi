@@ -25,6 +25,7 @@ type
 
   Report* = object
     kind*: ErrorKind
+    note*: string          ## not "": no error of the program that lengi found, but something it tells. `kind` is unused
     msg*: string
     stack*: seq[Place]      ## the innermost first
     omitted*: int          ## callers that are not in `stack`
@@ -46,6 +47,7 @@ type
     forkedAt*: SrcPos      ## the `fork` that made this process, without a file for the first one
     threaded*: bool        ## the program has started threads, so the seed matters
     seed*: int
+    order*: string         ## for `--order` when all orders are tried, else ""
 
   ColorMode* = enum
     AutoColor, AlwaysColor, NoColor
@@ -58,6 +60,8 @@ type
     on: bool
 
 const
+  CountHelp* = "a reference was released that was not counted, for example by `GC_unref`, a wrong hook or a copy of the " &
+    "bits. The history shows each change of the count."
   Help*: array[ErrorKind, string] = [
     NullAccess: "the pointer is nil. Was it ever set, or did a call that returns nil on failure go unchecked?",
     InvalidPointer: "no data has this address. Perhaps it was computed, cast from a number, or it is the " &
@@ -98,6 +102,7 @@ const
       "waits forever.",
     UnfinishedThread: "join the thread before the main thread ends. If it may stop anywhere, detach it or end the " &
       "program with `quit`.",
+    Panic: "the input leads to a failed check of the program: an index, a conversion, a division or an assertion.",
     Leak: "the program cannot reach this block any more. Free it on every way out, or let a ref, seq or =destroy " &
       "hook own it.",
     Unsupported: "this is a limit of lengi and says nothing about your program. Other code for lengi can be " &
@@ -113,9 +118,43 @@ proc threadVarHelp*(name: string; pos: SrcPos): string =
     " had this block when its thread ended, and Nimony does not destroy thread variables. " &
     (if ofLibrary: "The program cannot free it." else: "Empty it or set it to nil before the thread ends.")
 
+proc continuations(text: string; at: int): int =
+  ## How many bytes follow the byte at `at` in its UTF-8 character, -1 if that is none or a control character.
+  let c = ord(text[at])
+  result = if c < 0x80: 0 elif c in 0xc2 .. 0xdf: 1 elif c in 0xe0 .. 0xef: 2 elif c in 0xf0 .. 0xf4: 3 else: -1
+  if c < 0x20 or c == 0x7f or at + result >= text.len: return -1
+  for k in 1 .. result:
+    if (ord(text[at + k]) and 0xc0) != 0x80: return -1
+  if result > 0:
+    let next = ord(text[at + 1])
+    if (c == 0xc2 and next < 0xa0) or (c == 0xe0 and next < 0xa0) or (c == 0xed and next > 0x9f) or
+        (c == 0xf0 and next < 0x90) or (c == 0xf4 and next > 0x8f): return -1
+
+proc inCharacter(text: string; at: int): bool =
+  ## The byte belongs to a complete UTF-8 character.
+  var start = at
+  while start > 0 and at - start < 3 and (ord(text[start]) and 0xc0) == 0x80: dec start
+  result = start + continuations(text, start) >= at
+
+proc printable*(text: string): string =
+  ## A report can quote bytes of the program and names of files. Control characters would reach the terminal, and JSON
+  ## must be UTF-8. They appear as `\x1b`.
+  const Hex = "0123456789abcdef"
+  result = ""
+  var i = 0
+  while i < text.len:
+    let more = if text[i] == '\t': 0 else: continuations(text, i)
+    if more < 0:
+      result.add "\\x"
+      result.add Hex[ord(text[i]) shr 4]
+      result.add Hex[ord(text[i]) and 15]
+    else:
+      for k in 0 .. more: result.add text[i + k]
+    i += max(more, 0) + 1
+
 proc shortFile*(file: string): string =
   ## `std/syncio.nim` for a file of the standard library.
-  file.substr(max(libraryPart(file), 0))
+  printable(file.substr(max(libraryPart(file), 0)))
 
 proc baseName(file: string): string =
   file.substr(file.rfind('/') + 1)
@@ -197,7 +236,7 @@ proc sourceLine*(pos: SrcPos; dest: var string): bool =
   ## False when the file cannot be read or has no such line.
   if pos.file.len == 0 or pos.line < 1'i32: return false
   var text = ""
-  try: text = readFile(pos.file)
+  try: text = readFile(fromStart(pos.file))
   except: return false
   dest = ""
   var line = 1'i32
@@ -249,7 +288,7 @@ proc addSnippet(s: var string; p: Paint; pos: SrcPos) =
       shown.add (if c < ' ': '?' else: c)
       if i < col - 1 and not isContinuation(c): below.add ' '
   let number = align($pos.line, 5)
-  s.add blue(p, number & " |") & " " & shown & "\n"
+  s.add blue(p, number & " |") & " " & printable(shown) & "\n"
   s.add blue(p, repeat(' ', number.len) & " |") & " " & below & red(p, "^") & "\n"
 
 proc sameCall(a, b: Place): bool =
@@ -263,10 +302,29 @@ proc snippetSite(stack: seq[Place]): int =
     if not isLibrary(stack[i]): return i
   result = 0
 
+proc roundsAt(stack: seq[Place]; at: int; size: var int): int =
+  ## How often a group of calls follows itself, as in procs that call each other. Inlined ones make it longer. `size` is that of the group.
+  result = 0
+  for n in 2 .. 8:
+    var k = at
+    while k + n < stack.len and sameCall(stack[k], stack[k + n]): inc k
+    if (k - at) div n >= 2:
+      size = n
+      return (k - at) div n
+
 proc addStack(s: var string; p: Paint; stack: seq[Place]; omitted: int) =
   let marked = snippetSite(stack)
   var i = 0
+  var roundEnd = -1       # of the group that is shown once
+  var size, rounds = 0
   while i < stack.len:
+    if i == roundEnd:
+      s.add "  ... " & plural(rounds, "more round") & " of these " & $size & " calls\n"
+      i += rounds * size
+      if i >= stack.len: break
+    if i > roundEnd and not isLibrary(stack[i]):
+      rounds = if i + 1 < stack.len and sameCall(stack[i], stack[i+1]): 0 else: roundsAt(stack, i, size)
+      if rounds > 0: roundEnd = i + size
     let site = stack[i]
     var next = i + 1
     if i > 0 and site.procName == "`main": discard   # its position says nothing
@@ -275,8 +333,9 @@ proc addStack(s: var string; p: Paint; stack: seq[Place]; omitted: int) =
         while next < stack.len and isLibrary(stack[next]): inc next
       if next > i + 1: s.add "  ... " & $(next - i) & " calls inside the standard library\n"
       else:
-        s.add (if i == 0: "  at " else: "  called from ") & show(site.pos) & " in " &
-          prettyName(site.procName, site.pos.file) & "\n"
+        s.add (if i == 0: "  at " else: "  called from ") & show(site.pos)
+        if site.procName.len > 0: s.add " in " & prettyName(site.procName, site.pos.file)
+        s.add "\n"
         if i == marked: addSnippet s, p, site.pos
         if site.inlinedFrom.file.len > 0: s.add "    inlined from " & show(site.inlinedFrom) & "\n"
         while next < stack.len and sameCall(site, stack[next]): inc next
@@ -352,7 +411,8 @@ proc addUnset(s: var string; p: Paint; r: Report) =
 proc text*(r: Report; color: bool): string =
   ## Ends with a newline. The first line and the lines with a position keep their form, other programs read them.
   let p = Paint(on: color)
-  result = red(p, "lengi: error: " & $r.kind) & ": " & prettyMessage(r.msg) & "\n"
+  result = if r.note.len > 0: "lengi: " & r.msg & "\n"
+           else: red(p, "lengi: error: " & $r.kind) & ": " & printable(prettyMessage(r.msg)) & "\n"
   addStack result, p, r.stack, r.omitted
   if r.other.len > 0:
     result.add "  the " & r.other & " was at " & show(r.otherPos) & "\n"
@@ -370,15 +430,18 @@ proc text*(r: Report; color: bool): string =
   addOrigins result, p, r.stack, r.origins
   if r.created.file.len > 0: result.add "  in thread " & $r.thread & ", created at " & show(r.created) & "\n"
   if r.forkedAt.file.len > 0: result.add "  in the child process made by fork at " & show(r.forkedAt) & "\n"
-  if r.threaded: result.add "  this run had --seed:" & $r.seed & "\n"
+  if r.order.len > 0 and r.seed == 0: result.add "  this run had --order:" & r.order & "\n"
+  elif r.order.len > 0: result.add "  this run had --seed:" & $r.seed & " --order:" & r.order & "\n"
+  elif r.threaded: result.add "  this run had --seed:" & $r.seed & "\n"
   if r.place.len > 0: result.add "  see who wrote the value with --track:" & r.place & "\n"
   if r.heapBlock > 0 and not r.showsHistory: result.add "  see its history with --track:" & $r.heapBlock & "\n"
-  result.add "  " & cyan(p, "help:") & " " & helpOf(r) & "\n"
+  if r.note.len == 0: result.add "  " & cyan(p, "help:") & " " & helpOf(r) & "\n"
 
 proc addJson*(s: var string; value: string) =
   const Hex = "0123456789abcdef"
   s.add '"'
-  for c in value:
+  for i in 0 ..< value.len:
+    let c = value[i]
     case c
     of '"': s.add "\\\""
     of '\\': s.add "\\\\"
@@ -389,6 +452,7 @@ proc addJson*(s: var string; value: string) =
         s.add "\\u00"
         s.add Hex[ord(c) shr 4]
         s.add Hex[ord(c) and 15]
+      elif c >= '\x80' and not inCharacter(value, i): s.add "\\" & printable($c)
       else: s.add c
   s.add '"'
 
@@ -412,8 +476,9 @@ proc addStackJson(s: var string; stack: seq[Place]; omitted: int) =
     let site = stack[i]
     s.add (if i > 0: ",{" else: "{")
     addPos s, site.pos
-    s.add ",\"proc\":"
-    addJson s, prettyName(site.procName, site.pos.file)
+    if site.procName.len > 0:
+      s.add ",\"proc\":"
+      addJson s, prettyName(site.procName, site.pos.file)
     s.add ",\"library\":" & (if isLibrary(site): "true" else: "false")
     if site.inlinedFrom.file.len > 0:
       s.add ",\"inlinedFrom\":{"
@@ -464,8 +529,8 @@ proc addThreads(s: var string; r: Report) =
 
 proc json*(r: Report): string =
   ## One object on one line, with a newline. Nothing is shortened: files are whole paths.
-  result = "{\"kind\":"
-  addJson result, $r.kind
+  result = if r.note.len > 0: "{\"note\":" else: "{\"kind\":"
+  addJson result, (if r.note.len > 0: r.note else: $r.kind)
   result.add ",\"message\":"
   addJson result, prettyMessage(r.msg)
   addStackJson result, r.stack, r.omitted
@@ -473,6 +538,9 @@ proc json*(r: Report): string =
   addSteps result, r
   addThreads result, r
   if r.threaded: result.add ",\"thread\":" & $r.thread & ",\"seed\":" & $r.seed
+  if r.order.len > 0:
+    result.add ",\"order\":"
+    addJson result, r.order
   if r.created.file.len > 0: addPlace result, "created", r.created
   if r.forkedAt.file.len > 0: addPlace result, "forked", r.forkedAt
   if r.unset.len > 0:
@@ -487,8 +555,9 @@ proc json*(r: Report): string =
   if r.place.len > 0:
     result.add ",\"place\":"
     addJson result, r.place
-  result.add ",\"help\":"
-  addJson result, helpOf(r)
+  if r.note.len == 0:
+    result.add ",\"help\":"
+    addJson result, helpOf(r)
   result.add "}\n"
 
 proc eventLine*(what: string; stack: seq[Place]): string =
@@ -517,8 +586,28 @@ proc useColor*(mode: ColorMode): bool =
   of NoColor: false
   of AutoColor: messagesOnTerminal() and getEnv("NO_COLOR").len == 0 and getEnv("TERM") != "dumb"
 
+proc failedCheck*(stack: seq[Place]): int =
+  ## The calls when the program ended itself: was that a failed `assert`, or a check that the compiler has added? The
+  ## result is the index of the call that failed, or -1. The calls before it only print the message.
+  const Checks = ["/std/assertions.nim", "/std/system/panics.nim"]
+  result = -1
+  for i in 0 ..< stack.len:
+    for file in Checks:
+      if stack[i].pos.file.endsWith(file): result = i + 1
+      elif stack[i].inlinedFrom.file.endsWith(file): return i
+    if not isLibrary(stack[i]): break
+  if result == stack.len: result = -1
+
+proc printIntended*(blocks, bytes: int; style: Style) =
+  ## The blocks that `--leaks` does not report because of a comment in the program.
+  if style.json:
+    writeMessage "{\"note\":\"intended-leaks\",\"blocks\":" & $blocks & ",\"bytes\":" & $bytes & "}\n"
+  else:
+    writeMessage "lengi: " & plural(blocks, "lost heap block") & " with " & plural(bytes, "byte") &
+      (if blocks == 1: " is" else: " in total are") & " marked as intended\n"
+
 proc print*(r: Report; style: Style) =
+  if afterHalfLine() or not style.json and messagesOnTerminal(): writeMessage "\n"
   if style.json: writeMessage json(r)
   else:
-    if messagesOnTerminal(): writeMessage "\n"   # the program may have written half a line
     writeMessage text(r, useColor(style.color))

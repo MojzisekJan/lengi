@@ -1,0 +1,209 @@
+## The C files that a program brings along with `{.compile: "helper.c".}`. The build file of the compiler names them and
+## the options for the C compiler. That one runs the preprocessor, the rest is done here: a file is read when the
+## program is loaded, a function is translated to Leng when it is called first.
+
+import std / [tables, strutils, files, paths, syncio, os]
+import "../compiler/src/lib" / nifcore
+import ctokens, cunit, cparse, ctoleng, clibrary, modules, cheaders
+
+const
+  # The headers of the C library declare functions with a special meaning for an optimised or a checked build, and
+  # GCC has headers with vector instructions that a program asks for by these macros.
+  Undefined = ["_FORTIFY_SOURCE", "__OPTIMIZE__", "__SIZEOF_INT128__", "__MMX__", "__SSE__", "__SSE2__", "__SSE3__",
+               "__SSSE3__", "__SSE4_1__", "__SSE4_2__", "__AVX__", "__AVX2__", "__AVX512F__", "__BMI__", "__BMI2__",
+               "__ARM_NEON", "__ARM_NEON__"]
+
+  # these libraries look only at the processor: stb_image, stb_image_resize, SQLite
+  Plain = ["STBI_NO_SIMD", "STBIR_NO_SIMD", "SQLITE_DISABLE_INTRINSIC"]
+  LibraryName = "the C library of lengi"
+
+type
+  CSource = object
+    path, options: string
+
+proc behind(s, mark: string): string =
+  let i = s.find(mark)
+  if i < 0: "" else: s.substr(i + mark.len)
+
+proc upTo(s: string; stop: char): string =
+  let i = s.find(stop)
+  if i < 0: s else: s.substr(0, i - 1)
+
+proc nextStep(build: string; start: int): int =
+  ## The next `(do cc`, or -1. Every program has a build file, so this looks at each character only once.
+  for i in start ..< build.len - 6:
+    if build[i] == '(' and build[i + 1] == 'd' and build[i + 4] == 'c' and build[i + 5] == 'c': return i
+  result = -1
+
+proc inputOf(build: string; step: int): string =
+  ## The first string behind `(do cc (input`.
+  var first = step
+  while first < build.len and build[first] != '"': inc first
+  inc first
+  var last = first
+  while last < build.len and build[last] != '"': inc last
+  result = unescaped(build.substr(first, last - 1))
+
+proc inputs(build, folder: string; root: var string): seq[CSource] =
+  ## The `(do cc ...)` of the build file, without those for the C files that the compiler made in `folder`. `root`
+  ## becomes the folder in which it was called, "" if the build file does not tell.
+  result = @[]
+  let own = folder.substr(folder.rfind('/') + 1) & "/"
+  var next = nextStep(build, 0)
+  while next >= 0:
+    let start = next
+    next = nextStep(build, start + 1)
+    let path = inputOf(build, start)
+    if path.len == 0: continue
+    let at = path.rfind(own)
+    let isOwn = at >= 0 and path.rfind('/') == at + own.len - 1
+    if isOwn and not path.startsWith("/") and folder.endsWith("/" & path.substr(0, at + own.len - 2)):
+      root = folder.substr(0, folder.len - 1 - (at + own.len))
+    if isOwn or not path.endsWith(".c") or path.endsWith("/vendor/mimalloc/src/static.c"): continue
+    var options = ""
+    let step = if next < 0: build.substr(start) else: build.substr(start, next - 1)
+    for part in quotedParts(step.behind("(args").upTo(')')):
+      if part != "-MD": options.add " " & quoteShell(part)
+    result.add CSource(path: path, options: options)
+
+proc callFolder(folder, source: string): string =
+  ## Where the compiler was called. The build file does not tell it if the folder for the Leng files was given with its
+  ## whole path, so this looks for the first C file from there upwards.
+  result = ""
+  var at = folder
+  while true:
+    let slash = at.rfind('/')
+    if slash <= 0: return
+    at = at.substr(0, slash - 1)
+    if fileExists(at & "/" & source): return at
+
+proc preprocessed(source: CSource; command, root, temporary: string; problem: var string): string =
+  var line = "LC_ALL=C " & command & source.options & " -E -O0 -D__NO_CTYPE"
+  for m in Undefined: line.add " -U" & m
+  for m in Plain: line.add " -D" & m
+  line.add " -o " & quoteShell(temporary & ".i") & " " & quoteShell(source.path) & " > " &
+    quoteShell(temporary & ".log") & " 2>&1"
+  if root.len > 0: line = "cd " & quoteShell(root) & " && " & line
+  result = ""
+  if execShellCmd(line) != 0:
+    let log = try: readFile(temporary & ".log") except: ""
+    problem = "the C compiler cannot read " & (if temporary & ".c" == source.path: "it" else: source.path)
+    for message in splitLines(log):
+      let e = message.find("error: ")
+      if e >= 0:
+        problem.add ": " & message.substr(e + len("error: "))
+        break
+  else:
+    result = try: readFile(temporary & ".i") except: ""
+    if result.len == 0: problem = "the output of the C compiler for " & source.path & " is empty"
+  for ending in [".i", ".log"]: discard tryRemoveFile(path(temporary & ending))
+
+proc addUnit(p: Program; name, text, root: string; isShared = false): CUnit {.discardable.} =
+  let u = newUnit(name, p.cUnits.len + 1, p.pool)
+  result = u
+  u.root = root
+  u.isShared = isShared
+  readTokens u.w, text
+  if u.w.problem.len > 0:
+    p.cProblems.add name & " has " & u.w.problem
+    return
+  p.cUnits.add u
+  readUnit u
+  if u.failed: p.cProblems.add name & " has " & u.problem
+  declareUnit p, u
+
+proc addLibrary(p: Program) =
+  ## Only a program with C code needs it.
+  for i in 0 ..< p.cUnits.len:
+    if p.cUnits[i].path == LibraryName: return
+  if p.cUnits.len > 0: addUnit p, LibraryName, LibraryText, ""
+
+proc addText(p: Program; name, text: string; unit: var nil CUnit): string =
+  ## A C file that the program has not as a file. The result is the problem with it, or "".
+  let dir = p.dir
+  let temporary = writableName(dir)
+  var root = ""
+  discard inputs(buildFile(dir), dir.strip(leading = false, chars = {'/'}), root)
+  result = ""
+  try: writeFile temporary & ".c", "#define _GNU_SOURCE\n#include <stddef.h>\n#include <math.h>\n" & text
+  except: return "cannot write " & temporary & ".c"
+  let whole = try: $absolutePath(path(temporary)) except: temporary     # the compiler runs in another folder
+  let source = CSource(path: whole & ".c", options: "")
+  let c = preprocessed(source, compilerCommand(dir), root, whole, result)
+  removeFiles temporary
+  if result.len == 0: unit = addUnit(p, name, c, root, true)
+
+proc loadEmits(p: Program) =
+  ## `emit` outside of the procs, as one C file. The program does not start if a part of it cannot be read.
+  var text = ""
+  for n in moduleEmits(p):
+    let pos = posOf(p, n)
+    text.add "\n# " & $max(pos.line, 1) & " \"" & pos.file & "\"\n"
+    var x = sub(n)
+    while x.hasMore:
+      if x.kind != StrLit:
+        p.emitProblem = " with more than text"
+        return
+      text.add strVal(x, p.pool)
+      skip x
+  var unit: nil CUnit = nil
+  let problem = addText(p, "an emit", text, unit)
+  if problem.len > 0: p.emitProblem = " (" & problem & ")"
+  elif unit != nil:
+    if unit.w.problem.len > 0: p.emitProblem = " with " & unit.w.problem
+    elif unit.lost.len > 0: p.emitProblem = " with " & unit.lost[0].problem
+
+proc headerFunction*(p: Program; name, header: string): SymId =
+  ## An inline function of a header, or `NoSymId`. The header is read when the first function of it is missing.
+  if not p.cHeaders.hasKey(header):
+    p.cHeaders[header] = true
+    var unit: nil CUnit = nil
+    let problem = addText(p, "a header", includeLine(header) & "\n", unit)
+    if problem.len > 0: p.cProblems.add problem
+    addLibrary p
+  result = findExport(p, name)
+  if result != NoSymId and not p.cBodies.hasKey(result): result = NoSymId
+
+proc loadCFiles*(p: Program; dir: string) =
+  ## `dir` is the folder with the Leng files. What cannot be read is kept in `cProblems`, for the message at a call of
+  ## a function that is missing then.
+  p.dir = dir
+  if moduleEmits(p).len > 0: loadEmits p
+  let folder = dir.strip(leading = false, chars = {'/'})
+  var root = ""
+  let sources = inputs(buildFile(dir), folder, root)
+  if sources.len == 0:
+    addLibrary p
+    return
+  let command = compilerCommand(dir)
+  let temporary = writableName(dir)
+  if root.len == 0 and not sources[0].path.startsWith("/") and not fileExists(sources[0].path):
+    root = callFolder(folder, sources[0].path)
+  for source in sources:
+    var problem = ""
+    let text = preprocessed(source, command, root, temporary, problem)
+    if problem.len > 0: p.cProblems.add problem
+    else: addUnit p, source.path, text, root
+  addLibrary p
+  removeFiles temporary
+
+proc cBody*(p: Program; s: SymId): Cursor =
+  ## The whole proc for a function of a C file, a nil cursor for any other symbol.
+  let f = p.cBodies.getOrDefault(s, CFunction(unit: 0, name: 0'i32))
+  if f.unit == 0: default(Cursor) else: translate(p, p.cUnits[f.unit - 1], f.name)
+
+proc constructorOf*(p: Program): string =
+  ## A function with `__attribute__((constructor))`, "" if there is none.
+  result = ""
+  for i in 0 ..< p.cUnits.len:
+    let u = p.cUnits[i]
+    if u.constructors.len > 0: return u.text(u.names[int(u.constructors[0])].word)
+
+proc whyMissing*(p: Program; name: string): string =
+  ## Why a function of a C file may be missing, "" if the program has no C files.
+  result = ""
+  for i in 0 ..< p.cUnits.len:
+    let u = p.cUnits[i]
+    let why = u.whyUnknown(wordId(u.w, name))
+    if why.len > 0: return why
+  for i in 0 ..< p.cProblems.len: result.add " (" & p.cProblems[i] & ")"

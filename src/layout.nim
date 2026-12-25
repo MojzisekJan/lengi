@@ -102,14 +102,14 @@ proc enumValue*(efld: Cursor): int64 =
   else: 0'i64
 
 type
-  Placer = object
+  Placer* = object
     ## GCC's record layout. `bits` is the next free bit, in a union the size so far.
-    bits, align: int
-    isUnion: bool
+    bits*, align*: int
+    isUnion*: bool
 
-proc roundUp(x, unit: int): int {.inline.} = (x + unit - 1) div unit * unit
+proc roundUp*(x, unit: int): int {.inline.} = (x + unit - 1) div unit * unit
 
-proc place(p: var Placer; size, align: int): int =
+proc place*(p: var Placer; size, align: int): int =
   ## The byte offset of a member that is not a bit field.
   p.align = max(p.align, align)
   if p.isUnion:
@@ -119,7 +119,7 @@ proc place(p: var Placer; size, align: int): int =
     result = roundUp(p.bits, align * 8) div 8
     p.bits = (result + size) * 8
 
-proc placeBits(p: var Placer; f: var FieldInfo; unit: TypeInfo; align: int; packed: bool) =
+proc placeBits*(p: var Placer; f: var FieldInfo; unit: TypeInfo; align: int; packed: bool) =
   ## A bit field continues after the previous one, unless it would then cross a border of its type.
   p.align = max(p.align, align)
   let unitBits = unit.size * 8
@@ -134,7 +134,7 @@ proc placeBits(p: var Placer; f: var FieldInfo; unit: TypeInfo; align: int; pack
   if p.isUnion: p.bits = max(p.bits, f.bitWidth)
   else: p.bits = at + f.bitWidth
 
-proc finish(p: Placer): int = roundUp(p.bits, p.align * 8) div 8
+proc finish*(p: Placer): int = roundUp(p.bits, p.align * 8) div 8
 
 proc pragmaNumber(pragmas: Cursor; kind: LengPragma): int =
   let p = findPragma(pragmas, kind)
@@ -327,7 +327,22 @@ proc importedObject(l: Layout; body, pragmas: Cursor): ObjLayout =
   result.align = c.align
   result.known = true
 
+proc placedObject(l: Layout; body: Cursor; placed: PlacedObject): ObjLayout =
+  ## The layout that `crecords.nim` computed.
+  result = emptyLayout()
+  result.known = true
+  result.size = placed.size
+  result.align = placed.align
+  var n = sub(body)
+  if body.typeKind == ObjectT: skip n
+  for at in placed.fields:
+    let d = takeFieldDecl(n)
+    result.fields.add FieldInfo(sym: symId(d.name, l.prog.pool), typ: d.typ, offset: at.bit div 8,
+                                bitPos: at.bit mod 8, bitWidth: at.width)
+
 proc computeObject(l: var Layout; body, pragmas: Cursor): ObjLayout =
+  var placed = PlacedObject(size: 0, align: 1, fields: @[])
+  if findPlaced(l.prog, body, placed): return placedObject(l, body, placed)
   if hasPragma(pragmas, HeaderP) or hasPragma(pragmas, NodeclP):
     result = importedObject(l, body, pragmas)
     if not result.known: result = askedObject(l, body, pragmas)

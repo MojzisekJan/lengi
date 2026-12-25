@@ -2,7 +2,7 @@
 ## module has the statements, `expressions.nim` the rest.
 
 import std / [tables, sets, strutils]
-import platform, values, memory, modules, layout, code, symbols, emitter, expressions, peephole, partial
+import platform, values, memory, modules, layout, code, symbols, emitter, expressions, peephole, partial, cfiles
 
 proc stmt(c: var Lower; n: Cursor)
 
@@ -62,6 +62,13 @@ proc setFirstValue(c: var Lower; v: Val; value: Cursor; s: SymId; n: Cursor) =
 proc assignValue(c: var Lower; dest, v: Val) =
   if v.kind == VMem: copyAgg c, dest, v else: store c, dest, v
 
+proc variableArray(c: var Lower; n: Cursor; s: SymId; ty: Ty; bytes: Cursor) =
+  ## `T a[n]` in a C file, the value of the declaration is the size.
+  let size = inReg(c, expr(c, bytes))
+  c.locals[s] = memVal(c.slot, 0'i64, ty, ty.align)
+  emit c, OpAllocBytes, c.slot, size, 0'i32, newVar(c, symName(c.m.prog, s), ty, ty.align, n)
+  inc c.slot
+
 proc variable(c: var Lower; n: Cursor) =
   var one = n
   let d = takeVarDecl(one)
@@ -71,6 +78,10 @@ proc variable(c: var Lower; n: Cursor) =
   let isInferred = d.typ.kind == DotToken and d.value.kind != DotToken and d.value.stmtKind != OnerrS
   let inferredValue = if isInferred: expr(c, d.value) else: none(voidTy())
   let ty = if isInferred: inferredValue.ty else: tyOf(c.m, d.typ)
+  if ty.kind == TFlex and d.value.kind != DotToken:
+    variableArray c, n, s, ty, d.value
+    c.next = start
+    return
   if ty.kind in {TBad, TVoid, TFlex}:
     unknownType c, "type of variable " & symName(c.m.prog, s), ty
     return
@@ -113,6 +124,7 @@ proc assign(c: var Lower; n: Cursor) =
     if d.kind == VReg: store c, d, expr(c, rhs, d.reg)
     elif d.kind == VMem:
       if d.ty.kind == TAgg and rhs.exprKind == CallC: discard call(c, sub(rhs), d, Anywhere)
+      elif d.ty.kind == TAgg and rhs.kind == StrLit: build c, d, rhs    # `char s[] = "..."` in a C file
       else:
         let v = expr(c, rhs)
         at c, n
@@ -376,7 +388,7 @@ proc simpleStmt(c: var Lower; n: Cursor) =
   of JmpS: goto c, namedLabel(c, symId(sub(n), c.m.prog.pool))
   of JtrueS:
     goto c, namedLabel(c, symId(lastChild(n), c.m.prog.pool))
-  of EmitS: unsupported c, "emit"
+  of EmitS: emitted c, n
   of TryS, RaiseS: unsupported c, "C++ exceptions"
   else: unsupported c, "statement"
   c.next = saved
@@ -447,6 +459,11 @@ proc parameters(c: var Lower; params: Cursor) =
     var one = k
     let d = takeParamDecl(one)
     let s = symId(d.name, c.m.prog.pool)
+    if d.typ.typeKind == VarargsT:
+      c.p.aggParams.add AggParam(reg: i, size: VariableArguments, align: 8'i32,
+                                 site: newSite(c.m.mem, "va_list", posOf(c.m.prog, c.p.decl)))
+      c.locals[s] = regVal(i, tyOf(c.m, c.m.layout.base.pointerType))
+      return
     let ty = tyOf(c.m, d.typ)
     let tracked = isTracked(c.m, symName(c.m.prog, s), k)
     if ty.kind == TAgg:
@@ -466,17 +483,23 @@ proc parameters(c: var Lower; params: Cursor) =
     inc i
     skip k
 
-proc lockEvent(m: Machine; p: Proc; event: var LockEvent): bool =
+proc lockEvent*(m: Machine; name: string; decl: Cursor; event: var LockEvent): bool =
   ## The procs of the lock in the standard library. Its first field is a futex, so nothing else tells that it is one.
-  if not p.name.endsWith("Sys") and p.name != "initSysLock" or
-      not posOf(m.prog, p.decl).file.endsWith("/std/private/syslocks.nim"): return false
+  if not name.endsWith("Sys") and name != "initSysLock" or
+      not posOf(m.prog, decl).file.endsWith("/std/private/syslocks.nim"): return false
   result = true
-  case p.name
+  case name
   of "acquireSys": event = LockWanted
   of "tryAcquireSys": event = LockTried
   of "releaseSys": event = LockGiven
   of "initSysLock": event = LockGone
   else: result = false
+
+proc comparesStrings(m: Machine; p: Proc): bool =
+  ## The procs of the library behind `==`, `<` and `startsWith`. They compare the lengths first or many bytes at once,
+  ## so the instructions alone do not tell what the program looks for.
+  m.traced and p.sig.params.len >= 2 and p.name in ["equalStringsLong", "cmpStringPtrs", "startsWithImpl"] and
+    posOf(m.prog, p.decl).file.endsWith("/std/system/stringimpl.nim")
 
 proc home(m: Machine; decl, body: Cursor): Cursor =
   ## Where the code of a proc begins that has no position of its own. The declaration of an instance of a generic has
@@ -490,20 +513,22 @@ proc home(m: Machine; decl, body: Cursor): Cursor =
 proc prepare*(m: Machine; id: int32) =
   ## Makes the code of a proc.
   let p = m.procs[id]
-  var n = p.decl
+  var n = if m.prog.cBodies.len > 0: cBody(m.prog, p.sym) else: default(Cursor)
+  if cursorIsNil(n): n = p.decl
   let d = takeProcDecl(n)
   let start = home(m, p.decl, d.body)
   var c = newLower(m, p, start)
   c.varCount = int32(p.sig.params.len)
   survey c, d.body
-  layoutFrame c, p.sig.params.len
+  layoutFrame c, p.sig.params.len + ord(p.sig.varargs)
   openBlock c
   parameters c, d.params
   if c.usesOvf: emit c, OpConst, c.ovfReg, 0'i32, 0'i32
   var event = LockWanted
-  if lockEvent(m, p, event):
+  if lockEvent(m, p.name, p.decl, event):
     if event == LockTried: c.triesLock = true
     else: emit c, OpLock, 0'i32, 0'i32, 0'i32, int64(ord(event))
+  if comparesStrings(m, p): emit c, instr(OpTraced, 0'i32, 0'i32, 1'i32, 0'i64, uint8(ord(OpNop)))
   if d.body.kind == DotToken: unsupported c, "proc without a body: " & p.name
   else: stmt c, d.body
   c.node = start
@@ -520,6 +545,6 @@ proc refuseEmit*(m: Machine; n: Cursor) =
   var c = newLower(m, p, n)
   layoutFrame c, 0
   openBlock c
-  unsupported c, "emit at module level"
+  unsupported c, "emit at module level" & m.prog.emitProblem
   finish c
   m.pending.add p

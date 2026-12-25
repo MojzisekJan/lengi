@@ -91,6 +91,16 @@ proc main() =
   let endings = shell("bin/lengi test --sandbox --nimony:" & quoteShell(getEnv("NIMONY", "compiler/bin/nimony")) &
                       " tests/unit/endings 2> /dev/null")
   check "exit codes of the program", $endings.contains("4 programs: 0 ok, 3 failed, 1 unsupported"), "true"
+  let compiler = " --nimony:" & quoteShell(getEnv("NIMONY", "compiler/bin/nimony")) & " "
+  let orders = shell("bin/lengi --sandbox --all-orders" & compiler & "tests/good/orders_cond.nim")
+  check "all orders", $(orders.startsWith("0\n") and
+    orders.contains("lengi: all 14 orders of the threads were tried")), "true"
+  let failing = shell("bin/lengi --sandbox --all-orders" & compiler & "tests/bad/orders_held_lock.nim")
+  check "an order that fails", $(failing.startsWith("101\nlengi: order ") and failing.contains("held-lock")), "true"
+  let tested = shell("mkdir -p " & Folder & "/orders && cp tests/bad/orders_held_lock.nim " &
+                     Folder & "/orders/t.nim && bin/lengi test --sandbox --all-orders" &
+                     compiler & Folder & "/orders 2> /dev/null")
+  check "lengi test with all orders", $tested.contains("t.nim: error\n"), "true"
   check "exit code", shell("bin/lengi --sandbox tests/leng/unreachable 2> /dev/null"), "101\n"
 
 main()

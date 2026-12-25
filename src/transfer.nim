@@ -109,6 +109,7 @@ proc loadParts*(m: Machine; list: Pointer; count: int; dest: var seq[IoPart]): F
     if not place.init or not size.init:
       return failure(UninitUse, "a C function reads an uninitialised iovec", list.prov)
     dest.add IoPart(place: toPointer(place), size: cast[int](size.bits))
+  touch m, list, 16 * count, false
 
 proc total*(parts: seq[IoPart]): int =
   result = 0

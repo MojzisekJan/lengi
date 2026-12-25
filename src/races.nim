@@ -1,4 +1,4 @@
-## Data races, found with vector clocks as in FastTrack and Miri. Two accesses race when they touch the same bytes, come
+## Data races, found with vector clocks. Two accesses race when they touch the same bytes, come
 ## from different threads, one of them writes, one is not atomic, and nothing orders them.
 ##
 ## Each thread counts its releases. The clock of a thread says how far it has seen the others. A release writes the
@@ -75,17 +75,18 @@ proc tick(r: var Races; me: int) =
   ## What the thread does from now on is not part of the release before.
   r.clocks[me][me] += 1'u32
 
-proc release*(r: var Races; me: int; address: uint64) =
-  ## The unlock of something that several threads can release: the clocks add up.
+proc release*(r: var Races; me: int; address: uint64; ofLock = false) =
+  ## The unlock of something that several threads can release: the clocks add up. `ofLock`: which thread comes first
+  ## there is luck, so it orders no requests for locks.
   if not r.active: return
-  release r.order, me, address
+  if not ofLock: release r.order, me, address
   var c = r.released.getOrDefault(address, newSeq[uint32](0))
   join c, r.clocks[me]
   r.released[address] = c
   tick r, me
 
-proc acquire*(r: var Races; me: int; address: uint64) =
-  if r.active: acquire r.order, me, address
+proc acquire*(r: var Races; me: int; address: uint64; ofLock = false) =
+  if r.active and not ofLock: acquire r.order, me, address
   if not r.active or not r.released.hasKey(address): return
   let c = r.released.getOrDefault(address, newSeq[uint32](0))
   join r.clocks[me], c
@@ -286,6 +287,8 @@ proc access*(r: var Races; m: Memory; me: int; p: Pointer; size: int; write, ato
   let id = shadowOf(r, m, p.prov, p.address)
   if id < 0: return
   if racesWithBirth(r, me, id, r.shadows[id].base, other): return true
+  if write and not atomic and r.shadows[id].synced:     # no later load can see an older value
+    for i in 0 .. (int(p.address and 7'u64) + size - 1) shr 3: forget r.stores, p.address + uint64(8 * i)
   let first = int(p.address - r.shadows[id].base)
   let last = min(first + size, int(r.shadows[id].size)) - 1
   let heads = r.shadows[id].heads

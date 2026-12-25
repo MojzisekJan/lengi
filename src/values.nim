@@ -2,6 +2,8 @@
 
 import std / [strutils, files, paths]
 
+{.feature: "assumeSync".}      # lengi has one thread
+
 type
   AllocId* = distinct int32
     ## The allocation a pointer may access. `NoAlloc` for plain integers.
@@ -9,6 +11,9 @@ type
   SrcPos* = object
     file*: string
     line*, col*: int32
+
+  Finding* = enum      ## what a run ended with
+    NothingFound, ErrorFound, LeaksFound, UnsupportedFound
 
   ErrorKind* = enum
     NullAccess = "null-access"
@@ -34,6 +39,7 @@ type
     LockOrder = "lock-order"      ## threads take locks in different orders, which can end in a deadlock
     LockKept = "held-lock"        ## a thread ends without releasing a lock
     UnfinishedThread = "unfinished-thread"   ## the program ends before a thread it created
+    Panic = "panic"               ## a failed check of the program itself, only with `--inputs`
     Leak = "leak"
     Unsupported = "unsupported"
 
@@ -78,12 +84,25 @@ func `$`*(a: AllocId): string {.borrow.}
 
 proc noPos*(): SrcPos = SrcPos(file: "", line: 0'i32, col: 0'i32)
 
+var libraryFolder = ""       ## the last one that was looked up
+var otherFolder = ""
+
+proc isLibraryFolder(file: string; size: int): bool =
+  ## Not every folder `lib/std` belongs to Nimony. A file that cannot be found counts as one of the library, because
+  ## the compiler may be on another computer.
+  if libraryFolder.len == size and file.startsWith(libraryFolder): return true
+  if otherFolder.len == size and file.startsWith(otherFolder): return false
+  let folder = file.substr(0, size - 1)
+  result = fileExists(path(folder & "system.nim")) or not fileExists(path(file))
+  if result: libraryFolder = folder
+  else: otherFolder = folder
+
 proc libraryPart*(file: string): int =
   ## Where `std/...` starts in the path of a file of the standard library, -1 for any other file. A few modules of
   ## `std` use one from `src/lib` of Nimony, which counts too: `lib/nifcore.nim`.
   const Tools = "/src/lib/"
   let at = file.find("/lib/std/")
-  if at >= 0: return at + "/lib/".len
+  if at >= 0: return if isLibraryFolder(file, at + "/lib/std/".len): at + "/lib/".len else: -1
   let tool = file.find(Tools)
   result = -1
   if tool >= 0 and fileExists(path(file.substr(0, tool) & "lib/std/system.nim")): result = tool + "/src/".len

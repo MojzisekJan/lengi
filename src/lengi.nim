@@ -13,15 +13,24 @@
 ## - `cnames.nim` knows the names of the C functions. `externs.nim` runs them, with `cmath.nim`, `printf.nim`,
 ##   `stdio.nim`, `cstrings.nim`, `times.nim`, `hostinfo.nim`, `folders.nim`, `sockets.nim`, `kqueue.nim`,
 ##   `macos.nim`, `processes.nim` and `signals.nim`. `platform.nim` has what differs between Linux and macOS.
+## - `cfiles.nim` finds the C files of the program. `ctokens.nim`, `cparse.nim`, `cinits.nim` and `cliterals.nim` read them,
+##   `cunit.nim` has the types and the tree of a file, `cnodes.nim` and `cbuiltins.nim` the rules of C for expressions,
+##   `crecords.nim` the layout of structs. `ctoleng.nim` writes the functions as Leng, which `lower.nim` takes.
+##   `clibrary.nim` has some functions of the C library in C.
 ## - `threads.nim` decides which thread runs, `races.nim` and `stores.nim` what the threads see of each other.
+##   `orders.nim` tries all orders, `points.nim` says which operations matter for that.
 ## - `leaks.nim` groups the blocks that are lost at the end. `report.nim` prints what was found, `costs.nim` the table
 ##   of `--costs`. `sandbox.nim` protects the files of the user.
+## - `inputs.nim` runs a program once for each input, `fuzz.nim` makes up inputs with what `trace.nim` has noted.
+##
+## `capture.nim` runs a program in a process of its own, for `--many-seeds`, `--all-orders` and `lengi test`.
 ##
 ## stdout and the exit code are those of the compiled program unless there is a report. What lengi cannot run has to
 ## end as `unsupported`. It must never be guessed or skipped.
 
-import std / [syncio, algorithm, cmdline, strutils, os, osproc, dirs, paths, envvars]
-import platform, values, modules, layout, symbols, eval, messages, report, processes, sandbox
+import std / [syncio, algorithm, cmdline, strutils, os, osproc, dirs, files, paths, envvars]
+import platform, values, modules, cfiles, layout, symbols, eval, messages, capture, orders, report, processes, sandbox
+import signals, inputs, trace, fuzz
 
 const
   # the commits, set by build.sh
@@ -31,12 +40,16 @@ const
   Usage = """lengi [options] prog.nim [args]
 lengi [options] DIR [args]
 lengi test [options] FOLDER
+lengi fuzz [options] prog.nim [args]
   Runs a Nimony program in an interpreter and stops at the first error: use after
   free, access out of bounds, uninitialised or invalid values, misaligned access,
   data races, deadlocks, locks taken in different orders, and others.
   Only code that runs is checked. A normal run without an error adds no output.
   DIR is a folder with *.c.nif files, made by `nimony c -d:useMimalloc -d:lengi`.
   test runs every program FOLDER/t*.nim and shows the output of those that fail.
+  fuzz makes up inputs for the program, as stdin or as a file in place of the argument
+  @@, until one leads to an error. It saves this input in the current folder. The program
+  runs in the sandbox if there is one, see --sandbox. Linux only.
 
   Usual steps: lengi prog.nim, correct the error, repeat until there is none. Then
   lengi --leaks prog.nim, and for threads lengi --leaks --many-seeds:100 prog.nim.
@@ -44,15 +57,32 @@ lengi test [options] FOLDER
   -d:NAME, --define:NAME, --path:DIR
                  passed to the compiler
   --nimony:FILE  the compiler, default: the variable NIMONY, then `nimony` in PATH
-  --leaks        report heap blocks that are not reachable at the end
-  --track:N      show the history of heap block N. Reports name the number
+  --leaks        report heap blocks that are not reachable at the end. The comment
+                 `# lengi: intended leak` where a block is allocated allows it
+  --track:N      show the history of heap block N, and at the end what
+                 still refers to it. Reports name the number
   --track:N+OFFSET, --track:NAME, --track:NAME+OFFSET
                  show who wrote these bytes of block N or of a variable last
   --costs        print what the heap blocks of each source line cost: their number,
-                 their bytes, the bytes copied, and the blocks that were never read
+                 their bytes, the bytes copied, the blocks that were never read, the
+                 copies that were not needed, and the blocks that were not freed
   --seed:N       another order of the threads and other addresses, default 0
   --many-seeds:N try the seeds 0 to N - 1, N is at least 1. Show only the first
                  run that fails, or the last one. --seed is ignored
+  --all-orders[:SECONDS]
+                 try every order of the threads that can make a difference, for
+                 60 seconds at most. 0: no limit. Exit code 104: not all were tried
+  --max-switches:N
+                 only orders with up to N switches away from a thread that could
+                 go on, but every one of them
+  --outcomes     do not stop at an error, show each different result
+  --order:TEXT   repeat one order of --all-orders
+  --inputs:PATH  run the program once for each file in the folder PATH, with the file
+                 as stdin, or with its name in place of the argument @@. Show each
+                 different error once. Linux only
+                 With fuzz: the files are examples of good inputs to begin with
+  --time:N       stop fuzz after N seconds, default 60, or no limit with --runs
+  --runs:N       stop fuzz after N runs
   --max-steps:N  stop after N calls and jumps backwards, default 0: no limit
   --max-heap:N   malloc returns nil when the program needs more than N megabytes,
                  default 0: no limit. -d:nimMaxHeap=N does the same
@@ -67,6 +97,7 @@ lengi test [options] FOLDER
   -h, --help     this text
   --version      the commit of lengi and the one of the Nimony it was built with
 
+Ctrl-C or SIGTERM: lengi shows where the program is, a second one ends it at once.
 Compiled files are kept in nimcache/lengi of the current folder.
 
 Exit codes: 101 an error was found, 102 leaks were found, 103 the program needs something
@@ -125,18 +156,13 @@ proc complain(msg: string): int =
 proc refuse(msg: string): Ending = Ending(code: complain(msg), finding: NothingFound)
 
 proc cChmod(path: cstring; mode: uint32): int32 {.importc: "chmod", header: "<sys/stat.h>".}
-proc cFork(): int32 {.importc: "fork", header: "<unistd.h>".}
-proc cWait(pid: int32; status: var int32; options: int32): int32 {.importc: "waitpid", header: "<sys/wait.h>".}
 proc cOpen(path: cstring; flags: int32): int32 {.importc: "open", header: "<fcntl.h>".}
+proc cCreate(path: cstring; flags: int32; mode: uint32): int32 {.importc: "open", header: "<fcntl.h>".}
 proc cDup2(a, b: int32): int32 {.importc: "dup2", header: "<unistd.h>".}
+proc cGetpid(): int32 {.importc: "getpid", header: "<unistd.h>".}
 proc cClose(fd: int32): int32 {.importc: "close", header: "<unistd.h>".}
-proc cExit(code: int32) {.importc: "_exit", header: "<unistd.h>".}
 
 proc cSeek(fd: int32; offset: int; whence: int32): int {.importc: "lseek", header: "<unistd.h>".}
-proc cPread(fd: int32; p: pointer; n, offset: int): int {.importc: "pread", header: "<unistd.h>".}
-proc cPwrite(fd: int32; p: pointer; n, offset: int): int {.importc: "pwrite", header: "<unistd.h>".}
-proc cRead(fd: int32; p: pointer; n: int): int {.importc: "read", header: "<unistd.h>".}
-proc cWrite(fd: int32; p: pointer; n: int): int {.importc: "write", header: "<unistd.h>".}
 proc cIsatty(fd: int32): int32 {.importc: "isatty", header: "<unistd.h>".}
 proc cPoll(files: pointer; n: uint; timeout: int32): int32 {.importc: "poll", header: "<poll.h>".}
 proc cSockName(fd: int32; address, size: pointer): int32 {.importc: "getsockname", header: "<sys/socket.h>".}
@@ -144,17 +170,6 @@ proc cSockName(fd: int32; address, size: pointer): int32 {.importc: "getsockname
 proc openNull(fd, flags: int32) =
   var path = "/dev/null"
   discard cDup2(cOpen(path.toCString, flags), fd)
-
-proc copyAll(source, dest: int32): bool =
-  var part = newString(65536)
-  while true:
-    let n = cRead(source, cast[pointer](part.toCString), part.len)
-    if n <= 0: return n == 0
-    var done = 0
-    while done < n:
-      let written = cWrite(dest, cast[pointer](cast[int](part.toCString) + done), n - done)
-      if written <= 0: return false
-      done += written
 
 proc inputArrives(): bool =
   ## Data or the end of the input on stdin within a second.
@@ -180,62 +195,10 @@ proc keepInput(): bool =
     stderr.write "lengi: waiting for the end of the input on stdin, use < /dev/null if there is none\n"
   let copy = hostMemoryFile()
   result = copy >= 0'i32 and copyAll(0'i32, copy) and cDup2(copy, 0'i32) == 0'i32
+  if copy > 2'i32: discard cClose(copy)
 
-proc exitCode(status: int32): int =
-  ## Of the result of `waitpid`, as a shell shows it.
-  let signal = int(status and 0x7f'i32)
-  if signal != 0: 128 + signal else: int((status shr 8'i32) and 0xff'i32)
-
-type
-  Capture = object
-    ## A run in a process of its own. Its output and what lengi found are kept in files without a name.
-    output, err, verdict: int32
-    pid: int32             ## 0 in the new process
-
-proc startCapture(c: var Capture): string =
-  ## Comes back twice, as `fork` does. Returns "" or the error message.
-  c = Capture(output: hostMemoryFile(), err: hostMemoryFile(), verdict: hostMemoryFile(), pid: -1'i32)
-  if c.output < 0'i32 or c.err < 0'i32 or c.verdict < 0'i32: return "cannot keep the output of a run"
-  c.pid = cFork()
-  if c.pid < 0'i32: return "cannot start a process for a run"
-  result = ""
-  if c.pid == 0'i32:
-    discard cDup2(c.output, 1'i32)
-    discard cDup2(c.err, 2'i32)
-
-proc writeVerdict(file: int32; ending: Ending) =
-  ## Nothing is written if nothing was found. A program may have closed the file, that does no harm then.
-  if ending.finding == NothingFound: return
-  var finding = uint8(ord(ending.finding))
-  if cPwrite(file, addr finding, 1, 0) != 1:
-    discard complain("the kind of the error could not be kept, only the exit code " & $ending.code)
-
-proc leaveCapture(c: Capture; ending: Ending) =
-  ## The end of the new process.
-  writeVerdict c.verdict, ending
-  flushFile stdout
-  cExit int32(ending.code)
-
-proc endCapture(c: Capture; ending: var Ending): string =
-  ## Waits for the process. It leaves no verdict if nothing was found, if it was killed or if it became another
-  ## program. Then only the exit code counts. Returns "" or the error message.
-  var status = 0'i32
-  var finding = 0'u8     # stays if the file is empty
-  if cWait(c.pid, status, 0'i32) < 0'i32: return "cannot wait for the process of a run"
-  if cPread(c.verdict, addr finding, 1, 0) < 0 or int(finding) > ord(high(Finding)):
-    return "cannot read the result of a run"
-  ending = Ending(code: exitCode(status), finding: Finding(finding))
-  result = ""
-
-proc close(c: Capture) =
-  for file in [c.output, c.err, c.verdict]:
-    if file >= 0'i32: discard cClose(file)
-
-proc show(c: Capture) =
-  var complete = true
-  for (saved, dest) in [(c.output, 1'i32), (c.err, 2'i32)]:
-    if cSeek(saved, 0, 0'i32) != 0 or not copyAll(saved, dest): complete = false
-  if not complete: discard complain("the output of the run could not be shown completely")
+proc showAll(c: Capture) =
+  if not show(c): discard complain("the output of the run could not be shown completely")
 
 proc runSeeds(p: Program; args: seq[string]; opts: Options; seeds: int): Ending =
   ## Runs the seeds up to the first one with an error or with an exit code that is not 0. Shows only the output of the
@@ -250,26 +213,28 @@ proc runSeeds(p: Program; args: seq[string]; opts: Options; seeds: int): Ending 
     discard cSeek(0'i32, 0, 0'i32)
     var c = default(Capture)
     var problem = startCapture(c)
-    if problem.len == 0 and c.pid == 0'i32: leaveCapture c, run(p, args, mine)
+    if problem.len == 0 and c.pid == 0'i32: leaveCapture run(p, args, mine)
     if problem.len == 0: problem = endCapture(c, result)
     if problem.len > 0:
       close c
       return refuse(problem)
-    let isLast = result.code != 0 or mine.seed == seeds - 1
+    let stop = passedStop()
+    let isLast = result.code != 0 or stop != 0'i32 or mine.seed == seeds - 1
     if isLast:
       stderr.write "lengi: " &
-        (if result.code == 0: plural(seeds, "seed") & " without an error"
+        (if stop != 0'i32: "stopped during seed " & $mine.seed
+         elif result.code == 0: plural(seeds, "seed") & " without an error"
          elif result.finding != NothingFound: "seed " & $mine.seed & " fails"
          else: "seed " & $mine.seed & " ends with exit code " & $result.code) & "\n"
-      show c
+      showAll c
     close c
+    if stop != 0'i32: endBy stop
     if isLast: return
     inc mine.seed
 
 type
   Settings = object
     opts: Options
-    verdict: int32          ## the file for `writeVerdict`, or -1
     seeds: int              ## 0: one run with `opts.seed`
     compiler: string
     compileOptions: string  ## quoted for the shell
@@ -277,6 +242,11 @@ type
     writable: string        ## the folder that a sandboxed program may change, or ""
     name: string            ## `paramStr(0)` of the program if it is not the target
     passed: seq[string]     ## the options for lengi in the sandbox
+    inputs: string          ## the folder with inputs, or ""
+    limits: Limits          ## of fuzz, -1 seconds: not set
+    fuzzing: bool
+    answer: int32           ## the file for the input that `fuzz` finds, -1: this is the process that waits for it
+    repeat: string          ## the command for a run like this one, but with one input
     help, version: bool
 
 proc parseNumber(option: string; lowest: int; dest: var int): bool =
@@ -313,6 +283,20 @@ proc parseOption(a: string; s: var Settings): bool =
   elif a == "--costs": s.opts.costs = true
   elif a.startsWith("--seed:"): result = parseNumber(a, 0, s.opts.seed)
   elif a.startsWith("--many-seeds:"): result = parseNumber(a, 1, s.seeds)
+  elif a == "--all-orders" or a.startsWith("--all-orders:"):
+    s.opts.orders.mode = Explore
+    if a != "--all-orders": result = parseNumber(a, 0, s.opts.orders.seconds)
+  elif a.startsWith("--max-switches:"): result = parseNumber(a, 0, s.opts.orders.bound)
+  elif a == "--outcomes": s.opts.orders.outcomes = true
+  elif a.startsWith("--order:"):
+    s.opts.orders.mode = Replay
+    s.opts.orders.plan = a.substr("--order:".len)
+    result = isOrder(s.opts.orders.plan)
+  elif a.startsWith("--inputs:"):
+    s.inputs = a.substr("--inputs:".len)
+    result = s.inputs.len > 0
+  elif a.startsWith("--time:"): result = parseNumber(a, 1, s.limits.seconds)
+  elif a.startsWith("--runs:"): result = parseNumber(a, 1, s.limits.runs)
   elif a.startsWith("--max-steps:"):
     var n = 0
     result = parseNumber(a, 0, n)
@@ -326,10 +310,15 @@ proc parseOption(a: string; s: var Settings): bool =
   # these come only from `launcher` and `enterSandbox`
   elif a == "--again": s.opts.restart.isAgain = true
   elif a.startsWith("--program-name:"): s.name = a.substr("--program-name:".len)
-  elif a.startsWith("--verdict:"):
+  elif a.startsWith("--repeat:"): s.repeat = a.substr("--repeat:".len)
+  elif a.startsWith("--answer:"):
     var file = 0
     result = parseNumber(a, 0, file)
-    s.verdict = int32(file)
+    s.answer = int32(file)
+  elif a.startsWith("--verdict:"):
+    var file = 0
+    result = parseNumber(a, 3, file)
+    if result: keepResult int32(file)
   elif a.startsWith("--nimony:"): s.compiler = a.substr("--nimony:".len)
   elif a.startsWith("-d:") or a.startsWith("--define:") or a.startsWith("--path:"):
     s.compileOptions.add " " & quoteShell(a)
@@ -349,29 +338,130 @@ proc launcher(target, dir: string; options: seq[string]): string =
     for option in options: text.add " " & quoteShell(option)
     text.add " " & quoteShell("--program-name:" & result) & " " & quoteShell(wholePath(dir)) & " \"$@\"\n"
     let known = try: readFile(result) except: ""
-    if known != text: writeFile(result, text)
-  except: return ""
-  if cChmod(result.toCString, 0o755'u32) != 0'i32: result = ""
+    if known == text: return
+    var made = result & "-" & $cGetpid()     # another run of the program may read the file right now
+    writeFile made, text
+    if cChmod(made.toCString, 0o755'u32) != 0'i32: return ""
+    moveFile path(made), path(result)
+  except: result = ""
 
 proc enterSandbox(target, dir: string; args: seq[string]; s: Settings): string =
   ## Comes back only if it fails. The compiler has finished, it needs to write.
   let whole = wholePath(dir)
-  var command = s.passed
+  var command = if s.fuzzing: @["fuzz"] else: @[]
+  for a in s.passed: command.add a
   if s.opts.style.color != AutoColor:
     command.add if s.opts.style.color == AlwaysColor: "--color:always" else: "--color:never"
   command.add "--program-name:" & args[0]
-  if s.verdict >= 0'i32: command.add "--verdict:" & $s.verdict
+  let file = passResult()
+  if file >= 0'i32: command.add "--verdict:" & $file
+  if s.answer >= 0'i32: command.add "--answer:" & $s.answer
+  if s.repeat.len > 0: command.add "--repeat:" & s.repeat
   command.add whole
   for i in 1 ..< args.len: command.add args[i]
   let writable = if s.writable.len > 0: wholePath(s.writable) else: ""
-  result = restartInSandbox(command, writable, @[whole, parentDir(wholePath(target))])
+  var needed = @[whole, parentDir(wholePath(target))]
+  if s.inputs.len > 0: needed.add wholePath(s.inputs)
+  result = restartInSandbox(command, writable, needed)
 
-proc runTarget(target: string; args: seq[string]; s: Settings): Ending =
+proc startBatch(p: Program; args: seq[string]; opts: Options; b: Batch; traced = false): Ending =
+  ## Comes back only if the program ends before it reads an input.
+  var own = args
+  let at = own.find(FilePlace)
+  if not prepareBatch(b, at >= 0, traced): return refuse("cannot keep the output of a run")
+  if at >= 0:
+    openNull 0'i32, 0'i32
+    own[at] = inputName(b)
+  parseAll p
+  var mine = opts
+  mine.batch = b
+  if mine.style.color == AutoColor: mine.style.color = if useColor(AutoColor): AlwaysColor else: NoColor
+  result = run(p, own, mine)
+  if result.finding == NothingFound: result = refuse("the program ends before it reads an input")
+
+proc commandLine(s: Settings; args: seq[string]): string =
+  ## To run the program once as in a batch.
+  result = "lengi"
+  if s.sandbox: result.add " " & quoteShell("--sandbox" & (if s.writable.len > 0: ":" & s.writable else: ""))
+  for a in s.passed:
+    if not (a.startsWith("--inputs:") or a.startsWith("--time:") or a.startsWith("--runs:")):
+      result.add " " & quoteShell(a)
+  for a in args: result.add " " & (if a == FilePlace: FilePlace else: quoteShell(a))
+
+proc runInputs(p: Program; args: seq[string]; opts: Options; s: Settings): Ending =
+  let files = filesIn(s.inputs)
+  if files.len == 0: return refuse("no files in " & s.inputs)
+  result = startBatch(p, args, opts, newInputFiles(files, s.repeat))
+
+proc limitRuns(opts: var Options): Repeat =
+  ## The limits of `fuzz` for one run.
+  const
+    StepLimit = 5_000_000'i64
+    HeapLimit = 1024      # megabytes
+  result = Repeat(steps: "", heap: "")
+  if opts.maxSteps == 0'i64:
+    opts.maxSteps = StepLimit
+    result.steps = "--max-steps:" & $StepLimit
+  if opts.maxHeap == 0:
+    opts.maxHeap = HeapLimit
+    result.heap = "--max-heap:" & $HeapLimit
+
+proc runFuzzer(p: Program; args: seq[string]; opts: Options; s: Settings): Ending =
+  var mine = opts
+  var limits = s.limits
+  let repeat = limitRuns(mine)
+  if limits.seconds < 0: limits.seconds = if limits.runs > 0: 0 else: 60
+  var seeds: seq[string] = @[]
+  if s.inputs.len > 0:
+    seeds = filesIn(s.inputs)
+    if seeds.len == 0: return refuse("no files in " & s.inputs)
+  let f = newFuzzer(seeds, opts.seed, limits, s.answer, repeat)
+  result = startBatch(p, args, mine, f, traced = true)
+
+proc saveNew(file, text: string): bool =
+  ## Replaces a file of that name. If it is a link, the link is replaced and not the file that it leads to.
+  const
+    WriteOnly = 1'i32
+    CreateNew = when defined(linux): 0o300'i32 else: 0xa00'i32     # O_CREAT and O_EXCL
+  try: removeFile path(file)
+  except: discard
+  var name = file
+  let fd = cCreate(name.toCString, WriteOnly or CreateNew, 0o644'u32)
+  result = fd >= 0'i32 and writeAll(fd, text)
+  if fd >= 0'i32: discard cClose(fd)
+
+proc endSearch(pid: int32; name: string; s: Settings): Ending =
+  ## Waits for the search and saves the input that it has found. The search itself may be in the sandbox.
+  var status = 0'i32
+  if cWait(pid, status, 0'i32) < 0'i32: return refuse("cannot wait for the process of the search")
+  let code = exitCode(status)
+  result = Ending(code: code, finding: if code in 101 .. 103: Finding(code - 100) else: NothingFound)
+  var options, key, input = ""
+  if result.finding != ErrorFound: return
+  var opts = s.opts
+  if not readAnswer(s.answer, limitRuns(opts), options, key, input):
+    return refuse("the failing input is lost, the program has changed the file for it")
+  let file = splitFile(name.strip(leading = false, chars = {'/'})).name & "-" & key & ".input"
+  if not saveNew(file, input): return refuse("cannot save the input " & shown(input) & " as " & file)
+  var command = s.repeat
+  if options.len > 0: command = "lengi " & options & command.substr("lengi".len)
+  stderr.write "lengi: input: " & shown(input) & ", saved as " & file & "\n"
+  stderr.write "lengi: repeat with: " & commandFor(command, file) & "\n"
+
+proc runTarget(target: string; args: seq[string]; settings: Settings): Ending =
+  var s = settings
   var dir = target
   if target.endsWith(".nim"):
     if not fileExists(target): return refuse("no file " & target)
     let problem = compile(target, s.compiler, s.compileOptions, dir)
     if problem.len > 0: return refuse(problem)
+  if s.repeat.len == 0 and (s.fuzzing or s.inputs.len > 0): s.repeat = commandLine(s, args)
+  if s.fuzzing and s.answer < 0'i32:
+    s.answer = hostMemoryFile()
+    if s.answer < 0'i32: return refuse("cannot keep the input")
+    let pid = cFork()
+    if pid < 0'i32: return refuse("cannot start a process for the search")
+    if pid > 0'i32: return endSearch(pid, args[0], s)
   var named = args
   if s.name.len == 0:
     let start = launcher(target, dir, s.opts.restart.options)
@@ -382,11 +472,20 @@ proc runTarget(target: string; args: seq[string]; s: Settings): Ending =
   if problem.len > 0:
     if fileExists(target & ".nim"): return refuse("no folder " & target & ", for the program use " & target & ".nim")
     return refuse(problem)
+  loadCFiles p, dir
+  let early = constructorOf(p)
+  if early.len > 0: return refuse("unsupported: the C function " & early & " that runs before the program starts")
   askHeaders p, dir, isKnownConstant
   var opts = s.opts
   opts.restart.dir = wholePath(dir)
   opts.restart.options.add "--program-name:" & named[0]
-  if s.seeds > 0: result = runSeeds(p, named, opts, s.seeds)
+  if opts.orders.mode == Explore:
+    if not keepInput(): return refuse("cannot keep the input for several runs")
+    if opts.maxSteps == 0'i64: opts.maxSteps = 20_000_000'i64
+    if opts.style.color == AutoColor: opts.style.color = if useColor(AutoColor): AlwaysColor else: NoColor
+  if s.fuzzing: result = runFuzzer(p, named, opts, s)
+  elif s.inputs.len > 0: result = runInputs(p, named, opts, s)
+  elif s.seeds > 0: result = runSeeds(p, named, opts, s.seeds)
   else: result = run(p, named, opts)
 
 proc testFiles(folder: string; files: var seq[string]): string =
@@ -409,25 +508,26 @@ proc runTests(folder: string; settings: Settings): int =
   openNull 0'i32, 0'i32
   var failed, unsupported = 0
   for file in files:
-    stdout.write file & ": "
+    stdout.write printable(file) & ": "
     flushFile stdout
     var c = default(Capture)
     var ending = default(Ending)
     var problem = startCapture(c)
-    if problem.len == 0 and c.pid == 0'i32:
-      s.verdict = c.verdict
-      leaveCapture c, runTarget(file, @[file], s)
+    if problem.len == 0 and c.pid == 0'i32: leaveCapture runTarget(file, @[file], s)
     if problem.len == 0: problem = endCapture(c, ending)
     if problem.len > 0:
       close c
       return complain(problem)
+    let stop = passedStop()
+    if stop != 0'i32: ending = Ending(code: 128 + int(stop), finding: NothingFound)
     stdout.write (case ending.finding
                   of ErrorFound: "error"
                   of LeaksFound: "leak"
                   of UnsupportedFound: "unsupported"
                   of NothingFound: (if ending.code == 0: "ok" else: "exit code " & $ending.code)) & "\n"
     flushFile stdout
-    if ending.code != 0: show c
+    if ending.code != 0: showAll c
+    if stop != 0'i32: endBy stop
     if ending.finding == UnsupportedFound: inc unsupported
     elif ending.code != 0: inc failed
     close c
@@ -435,23 +535,32 @@ proc runTests(folder: string; settings: Settings): int =
     $(files.len - failed - unsupported) & " ok, " & $failed & " failed, " & $unsupported & " unsupported\n"
   result = if failed > 0: 101 elif unsupported > 0: 103 else: 0
 
+proc isForWholeRun(option: string): bool =
+  ## Not for a program that the tested one starts.
+  result = false
+  for name in ["--many-seeds:", "--sandbox", "--verdict:", "--inputs:", "--time:", "--runs:", "--repeat:", "--answer:",
+               "--again", "--program-name:", "--all-orders", "--max-switches:", "--outcomes", "--order:"]:
+    if option.startsWith(name): return true
+
 proc main(): int =
   var s = Settings(opts: Options(leaks: false, track: Track(heapBlock: 0, name: "", offset: -1), costs: false,
                                  maxSteps: 0'i64, seed: 0, maxHeap: 0,
                                  style: Style(json: false, color: AutoColor),
-                                 restart: Restart(options: @[], dir: "", isAgain: false)),
-                   verdict: -1'i32, seeds: 0, compiler: getEnv("NIMONY", "nimony"), compileOptions: "", sandbox: false,
-                   writable: "", name: "", passed: @[], help: false, version: false)
+                                 restart: Restart(options: @[], dir: "", isAgain: false),
+                                 orders: OrderSettings(mode: Off, seconds: 60, bound: -1, outcomes: false, plan: "")),
+                   seeds: 0, compiler: getEnv("NIMONY", "nimony"), compileOptions: "", sandbox: false,
+                   writable: "", name: "", passed: @[], inputs: "",
+                   limits: Limits(seconds: -1, runs: 0), fuzzing: false, answer: -1'i32, repeat: "",
+                   help: false, version: false)
   var targets: seq[string] = @[]
   var testing = false
   for i in 1 .. paramCount():
     let a = paramStr(i)
     if a.startsWith("-") and (testing or targets.len == 0):
       if not parseOption(a, s): return complain("cannot use the option " & a & ", see lengi --help")
-      if not a.startsWith("--many-seeds:") and not a.startsWith("--sandbox") and not a.startsWith("--verdict:") and
-          a != "--again" and not a.startsWith("--program-name:"):
-        s.opts.restart.options.add a
-    elif a == "test" and targets.len == 0 and not testing: testing = true
+      if not isForWholeRun(a): s.opts.restart.options.add a
+    elif a == "test" and targets.len == 0 and not (testing or s.fuzzing): testing = true
+    elif a == "fuzz" and targets.len == 0 and not (testing or s.fuzzing): s.fuzzing = true
     else: targets.add a
   if s.help:
     stdout.write Usage & "\n"
@@ -462,16 +571,33 @@ proc main(): int =
   if targets.len == 0 or (testing and targets.len > 1):
     stderr.write Usage & "\n"
     return 2
+  when defined(macosx):
+    if s.fuzzing or s.inputs.len > 0: return complain("--inputs and lengi fuzz are not supported on macOS")
+  if testing and (s.fuzzing or s.inputs.len > 0) or s.seeds > 0 and (s.fuzzing or s.inputs.len > 0):
+    return complain("--inputs and fuzz cannot be used with test or --many-seeds")
+  if s.opts.costs and (s.fuzzing or s.inputs.len > 0): return complain("--costs cannot be used with --inputs or fuzz")
+  if not s.fuzzing and (s.limits.seconds >= 0 or s.limits.runs > 0): return complain("--time and --runs are for fuzz")
+  if s.fuzzing and not s.sandbox and s.answer < 0'i32:
+    s.sandbox = sandboxProblem("").len == 0
+    if not s.sandbox: stderr.write "lengi: there is no sandbox here, the program can change files\n"
   if s.opts.costs and tracks(s.opts.track):
     return complain("--costs and --track cannot be used together")
   if s.sandbox:
     let problem = sandboxProblem(s.writable)
     if problem.len > 0: return complain(problem)
+  if s.opts.orders.mode == Off and (s.opts.orders.outcomes or s.opts.orders.bound >= 0):
+    return complain("--outcomes and --max-switches need --all-orders")
+  if s.opts.orders.mode != Off and (s.seeds > 0 or s.opts.maxHeap > 0):
+    return complain("--all-orders and --order cannot be combined with --many-seeds or --max-heap")
+  if s.opts.orders.mode != Off and (s.fuzzing or s.inputs.len > 0):
+    return complain("--all-orders and --order cannot be combined with --inputs or fuzz")
+  if s.opts.orders.mode == Explore and s.opts.costs:
+    return complain("--costs cannot be used with --all-orders, use it with --order for one of them")
   let target = targets[0]
   if s.name.len > 0: targets[0] = s.name
   if testing: return runTests(target, s)
   let ending = runTarget(target, targets, s)
-  if s.verdict >= 0'i32: writeVerdict s.verdict, ending
+  writeVerdict ending
   result = ending.code
 
 quit main()

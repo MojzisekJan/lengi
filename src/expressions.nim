@@ -2,7 +2,7 @@
 
 import std / [tables, sets, strutils]
 import "../compiler/src/lib" / intrinsics
-import platform, values, memory, modules, layout, code, cnames, symbols, emitter
+import platform, values, memory, modules, layout, code, cnames, symbols, emitter, cfiles
 
 proc initializer(m: Machine; g: GlobalVar; name: string; value: Cursor; readOnly: bool)
 
@@ -35,6 +35,14 @@ proc unpar*(n: Cursor): Cursor =
   result = n
   while result.exprKind == ParC: result = sub(result)
 
+proc typeHere(c: var Lower; sym, s: SymId; ty: Ty): Ty =
+  ## The type of a variable in the module that uses it. `ty` is the one in the module that defines it, for a struct that
+  ## is a type with other fields.
+  result = ty
+  if s != sym:
+    let own = tyOf(c.m, varType(c.m.layout, findDecl(c.m.prog, sym), initTable[SymId, Cursor]()))
+    if own.kind != TBad: result = own
+
 proc global*(c: var Lower; sym: SymId): Val =
   if not hasDecl(c.m.prog, sym): return unsupported(c, "unknown symbol " & c.m.prog.pool.symString(sym))
   let s = definition(c.m, sym)
@@ -49,6 +57,9 @@ proc global*(c: var Lower; sym: SymId): Val =
   if cname == "environ":
     let ty = tyOf(c.m, varType(c.m.layout, d, initTable[SymId, Cursor]()))
     return memVal(addrConst(c, c.m.environ, ty).reg, 0'i64, ty, ty.align)
+  if streamIndex(cname) >= 0:
+    let ty = tyOf(c.m, varType(c.m.layout, d, initTable[SymId, Cursor]()))
+    return memVal(addrConst(c, streamVariable(c.m, streamIndex(cname)), ty).reg, 0'i64, ty, ty.align)
   if cname.len > 0:
     var x = cConstant(cname)
     if x < 0'i64:
@@ -60,11 +71,13 @@ proc global*(c: var Lower; sym: SymId): Val =
     if t.kind == TBad: return unknownType(c, "type of " & symName(c.m.prog, s), t)
     let r = tmp(c)
     emit c, OpThreadVar, r, 0'i32, 0'i32, int64(threadVarIndex(c.m, s))
-    return memVal(r, 0'i64, t, t.align)
+    let ty = typeHere(c, sym, s, t)
+    return memVal(r, 0'i64, ty, ty.align)
   let g = globalVar(c.m, s)
   if g.ty.kind == TBad: return unknownType(c, "type of " & symName(c.m.prog, s), g.ty)
-  let a = addrConst(c, g.address, g.ty)
-  result = memVal(a.reg, 0'i64, g.ty, g.ty.align)
+  let ty = typeHere(c, sym, s, g.ty)
+  let a = addrConst(c, g.address, ty)
+  result = memVal(a.reg, 0'i64, ty, ty.align)
 
 proc symbol*(c: var Lower; n: Cursor): Val =
   let s = symId(n, c.m.prog.pool)
@@ -133,6 +146,12 @@ proc chunkSize(c: var Lower; chunk: Val): Val =
   emit c, OpChunkSize, r, addressReg(c, chunk), int32(4096'i64 - sizes[0]), sizes[1]
   result = regVal(r, tyOf(c.m, c.m.layout.base.intType))
 
+proc fieldPlace(obj: Val; t: Ty; offset: int64): Val =
+  ## A packed object can be aligned itself while its fields are not.
+  var align = min(t.align, obj.align)
+  while offset mod int64(align) != 0'i64: align = align div 2'i32
+  result = memVal(obj.reg, obj.imm + offset, t, align)
+
 proc field*(c: var Lower; n: Cursor): Val =
   ## (dot X F depth)
   var k = sub(n)
@@ -151,7 +170,7 @@ proc field*(c: var Lower; n: Cursor): Val =
   if t.kind == TBad: return unknownType(c, "type of field " & symName(c.m.prog, f), t)
   if obj.kind != VMem: return unsupported(c, "field of a value that is not in memory")
   if info.bitWidth > 0: result = bitsVal(obj.reg, obj.imm, t, info)
-  else: result = memVal(obj.reg, obj.imm + int64(info.offset), t, min(t.align, obj.align))
+  else: result = fieldPlace(obj, t, int64(info.offset))
 
 proc place*(c: var Lower; n: Cursor): Val =
   ## Where a value is. For an lvalue its variable, otherwise the value itself.
@@ -563,6 +582,12 @@ proc signatureOf(c: var Lower; ty: Ty; sig: var Sig): bool =
       sig = parseSig(c.m, t)
       result = true
 
+proc wrongImport(m: Machine; s: SymId; sig: Sig): string =
+  ## Whether the `importc` declaration `s` fits to the C function of the program behind it.
+  result = ""
+  if m.prog.cBodies.len > 0 and not m.prog.cBodies.hasKey(s) and m.prog.cBodies.hasKey(definition(m, s)):
+    result = checkSignature(parseSig(m, findDecl(m.prog, s)), sig)
+
 proc problemWith(sig: Sig; n: int): string =
   result = ""
   if sig.ret.kind == TBad: result = "result type of the called proc"
@@ -585,9 +610,9 @@ proc emitCall(c: var Lower; id, fnReg: int32; sig: Sig; base, res: int32; n: int
     if res >= 0'i32: wrap c, res, sig.ret      # it may be a C function
   elif c.m.procs[id].kind == DefaultHeapProc:
     unsupported c, "the default allocator of Nimony, compile the program with -d:useMimalloc"
-  elif c.m.procs[id].kind != ExternProc: emit c, OpCall, id, base, res
+  elif c.m.procs[id].kind != ExternProc: emit c, OpCall, id, base, res, int64(n)
   elif c.m.procs[id].fn < 0'i32 or (sig.ret.kind == TAgg) != returnsStruct(c.m.procs[id].fn):
-    unsupported c, "C function " & c.m.procs[id].name
+    unsupported c, "C function " & c.m.procs[id].name & whyMissing(c.m.prog, c.m.procs[id].name)
   else:
     emit c, OpExtern, c.m.procs[id].fn, base, res, int64(n)
     if res >= 0'i32: wrap c, res, sig.ret
@@ -602,8 +627,14 @@ proc call*(c: var Lower; callee: Cursor; dest: Val; want: int32): Val =
   var fnReg = -1'i32
   var sig = Sig(params: @[], ret: voidTy(), varargs: false)
   if isProcSymbol(c, callee):
-    id = procId(c.m, symId(callee, c.m.prog.pool))
+    let s = symId(callee, c.m.prog.pool)
+    id = procId(c.m, s)
     sig = c.m.procs[id].sig
+    let problem = wrongImport(c.m, s, sig)
+    if problem.len > 0:
+      c.m.messages.add c.m.procs[id].name & " is declared with other types than in its C file: " & problem
+      emit c, OpUnsupported, 1'i32, 0'i32, 0'i32, int64(c.m.messages.len - 1)
+      return none(badTy())
   else:
     let fn = expr(c, callee)
     if isBad(fn): return fn
@@ -719,7 +750,7 @@ type
 
 proc partPlace*(dest: Val; p: Part): Val =
   if p.info.bitWidth > 0: bitsVal(dest.reg, dest.imm, p.ty, p.info)
-  else: memVal(dest.reg, dest.imm + int64(p.info.offset), p.ty, min(p.ty.align, dest.align))
+  else: fieldPlace(dest, p.ty, int64(p.info.offset))
 
 proc parts*(c: var Lower; n: Cursor; ty: Ty; dest: var seq[Part]; bytes: var int): bool =
   ## False when a field was not found. `bytes` is what the values cover, less than the size if there is padding.
@@ -788,6 +819,13 @@ proc build*(c: var Lower; dest: Val; n: Cursor) =
     let src = addrConst(c, stringAddress(c.m, s), plain(TPtr, 8))
     let a = addressReg(c, dest)
     emit c, OpCopy, a, src.reg, 0'i32, int64(s.len + 1)
+  elif x.kind == StrLit and arrayLen(c.m.layout, dest.ty.cur) >= 0:     # an array of characters in a C file
+    let s = strVal(x, c.m.prog.pool)
+    let size = int64(dest.ty.size)
+    let src = addrConst(c, stringAddress(c.m, s), plain(TPtr, 8))
+    let a = addressReg(c, dest)
+    if size > int64(s.len + 1): emit c, OpZero, a, 0'i32, 0'i32, size
+    emit c, OpCopy, a, src.reg, 0'i32, min(size, int64(s.len + 1))
   else:
     let v = expr(c, x)
     if v.kind == VMem: copyAgg c, dest, v
@@ -799,6 +837,17 @@ proc constructed*(c: var Lower; n: Cursor): Val =
   if result.ty.kind != TAgg: result = unknownType(c, "constructor of an unknown type", result.ty)
   else: build c, result, n
 
+proc emitted*(c: var Lower; n: Cursor): Val {.discardable.} =
+  ## C code in a proc, or a note of `ctoleng.nim`.
+  let x = sub(n)
+  let text = if x.hasMore and x.kind == StrLit: strVal(x, c.m.prog.pool) else: ""
+  result = none(badTy())
+  if text.startsWith(CProblem): result = unsupported(c, text.substr(CProblem.len))
+  elif text == CUnreachable:
+    c.m.messages.add "the program gets to __builtin_unreachable()"
+    emit c, OpNoReturn, 0'i32, 0'i32, 0'i32, int64(c.m.messages.len)
+  else: result = unsupported(c, "emit")
+
 proc literal*(c: var Lower; n: Cursor; want: int32): Val =
   case n.kind
   of IntLit: result = immVal(intVal(n), tyOf(c.m, c.m.layout.base.intType))
@@ -808,7 +857,9 @@ proc literal*(c: var Lower; n: Cursor; want: int32): Val =
   of StrLit:
     result = addrConst(c, stringAddress(c.m, strVal(n, c.m.prog.pool)), tyOf(c.m, c.m.layout.base.cstringType), want)
   of Symbol: result = load(c, symbol(c, n), want)
-  else: result = unsupported(c, "expression")
+  else:
+    if n.stmtKind == EmitS: result = emitted(c, n)
+    else: result = unsupported(c, "expression")
 
 proc isPageMask(n: Cursor): bool =
   ## (bitnot T 4095)
