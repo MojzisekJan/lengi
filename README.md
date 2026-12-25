@@ -18,6 +18,7 @@ It is intended for testing code with `ptr`, `addr`, `cast`, `alloc` or custom `=
 - data races, deadlocks, locks that are acquired in different orders and locks that a thread never releases
 - conversions of floats that do not fit into the integer type, and endless recursion
 - memory leaks, with `--leaks`
+- lifetime hooks such as `=destroy` and `=copy` that do not fit together, with `--hooks`
 
 ## Example
 

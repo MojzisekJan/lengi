@@ -69,6 +69,7 @@ type
                     ## the other operand for 2
     OpChunkSize     ## a = the `size` the allocator would keep for the heap block at b, see `chunkSize` in lower.nim
     OpTraced        ## the jump, `case` or comparison in k, or two strings at b and c for OpNop. Noted for `lengi fuzz`
+    OpTestHooks     ## the proc is the `=destroy` of hookChecks.types[imm]
     OpUnsupported   ## messages[imm]
 
   FloatOp* = enum
@@ -185,6 +186,7 @@ type
     traced*: bool              ## branches and comparisons are noted, see `OpTraced`
     clearsAll*: bool           ## for `--leaks`: no register keeps the value of an earlier call
     hooks*: HookMap            ## for `--costs`
+    hookChecks*: HookChecks    ## for `--hooks`
     streams*: array[3, Pointer]    ## the `FILE` of stdin, stdout and stderr, made for a C file that mentions them
     streamVars*: array[3, Pointer]
     notesTouches*: bool        ## fill `touches`
@@ -250,7 +252,7 @@ proc instr*(op: Op; a, b, c: int32; imm: int64 = 0'i64; k = 0'u8; x = 0'i16): In
 proc newMachine*(prog: Program; seed: int): Machine =
   Machine(prog: prog, layout: initLayout(prog), mem: initMemory(seed), heapRoom: -1, heapRefused: false, procs: @[],
           procIds: initTable[SymId, int32](), globalIds: @[], environ: nilPointer(), traced: false,
-          clearsAll: false, hooks: initHookMap(),
+          clearsAll: false, hooks: initHookMap(), hookChecks: initHookChecks(),
           streams: [nilPointer(), nilPointer(), nilPointer()], streamVars: [nilPointer(), nilPointer(), nilPointer()],
           notesTouches: false, touches: @[], trackName: "",
           procOfAlloc: initTable[int32, int32](),

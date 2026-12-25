@@ -108,6 +108,16 @@ iterator loadedDecls*(p: Program): Cursor =
   for i in 0 ..< p.decls.len:
     if not cursorIsNil(p.decls[i]) and p.decls[i].stmtKind != ProcS: yield p.decls[i]
 
+proc hookSyms*(p: Program): seq[SymId] =
+  ## The procs whose name starts with `=`.
+  result = @[]
+  let procs = p.lazy
+  for s in keys(procs):
+    if p.pool.symString(s).startsWith("="): result.add s
+  for i in 0 ..< p.decls.len:
+    if not cursorIsNil(p.decls[i]) and p.decls[i].stmtKind == ProcS:
+      if p.pool.symString(SymId(i)).startsWith("="): result.add SymId(i)
+
 proc findExport*(p: Program; cname: string): SymId =
   ## The symbol a module exports under the C name, or `NoSymId`.
   p.exports.getOrDefault(cname, NoSymId)
@@ -472,6 +482,12 @@ proc fileName(p: Program; f: FileId): string =
   while p.files.len <= i: p.files.add ""
   if p.files[i].len == 0: p.files[i] = realFile(p.pool.filenames[f])
   result = p.files[i]
+
+proc hasFile*(p: Program; ending: string): bool =
+  ## Whether the program has code from a file whose path ends like this.
+  for i in 1 .. p.pool.filenames.len:
+    if p.pool.filenames[FileId(i)].endsWith(ending): return true
+  result = false
 
 proc posOf*(p: Program; c: Cursor): SrcPos =
   ## The source position of a node, columns counted from 1 as in the messages of the compiler.

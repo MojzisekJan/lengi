@@ -40,6 +40,8 @@ type
     steps*: seq[Step]       ## the ways to the locks of `lock-order`, the blocks of a cycle of `leak`
     omittedSteps*: int
     count*: int            ## leaks of the same origin that this report stands for, or 0
+    hookOrder*: string     ## for `broken-hook`: the calls that show it, or ""
+    valuePos*: SrcPos      ## and where the program destroys `x`
     help*: string          ## "" for that of the kind
     threads*: seq[ThreadStack]   ## all of them for a deadlock of several threads, `stack` is empty then
     thread*: int           ## where the error happened, 0 is the main thread
@@ -105,12 +107,17 @@ const
     Panic: "the input leads to a failed check of the program: an index, a conversion, a division or an assertion.",
     Leak: "the program cannot reach this block any more. Free it on every way out, or let a ref, seq or =destroy " &
       "hook own it.",
+    BrokenHook: "after =wasMoved(x), =destroy(x) must do nothing, and all other hooks must still work with x. A value and " &
+      "its copy must be independent: each is destroyed once, in any order. =copy(x, x) must keep the value.",
     Unsupported: "this is a limit of lengi and says nothing about your program. Other code for lengi can be " &
       "chosen with `when defined(lengi)`. See the limits in doc/guide.md."]
 
   CycleHelp* = "reference counting never frees refs that refer to each other. Set one of these fields to nil when " &
     "the objects are no longer needed, or declare it {.cursor.} if another ref keeps its target alive for as long " &
     "as the field is used. If the blocks are from alloc, free each of them with dealloc."
+
+  LostRefHelp* = "A ref was overwritten or freed without =destroy, for example by zeroMem, copyMem or dealloc, or " &
+    "`GC_unref` was not called after `GC_ref`."
 
 proc threadVarHelp*(name: string; pos: SrcPos): string =
   let ofLibrary = libraryPart(pos.file) >= 0
@@ -423,6 +430,10 @@ proc text*(r: Report; color: bool): string =
       result.add "  " & step.text & " at " & show(step.pos) & "\n"
       addSnippet result, p, step.pos
   if r.omittedSteps > 0: result.add "  ... and " & plural(r.omittedSteps, "more block") & "\n"
+  if r.hookOrder.len > 0:
+    result.add "  the test ran " & r.hookOrder & "\n"
+    result.add "  x is the value that the program destroys at " & show(r.valuePos) & "\n"
+    addSnippet result, p, r.valuePos
   for t in r.threads:
     result.add "  " & t.title & "\n"
     addStack result, p, t.stack, t.omitted
@@ -537,6 +548,10 @@ proc json*(r: Report): string =
   addConflict result, r
   addSteps result, r
   addThreads result, r
+  if r.hookOrder.len > 0:
+    result.add ",\"order\":"
+    addJson result, r.hookOrder
+    addPlace result, "value", r.valuePos
   if r.threaded: result.add ",\"thread\":" & $r.thread & ",\"seed\":" & $r.seed
   if r.order.len > 0:
     result.add ",\"order\":"

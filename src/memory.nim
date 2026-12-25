@@ -73,6 +73,7 @@ type
     perByte: bool      ## one id per byte, behind the cells; replaces `prov` and `provMask`
     tracked: bool      ## for `--track`, `frozen` too while it is not written. For `--costs`, see `copies.nim`
     unread: bool       ## a heap block that is hidden behind the size 0 until its first read, for `--costs`
+    counted: bool      ## a heap block for the object of a `ref`, only set after `markRefs`
 
   AllocPtr = unchecked ptr Alloc
 
@@ -146,6 +147,8 @@ type
     trackedVars*: seq[Site]    ## the variables given to `track`
     trackedSizes*: seq[int]    ## of these variables, or of the heap block
     counting: bool         ## for `--costs`
+    marksRefs*: bool       ## for `--leaks` and `--track`: blocks are marked as `counted`
+    nextIsRef*: bool       ## the block that is allocated next is for the object of a `ref`
     costs: seq[SiteCosts]  ## by site, may be shorter than `sites`
     copies: Copies
     event*: BlockEvent
@@ -205,7 +208,8 @@ proc initMemory*(seed = 0): Memory =
                   infos: @[], pool: default(Pool), allocs: @[], nextAddr: FirstAddr, oddSeed: (seed and 1) != 0,
                   deadVars: newGraveyard(DeadVars), deadBlocks: newGraveyard(DeadBlocks),
                   byAddress: initAddressIndex(), heapBlocks: 0, notable: high(int), track: 0, trackOffset: -1,
-                  trackedVars: @[], trackedSizes: @[], counting: false, costs: @[], copies: initCopies(),
+                  trackedVars: @[], trackedSizes: @[], counting: false, marksRefs: false, nextIsRef: false,
+                  costs: @[], copies: initCopies(),
                   event: noEvent())
   result.allocs.add Alloc(base: 0'u64, size: 0'u64, cells: nil, class: Global, live: false, frozen: false,
                           recycled: false, perByte: false, tracked: false, unread: false)
@@ -404,6 +408,10 @@ proc countCosts*(m: var Memory) =
   m.counting = true
   m.notable = 1
 
+proc markRefs*(m: var Memory) =
+  m.marksRefs = true
+  m.notable = 1
+
 proc costsAt(m: var Memory; site: Site): var SiteCosts =
   while m.costs.len <= int(site): m.costs.add SiteCosts(blocks: 0, bytes: 0, copied: 0, unread: 0, needless: 0, unknown: 0, kept: 0, lastKept: 0)
   result = m.costs[int(site)]
@@ -426,6 +434,7 @@ proc wake(m: var Memory; id: AllocId): bool {.noinline.} =
     e.size = m.infos[int(id)].size
 
 proc noteBlock(m: var Memory; id: AllocId) {.noinline.} =
+  m.allocs[int(id)].counted = m.nextIsRef
   if m.counting:
     let info = m.infos[int(id)]
     inc costsAt(m, info.site).blocks
@@ -1113,6 +1122,22 @@ proc offsetOfPointer(m: var Memory; id, target: AllocId): int =
   result = 0
   eachPointer m, id, p, at:
     if settled(m, p).prov == target: return at
+
+proc countWord*(m: Memory; id: AllocId; dest: var uint64): bool =
+  ## The first word of a block for the object of a `ref`. False if this is another block, or the word is no number.
+  let a = unsafeAddr m.allocs[int(id)]
+  if not a.live or not a.counted or a.size < 8'u64 or a.perByte: return false
+  dest = a.cells[0].bits
+  result = a.cells[0].init == 0xff'u8 and a.cells[0].provMask == 0'u8
+
+proc countPointers*(m: var Memory): seq[int32] =
+  ## By the id of an allocation: how many pointers to it there are in the live ones, at any offset.
+  result = newSeq[int32](m.allocs.len)
+  for i in 1 ..< m.allocs.len:
+    if m.allocs[i].live and m.allocs[i].cells != nil:
+      eachPointer m, AllocId(i), p, at:
+        let q = settled(m, p)
+        if known(m, q.prov) and not isStale(m.allocs[int(q.prov)], q.address): inc result[int(q.prov)]
 
 proc noneSeen*(m: Memory): seq[bool] = newSeq[bool](m.allocs.len)
 

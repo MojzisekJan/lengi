@@ -41,6 +41,7 @@ type
     UnfinishedThread = "unfinished-thread"   ## the program ends before a thread it created
     Panic = "panic"               ## a failed check of the program itself, only with `--inputs`
     Leak = "leak"
+    BrokenHook = "broken-hook"    ## only with `--hooks`
     Unsupported = "unsupported"
 
   Pointer* = object

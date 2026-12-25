@@ -2,7 +2,7 @@
 ## where it comes from.
 
 import std / [syncio, tables, strutils]
-import values
+import values, modules
 
 type
   Hook* = enum
@@ -13,7 +13,28 @@ type
     index: Table[string, int]
     files: seq[seq[Hook]]     ## by line
 
+  HookOp* = enum
+    DestroyOp = "=destroy", WasMovedOp = "=wasMoved", DupOp = "=dup", CopyOp = "=copy", SinkOp = "=sink"
+
+  HookedType* = object
+    name*: string
+    size*, align*: int
+    hooks*: array[HookOp, int32]    ## the numbers of the procs, -1 without one
+    seen*, next*: int               ## values that were destroyed, and the number of the next one to test
+    tests*, useful*: int            ## tested values, and those that had a heap block or a file to release
+    skipped*: string                ## why an order did not run to its end
+
+  HookChecks* = object
+    ## For `--hooks`, see hookcheck.nim.
+    on*: bool
+    types*: seq[HookedType]
+    known*: bool
+    hooks*: Table[SymId, array[HookOp, SymId]]    ## by type
+
 proc initHookMap*(): HookMap = HookMap(index: initTable[string, int](), files: @[])
+
+proc initHookChecks*(): HookChecks =
+  HookChecks(on: false, types: @[], known: false, hooks: initTable[SymId, array[HookOp, SymId]]())
 
 proc hookOf(line: string): Hook =
   ## Of the first line of a proc.

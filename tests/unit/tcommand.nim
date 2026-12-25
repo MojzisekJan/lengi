@@ -162,6 +162,21 @@ lengi: error: leak: 3 heap blocks, 168 bytes in total, refer to each other and a
 """
 check "no hint for the tracked block", linesOf("tests/bad/leak_two.nim", "--leaks --track:4", ["  see its history"]),
   "  see its history with --track:5\n"
+check "GC_ref without GC_unref", linesOf("tests/bad/leak_gc_ref.nim", "--leaks", ["lengi: ", "  help"]), """
+lengi: error: leak: heap block of 16 bytes is not reachable and was not freed
+  help: the object counts 1 reference, but it does not exist any more. A ref was overwritten or freed without =destroy, for example by zeroMem, copyMem or dealloc, or `GC_unref` was not called after `GC_ref`.
+"""
+check "calls of GC_ref", linesOf("tests/bad/leak_gc_ref.nim", "--track:4", ["lengi: block 4 counts", "lengi: 1", "  GC_"]), """
+lengi: block 4 counts 1 reference, but it does not exist any more
+lengi: 1 call of GC_ref and 0 calls of GC_unref for block 4
+  GC_ref at tests/bad/leak_gc_ref.nim(10, 3)
+"""
+check "refs that were overwritten", linesOf("tests/bad/leak_ref_cleared.nim", "--leaks --track:4", ["lengi: block 4 counts", "lengi: 0", "  GC_"]),
+  "lengi: block 4 counts 2 references, but none of them exists any more\n"
+check "one pointer that counts twice", linesOf(Folder & "/counted_twice.nim", "--leaks --track:4", ["lengi: block 4 counts", "lengi: 1", "  GC_", "  help: the object"]),
+  ""
+check "released by the hook of another object", linesOf(Folder & "/released_behind.nim", "--track:4", ["lengi: block 4 counts", "lengi: 1", "  GC_"]),
+  "lengi: block 4 counts 1 reference, but it does not exist any more\n"
 check "leaks of the same origin", linesOf("tests/bad/leak_loop.nim", "--leaks", ["lengi: ", "  called from"]), """
 lengi: error: leak: heap block of 8 bytes is not reachable and was not freed; 29 more leaks of the same origin, 232 bytes in total
   called from tests/bad/leak_loop.nim(11, 9)
@@ -428,6 +443,16 @@ check "stderr moved away by a child", linesOf("tests/bad/fork_captured.nim", "--
 lengi: seed 0 fails
 lengi: error: use-after-free: 8-byte read of released heap block of 8 bytes
 lengi: a child process ended with a report
+"""
+check "hooks", linesOf(Folder & "/uses_hooked.nim", "--hooks", ["lengi: ", "  at ", "  the test ran ", "  x is "]), """
+lengi: error: broken-hook: use-after-free: 8-byte read of released heap block of 8 bytes
+  at tests/unit/programs/hooked.nim(17, 40) in =copy
+  the test ran =copy(x, x), =destroy(x)
+  x is the value that the program destroys at tests/unit/programs/uses_hooked.nim(8, 3)
+"""
+check "hooks, example of the guide", linesOf(Folder & "/copy_self.nim", "--hooks", ["  at ", "  the test ran "]), """
+  at tests/unit/programs/copy_self.nim(18, 40) in =copy
+  the test ran =copy(x, x), =destroy(x)
 """
 check "version", $execShellCmd("bin/lengi --version | grep -Eqx 'lengi ([0-9a-f]+(-dirty)?|unknown), built with Nimony ([0-9a-f]+(-dirty)?|unknown)'"), "0"
 proc writes(place: string): string =

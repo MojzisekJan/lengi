@@ -33,6 +33,7 @@ another is not reported. The program is stopped at the first error, and the repo
 | [`held-lock`](#held-lock) | a thread ends without releasing a lock |
 | [`unfinished-thread`](#unfinished-thread) | the program ends before a thread that it created |
 | [`leak`](#leak) | at the end the program cannot reach a heap block that was not freed, only with `--leaks` |
+| [`broken-hook`](#broken-hook) | the hooks `=destroy`, `=wasMoved`, `=dup`, `=copy` and `=sink` of a type do not fit together, only with `--hooks` |
 | [`panic`](#panic) | an input leads to a failed check of the program, only with `--inputs` and `lengi fuzz` |
 | [`unsupported`](#unsupported) | the program needs a feature that is not implemented in lengi, this is not an error in the program |
 
@@ -70,6 +71,7 @@ folder cannot be read or has no such programs.
 | `--track:N` | print the [history](#history-of-a-block) of heap block N |
 | `--track:N+OFFSET`, `--track:NAME` | print [who wrote](#who-wrote-a-value) these bytes of heap block N, or this variable, last |
 | `--costs` | print the [costs of the heap blocks](#costs-of-heap-blocks) by source line at the end |
+| `--hooks` | [test the lifetime hooks](#lifetime-hooks) that the program defines |
 | `--seed:N` | use another order of the threads and other addresses, default 0 |
 | `--many-seeds:N` | try the seeds 0 to N - 1, then show the first run that fails, or the last one. `--seed` is ignored |
 | `--all-orders`, `--all-orders:SECONDS` | try every order of the threads that can make a difference, see [All orders](#all-orders). Default limit: 60 seconds, 0: no limit |
@@ -787,6 +789,65 @@ on this way or beside it.
 Nimony does not destroy the thread variables of a thread that ends. If a lost block was in such a variable, the advice names the
 variable. The variable can also belong to the standard library: `getEnv` keeps a copy of the environment for each thread.
 
+### broken-hook
+
+This kind is reported only with `--hooks`, see [Lifetime hooks](#lifetime-hooks). The program below prints `5` and has no error itself,
+because it never assigns a value to itself. `=copy` would then read a block that it has just freed:
+
+```nim
+import std/syncio
+
+type Number = object
+  p: unchecked ptr int
+
+proc `=destroy`(x: Number) =
+  if x.p != nil: dealloc x.p
+
+proc `=wasMoved`(x: var Number) = x.p = nil
+
+proc newNumber(n: int): Number =
+  result = Number(p: cast[unchecked ptr int](alloc(sizeof(int))))
+  result.p[] = n
+
+proc `=copy`(dest: var Number; src: Number) =
+  `=destroy`(dest)
+  `=wasMoved`(dest)
+  if src.p != nil: dest = newNumber(src.p[])
+
+proc main() =
+  let x = newNumber(5)
+  echo x.p[]
+
+main()
+```
+
+```
+$ lengi --hooks copy_self.nim
+5
+lengi: error: broken-hook: use-after-free: 8-byte read of released heap block of 8 bytes
+  at copy_self.nim(18, 40) in =copy
+   18 |   if src.p != nil: dest = newNumber(src.p[])
+      |                                        ^
+  the test ran =copy(x, x), =destroy(x)
+  x is the value that the program destroys at copy_self.nim(21, 3)
+   21 |   let x = newNumber(5)
+      |   ^
+  allocated at copy_self.nim(12, 46)
+   12 |   result = Number(p: cast[unchecked ptr int](alloc(sizeof(int))))
+      |                                              ^
+  called from copy_self.nim(21, 7)
+  called from copy_self.nim(24, 1)
+  freed at copy_self.nim(7, 18)
+    7 |   if x.p != nil: dealloc x.p
+      |                  ^
+  called from copy_self.nim(16, 3)
+  called from copy_self.nim(6, 1)
+  help: after =wasMoved(x), =destroy(x) must do nothing, and all other hooks must still work with x. A value and its copy must be independent: each is destroyed once, in any order. =copy(x, x) must keep the value.
+```
+
+The report starts with the kind of the error in the test, if there was one, and the place in the hook. The line `the test ran` has
+the calls in their order, up to the end of the test. The error can be in any of them.
+
 ### panic
 
 This kind is reported only with `--inputs` and `lengi fuzz`, see [Inputs](#inputs). In a normal run the program prints its message
@@ -1064,6 +1125,49 @@ lengi: block 4 freed at node.nim(3, 11) in main
 The third event shows the extra release in line 7. The position 3, 11 is the type, because the compiler generates the code that
 counts its references. For a program with threads the same seed must be used in both runs.
 
+The object of a `ref` can also leak because its count is too high. In this example `unregister` forgets `GC_unref`:
+
+```nim
+import std/syncio
+type
+  Node = ref object
+    value: int
+  Loop = object
+    data: nil pointer
+
+proc register(loop: var Loop; n: Node) =
+  GC_ref n
+  loop.data = cast[pointer](n)
+
+proc unregister(loop: var Loop) =
+  loop.data = nil      # without GC_unref
+
+proc main =
+  var loop = Loop(data: nil)
+  let node = Node(value: 7)
+  register loop, node
+  echo node.value
+  unregister loop
+
+main()
+```
+
+With `--leaks` the help of the report says that the object still counts 1 reference. The history ends with the calls that explain it:
+
+```
+$ lengi --track:4 register.nim
+...
+lengi: block 4 was not freed, the program cannot reach it any more
+lengi: block 4 counts 1 reference, but it does not exist any more
+lengi: 1 call of GC_ref and 0 calls of GC_unref for block 4
+  GC_ref at register.nim(9, 3)
+```
+
+The calls are only shown if `GC_ref` was called more often than `GC_unref` by exactly the number that is left. Otherwise a ref
+was overwritten or freed without `=destroy`, for example by `zeroMem`, or lengi could not tell where a change came from.
+There is no such line while a pointer to the object exists, for example in a cycle, because a program can count one pointer
+twice and release both later. After a use-after-free the history does not say which release was one too many.
+
 If the block was not freed, the last lines show a way from a variable to it, with the offset of each reference. A cache that never
 gets smaller is found that way, although nothing is lost and `--leaks` is silent. In the column `kept` of
 [`--costs`](#costs-of-heap-blocks) a line stands out that allocates more and more of these blocks:
@@ -1194,6 +1298,54 @@ a `seq` of items with a `seq` each can be needed itself while those of the items
 copies share one block until one of them changes.
 
 The end of the table names a block of the line that kept the most. `--track` with this number shows [what keeps it](#history-of-a-block).
+
+## Lifetime hooks
+
+A type with a custom `=destroy` follows rules that the compiler does not check. A mistake often stays hidden, because the program
+never copies, moves and destroys a value in the order that shows it. `--hooks` tests other orders:
+
+```
+lengi --hooks prog.nim
+```
+
+When the program is about to destroy a value, lengi calls the hooks of its type with this value and with new variables. The calls
+of each test, where `x` is the value of the program:
+
+| Test | Rule |
+|---|---|
+| `=wasMoved(a)`, `=destroy(a)`, `=destroy(x)` | `=destroy` does nothing after `=wasMoved` |
+| `a = =dup(x)`, then `=destroy` of both, in each order | a duplicate and its original are independent |
+| `=wasMoved(b)`, `a = =dup(b)`, `=destroy` of all | `=dup` accepts a moved value |
+| `=wasMoved(a)`, `=copy(a, x)`, then `=destroy` of both, in each order | a copy and its original are independent, and `=copy` accepts a moved destination |
+| `=copy(x, x)`, `=destroy(x)` | `=copy` keeps the value in a self-assignment |
+| `a = =dup(x)`, `=copy(a, x)`, `=destroy` of both | `=copy` releases the old value of the destination |
+| `a = =dup(x)`, `=wasMoved(b)`, `=copy(a, b)`, `=destroy` of all | `=copy` accepts a moved source |
+| `=wasMoved(a)`, `=sink(a, x)`, `=wasMoved(x)`, `=destroy` of both | `=sink` accepts a moved destination |
+| `a = =dup(x)`, `=sink(a, x)`, `=wasMoved(x)`, `=destroy` of both | `=sink` releases the old value of the destination |
+
+`=wasMoved(a)` stands for a variable that had the bytes of `x` before. At the end all heap blocks that the test allocated must be
+freed or still in use elsewhere, and so must be the blocks of `x` that `=destroy(x)` alone frees. The first test that fails ends
+the program with the report [`broken-hook`](#broken-hook).
+
+Each test runs in a copy of the process, so the program continues as if there had been none. In a test, output of the hooks to stdout and
+stderr is discarded, and `close` only notes the descriptor. A test ends without a result if a hook calls another C function
+that has an effect outside of the process, if it waits for another thread, if it ends the program, or after 200000 steps. At the
+end of the run lengi prints how many types and values were tested, and the reason for every type whose tests did not all come to
+an end.
+
+At most 12 values of a type are tested, the first, the second, the fourth, the eighth and so on. Three values with a
+heap block or a file to release are enough. Not tested are:
+
+- hooks of the standard library and those that the compiler generates, apart from a `=dup` made from a custom `=copy`
+- types with inheritance, and types without a `=wasMoved` that can be called
+- values in a program that handles signals or shares memory with other processes
+- the number in a reference count: a wrong one is noticed only when it frees a block too early or never
+
+The compiler inlines small hooks and removes those that the program never calls. With `--hooks` the compiler is therefore started
+up to three times, in a folder of its own, and lengi changes its files in between so that all hooks are kept. If a folder with Leng files is
+given instead of a `.nim` file, lengi tests only what is left there.
+
+`--hooks` cannot be used with `--costs`, `--track`, `--inputs`, `--all-orders`, `--order` or `lengi fuzz`.
 
 ## Threads
 
@@ -1474,16 +1626,21 @@ block. `omittedSteps` is the number of blocks of the cycle that are not shown, a
 
 A `leak` that stands for several of the same origin has their number as `count`.
 
+`broken-hook` has `order`, the calls of the test, and `value`, the place where the program destroys `x`, with `file`, `line` and
+`col`.
+
 `data-race` has `conflict`, the earlier access of the other thread, with `access`, `file`, `line` and `col`.
 
 If the program has several threads, `thread` is the number of the one with the error, `seed` is the seed of the run, and `created`
 is the place where the thread was created, except for the main thread. With `--all-orders`, `order` is the text for `--order`. In
 a process made by `fork`, `forked` is the place of that call.
 
-Three other messages are objects too. They have `note` instead of `kind`, because they are no errors:
+Four other messages are objects too. They have `note` instead of `kind`, because they are no errors:
 
 - `failed-check` and `stopped` have `message`, `stack`, `omitted`, and `threads`, `thread`, `seed`, `created` and `forked` as above.
 - `intended-leaks` has the number of `blocks` and their `bytes`.
+- `hooks`, the end of a run with `--hooks`, has `types`. Each has `type`, the name, `tests`, the number of tested values, `useful`,
+  the number of those with a heap block or a file to release, and `skipped`, why a test did not end, or an empty text.
 
 All other messages of lengi, such as the result of `--many-seeds`, are lines that begin with `lengi:`. An
 event of `--track` has further lines with `  called from` below it. All of them go to stderr too, like everything the program

@@ -21,6 +21,8 @@
 ##   `orders.nim` tries all orders, `points.nim` says which operations matter for that.
 ## - `leaks.nim` groups the blocks that are lost at the end. `report.nim` prints what was found, `costs.nim` the table
 ##   of `--costs`. `sandbox.nim` protects the files of the user.
+## - `keephooks.nim`, `hookcheck.nim` and `hookruns.nim` are for `--hooks`: they keep the hooks of the program through the
+##   compiler, decide what to test, and run the tests.
 ## - `inputs.nim` runs a program once for each input, `fuzz.nim` makes up inputs with what `trace.nim` has noted.
 ##
 ## `capture.nim` runs a program in a process of its own, for `--many-seeds`, `--all-orders` and `lengi test`.
@@ -30,7 +32,7 @@
 
 import std / [syncio, algorithm, cmdline, strutils, os, osproc, dirs, files, paths, envvars]
 import platform, values, modules, cfiles, layout, symbols, eval, messages, capture, orders, report, processes, sandbox
-import signals, inputs, trace, fuzz
+import signals, inputs, trace, fuzz, keephooks
 
 const
   # the commits, set by build.sh
@@ -66,6 +68,9 @@ lengi fuzz [options] prog.nim [args]
   --costs        print what the heap blocks of each source line cost: their number,
                  their bytes, the bytes copied, the blocks that were never read, the
                  copies that were not needed, and the blocks that were not freed
+  --hooks        test the hooks =destroy, =wasMoved, =dup, =copy and =sink that the
+                 program defines, with values that it destroys. Compiles it into a
+                 folder of its own, where no hook is inlined or left out
   --seed:N       another order of the threads and other addresses, default 0
   --many-seeds:N try the seeds 0 to N - 1, N is at least 1. Show only the first
                  run that fails, or the last one. --seed is ignored
@@ -118,20 +123,36 @@ proc pathKey(source: string): string =
   for i in 0 .. 7:
     result.add "0123456789abcdef"[int((h shr uint64(i * 4)) and 15'u64)]
 
-proc compile(source, compiler, options: string; dir: var string): string =
+proc compiledFolder(cache: string): string =
+  ## Where the compiler put the Leng files, or "".
+  result = ""
+  try:
+    for kind, path in walkDir(paths.path(cache & "/c")):
+      let folder = $path
+      if kind == pcDir and fileExists(folder & "/" & splitFile(folder).name & ".c.nif"): result = folder
+  except: discard
+
+proc compile(source, compiler, options: string; hooks: bool; dir: var string): string =
   ## Compiles a program into a folder of its own and finds its Leng files there. Returns "" or the error message. The
   ## compiler prints only if it fails.
   const
     NotFound = 127   ## exit codes of the shell
     NotExecutable = 126
-  let cache = "nimcache/lengi/" & splitFile(source).name & "-" & pathKey(source)
+  let cache = "nimcache/lengi/" & splitFile(source).name & "-" & pathKey(source) & (if hooks: "-hooks" else: "")
   try: createDir(paths.path(cache))
   except: return "cannot create the folder " & cache & " here, start lengi in a folder with write permission"
   let log = cache & "/compile.log"
   # The allocator of the default build is not known to lengi. This one calls plain C functions.
   let cmd = quoteShell(compiler) & " c -d:useMimalloc -d:lengi" & options & " --nimcache:" & quoteShell(cache) & " " &
             quoteShell(source) & " > " & quoteShell(log) & " 2>&1"
-  let code = execShellCmd(cmd)
+  var code = execShellCmd(cmd)
+  for step in 1 .. 2:
+    if code != 0 or not hooks: break
+    var changed = false
+    result = if step == 1: keepHooks([cache], ".s.nif", changed)
+             else: keepHooks([cache & "/c", compiledFolder(cache)], ".x.nif", changed)
+    if result.len > 0: return
+    if changed: code = execShellCmd(cmd)
   if code == NotFound or code == NotExecutable:
     return "cannot run the compiler " & compiler & ", name it with --nimony:/path/to/nimony/bin/nimony"
   if code != 0:
@@ -140,14 +161,8 @@ proc compile(source, compiler, options: string; dir: var string): string =
     result = "could not compile " & source
     if source.contains(' '): result.add ". The reason can be the space in this path, Nimony does not always accept one"
     return
-  result = "the compiler " & compiler & " made no Leng files for " & source
-  try:
-    for kind, path in walkDir(paths.path(cache & "/c")):
-      let folder = $path
-      if kind == pcDir and fileExists(folder & "/" & splitFile(folder).name & ".c.nif"):
-        dir = folder
-        result = ""
-  except: discard
+  dir = compiledFolder(cache)
+  result = if dir.len > 0: "" else: "the compiler " & compiler & " made no Leng files for " & source
 
 proc complain(msg: string): int =
   writeMessage "lengi: " & msg & "\n"
@@ -281,6 +296,7 @@ proc parseOption(a: string; s: var Settings): bool =
   elif a == "--leaks": s.opts.leaks = true
   elif a.startsWith("--track:"): result = parseTrack(a, s.opts.track)
   elif a == "--costs": s.opts.costs = true
+  elif a == "--hooks": s.opts.hooks = true
   elif a.startsWith("--seed:"): result = parseNumber(a, 0, s.opts.seed)
   elif a.startsWith("--many-seeds:"): result = parseNumber(a, 1, s.seeds)
   elif a == "--all-orders" or a.startsWith("--all-orders:"):
@@ -453,7 +469,7 @@ proc runTarget(target: string; args: seq[string]; settings: Settings): Ending =
   var dir = target
   if target.endsWith(".nim"):
     if not fileExists(target): return refuse("no file " & target)
-    let problem = compile(target, s.compiler, s.compileOptions, dir)
+    let problem = compile(target, s.compiler, s.compileOptions, s.opts.hooks, dir)
     if problem.len > 0: return refuse(problem)
   if s.repeat.len == 0 and (s.fuzzing or s.inputs.len > 0): s.repeat = commandLine(s, args)
   if s.fuzzing and s.answer < 0'i32:
@@ -544,7 +560,7 @@ proc isForWholeRun(option: string): bool =
 
 proc main(): int =
   var s = Settings(opts: Options(leaks: false, track: Track(heapBlock: 0, name: "", offset: -1), costs: false,
-                                 maxSteps: 0'i64, seed: 0, maxHeap: 0,
+                                 hooks: false, maxSteps: 0'i64, seed: 0, maxHeap: 0,
                                  style: Style(json: false, color: AutoColor),
                                  restart: Restart(options: @[], dir: "", isAgain: false),
                                  orders: OrderSettings(mode: Off, seconds: 60, bound: -1, outcomes: false, plan: "")),
@@ -582,6 +598,8 @@ proc main(): int =
     if not s.sandbox: stderr.write "lengi: there is no sandbox here, the program can change files\n"
   if s.opts.costs and tracks(s.opts.track):
     return complain("--costs and --track cannot be used together")
+  if s.opts.hooks and (s.opts.costs or tracks(s.opts.track) or s.fuzzing or s.inputs.len > 0 or s.opts.orders.mode != Off):
+    return complain("--hooks cannot be used with --costs, --track, --inputs, --all-orders, --order or fuzz")
   if s.sandbox:
     let problem = sandboxProblem(s.writable)
     if problem.len > 0: return complain(problem)

@@ -40,6 +40,7 @@ proc testKinds() =
     check start >= 0, name & " is not in doc/guide.md"
     if start < 0: continue
     let program = content(if kind == Panic: "tests/unit/programs/first_char.nim"   # only with `lengi fuzz` or --inputs
+                          elif kind == BrokenHook: "tests/unit/programs/copy_self.nim"   # only if lengi compiles it
                           else: "tests/bad/readme_" & name.replace("-", "_") & ".nim")
     if kind == Unreachable: continue   # no Nim program is known that ends like this
     check program.len > 0, name & " has no example"

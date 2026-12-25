@@ -3,6 +3,7 @@
 
 import std / [tables, sets, strutils]
 import platform, values, memory, modules, layout, code, symbols, emitter, expressions, peephole, partial, cfiles
+import hookcheck
 
 proc stmt(c: var Lower; n: Cursor)
 
@@ -528,6 +529,8 @@ proc prepare*(m: Machine; id: int32) =
   if lockEvent(m, p.name, p.decl, event):
     if event == LockTried: c.triesLock = true
     else: emit c, OpLock, 0'i32, 0'i32, 0'i32, int64(ord(event))
+  let tested = typeToCheck(m, p)
+  if tested >= 0: emit c, OpTestHooks, 0'i32, 0'i32, 0'i32, int64(tested)
   if comparesStrings(m, p): emit c, instr(OpTraced, 0'i32, 0'i32, 1'i32, 0'i64, uint8(ord(OpNop)))
   if d.body.kind == DotToken: unsupported c, "proc without a body: " & p.name
   else: stmt c, d.body
