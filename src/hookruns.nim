@@ -179,6 +179,15 @@ proc whyUnclear(vm: Vm; outcome: Outcome): string =
   if outcome == Failed: last & vm.failure.msg
   else: last & "the program ended itself"
 
+proc waitFor(pid: int32): int32 =
+  ## The status of the child, -1 without one.
+  result = -1'i32
+  if pid <= 0'i32: return
+  passTo pid
+  var status = 0'i32
+  if hostWait(pid, status, 0'i32) >= 0'i32: result = status
+  passTo 0'i32
+
 proc inChild(vm: var Vm; t: HookedType; order: seq[HookCall]; x: Pointer): Answer =
   passStops()
   let pid = hostFork()
@@ -191,16 +200,10 @@ proc inChild(vm: var Vm; t: HookedType; order: seq[HookCall]; x: Pointer): Answe
       answer = if outcome == Failed and showsWrongHook(vm.failure.kind): HooksWrong else: HooksUnknown
       setReason vm.test.shared[], whyUnclear(vm, outcome)
     hostExitNow int32(ord(answer))
-  passTo pid
-  var status = 0'i32
-  let waited = if pid > 0'i32: hostWait(pid, status, 0'i32) else: -1'i32
-  passTo 0'i32
-  result = if waited < 0'i32: HooksUnknown
-           else:
-             case status
-             of 0'i32: HooksFit
-             of 0x100'i32: HooksWrong
-             else: HooksUnknown
+  result = case waitFor(pid)
+           of 0'i32: HooksFit
+           of 0x100'i32: HooksWrong
+           else: HooksUnknown
 
 proc isEmpty(vm: var Vm; x: Pointer; size: int): bool =
   ## All bytes are 0, so there is nothing to test.

@@ -4,7 +4,7 @@
 import std / [syncio, sets, dirs, paths, strutils]
 import keephooks
 
-const Routines = ["proc", "func", "method", "converter"]
+const Routines* = ["proc", "func", "method", "converter"]
 
 proc hexValue(c: char): int =
   case c
@@ -12,7 +12,7 @@ proc hexValue(c: char): int =
   of 'A'..'F': ord(c) - ord('A') + 10
   else: 0
 
-proc symbolAt(s: string; at: int): string =
+proc symbolAt*(s: string; at: int): string =
   ## Without the position behind it.
   result = ""
   var i = at
@@ -24,13 +24,13 @@ proc symbolAt(s: string; at: int): string =
       result.add s[i]
       inc i
 
-proc tagAt(s: string; at: int): string = symbolAt(s, at + 1)
+proc tagAt*(s: string; at: int): string = symbolAt(s, at + 1)
 
-proc typeOf(s: string; param: int): int =
+proc typeOf*(s: string; param: int): int =
   ## `(param :name . . TYPE .)`
   skipSpace(s, skipNode(s, skipNode(s, skipNode(s, skipAtom(s, param + 1)))))
 
-proc paramList(s: string; name: int): int =
+proc paramList*(s: string; name: int): int =
   ## Of the routine, -1 if it has none.
   result = skipAtom(s, name)
   for _ in 1 .. 3: result = skipNode(s, result)      # export marker, pattern, type variables
@@ -41,15 +41,18 @@ proc isVar(s: string; param: int): bool =
   let at = typeOf(s, param)
   result = at < s.len and s[at] == '(' and tagAt(s, at) in ["mut", "out"]
 
-proc isForeign(s: string; name: int; modules: HashSet[string]): bool =
-  ## The compiler has made the routine itself, or it is an instance of a generic one from another module than these.
-  if s[name + 1] == '=': return true
+proc isOtherInstance*(s: string; name: int; modules: HashSet[string]): bool =
+  ## An instance of a generic routine from another module than these.
   let types = skipSpace(s, skipNode(s, skipNode(s, skipAtom(s, name))))
   result = false
   if types < s.len and s[types] == '(' and tagAt(s, types) == "at":
     let generic = symbolAt(s, skipSpace(s, skipAtom(s, types + 1)))
     let module = generic.substr(generic.rfind('.') + 1)
     result = module.len > 0 and not modules.contains(module)
+
+proc isForeign(s: string; name: int; modules: HashSet[string]): bool =
+  ## The compiler has made the routine itself, or it is an instance of a generic one from another module than these.
+  s[name + 1] == '=' or isOtherInstance(s, name, modules)
 
 proc addVarParams(s, module: string; modules: HashSet[string]; dest: var HashSet[string]) =
   var at = 0
@@ -72,7 +75,7 @@ proc addVarParams(s, module: string; modules: HashSet[string]; dest: var HashSet
       at = skipAtom(s, at + 1)
     else: inc at
 
-proc sources(folder: string; files: var seq[string]; modules: var HashSet[string]) {.raises.} =
+proc sources*(folder: string; files: var seq[string]; modules: var HashSet[string]) {.raises.} =
   const Ending = ".s.nif"
   for kind, file in walkDir(path(folder)):
     let name = $file
@@ -130,7 +133,7 @@ proc keepCalls(s: var string; modules: HashSet[string]): bool =
 
 type
   OldFile* = object
-    name, content: string
+    name*, content*: string
 
 proc keepCalls*(folder: string; old: var seq[OldFile]): string =
   ## Changes the files `*.s.nif` so that the calls are not replaced by the code of the routines. Returns "" or the error

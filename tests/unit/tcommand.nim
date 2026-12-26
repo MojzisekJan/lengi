@@ -568,6 +568,31 @@ check "hooks, example of the guide", linesOf(Folder & "/copy_self.nim", "--hooks
   at tests/unit/programs/copy_self.nim(18, 40) in =copy
   the test ran =copy(x, x), =destroy(x)
 """
+const LostKey = """
+lengi: error: broken-law: a == b is true, but hash(a) and hash(b) are different
+  at tests/unit/programs/lost_key.nim(7, 1) in hash
+  `==` is at tests/unit/programs/lost_key.nim(6, 1)
+  a is Header(name: "Content-Length"), compared at tests/unit/programs/lost_key.nim(12, 16)
+  b is Header(name: "content-length"), compared at tests/unit/programs/lost_key.nim(12, 16)
+"""
+proc laws(program, options: string): string =
+  linesOf(program, "--laws " & options, ["lengi: ", "  at ", "  `==` is ", "  a is ", "  b is ", "  c is "])
+check "laws, example of the guide", laws(Folder & "/lost_key.nim", ""), LostKey
+check "laws and hooks", laws(Folder & "/lost_key.nim", "--hooks"), LostKey & "lengi: tested the hooks of 0 types with 0 values\n"
+check "laws, three values", laws("tests/bad/law_equal_third.nim", ""), """
+lengi: error: broken-law: a == b and b == c are true, but a == c is false
+  at tests/bad/law_equal_third.nim(6, 1) in ==
+  a is Point(x: 0.0, y: 0.0), compared at tests/bad/law_equal_third.nim(9, 13)
+  b is Point(x: 0.07, y: 0.0), compared at tests/bad/law_equal_third.nim(9, 13)
+  c is Point(x: 0.14, y: 0.0), compared at tests/bad/law_equal_third.nim(9, 27)
+"""
+check "laws, a test that ends the program", laws("tests/good/laws_ends.nim", ""), """
+lengi: tested the laws of 0 procs with 0 values
+lengi: == of Id was not tested completely: it uses a variable that is empty at the end of the program
+lengi: == of Place was not tested completely: with these values it ends the program
+"""
+check "laws with --costs", laws(Folder & "/lost_key.nim", "--costs"),
+  "lengi: --laws cannot be used with --costs, --track, --inputs, --all-orders, --order, --exclusive or fuzz\n"
 const ChangeOfItem = """
 lengi: error: changed-param: this write to parameter item discards one that did not go through item
   at tests/unit/programs/swap_in.nim(15, 7) in take
@@ -583,7 +608,7 @@ check "exclusive, generic procs", linesOf("tests/good/exclusive_generic.nim", "-
 check "exclusive, a value that is partly set", linesOf(Folder & "/partly_changed.nim", "--exclusive", ["  the other write"]),
   "  the other write was at tests/unit/programs/partly_changed.nim(11, 3)\n"
 check "exclusive with --costs", changes("--exclusive --costs"),
-  "lengi: --exclusive cannot be used with --hooks, --costs, --track, --inputs, --all-orders, --order or fuzz\n"
+  "lengi: --exclusive cannot be used with --hooks, --laws, --costs, --track, --inputs, --all-orders, --order or fuzz\n"
 check "version", $execShellCmd("bin/lengi --version | grep -Eqx 'lengi ([0-9a-f]+(-dirty)?|unknown), built with Nimony ([0-9a-f]+(-dirty)?|unknown)'"), "0"
 proc writes(place: string): string =
   ## What `--track` shows of tests/unit/programs/writers.nim.
@@ -686,7 +711,7 @@ check "a run with a failure that waits for ever",
 check "failures and seeds", message("bin/lengi --fail-allocs --many-seeds:2 " & Fails),
   "2 lengi: --fail-allocs and --fail-calls cannot be used with --many-seeds, --inputs, --costs, --track or fuzz"
 check "failures and all orders", message("bin/lengi --fail-alloc:1 --all-orders " & Fails),
-  "2 lengi: a call that fails cannot be combined with --hooks, --all-orders or --order"
+  "2 lengi: a call that fails cannot be combined with --hooks, --laws, --all-orders or --order"
 check "a failure and the search for one", message("bin/lengi --fail-alloc:1 --fail-allocs " & Fails),
   "2 lengi: --fail-allocs and --fail-calls choose the call that fails, leave out the option for one call"
 check "allocation 0", message("bin/lengi --fail-alloc:0 " & Fails),

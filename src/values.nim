@@ -42,6 +42,7 @@ type
     Panic = "panic"               ## a failed check of the program itself, only with `--inputs`
     Leak = "leak"
     BrokenHook = "broken-hook"    ## only with `--hooks`
+    BrokenLaw = "broken-law"      ## only with `--laws`
     ChangedParam = "changed-param"    ## only with `--exclusive`
     Allocates = "no-alloc"        ## a heap allocation under a proc with the pragma `noAlloc`
     Unsupported = "unsupported"

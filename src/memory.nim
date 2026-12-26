@@ -696,6 +696,8 @@ proc freeze*(m: var Memory; p: Pointer) =
 
 proc isConst*(m: Memory; p: Pointer): bool = m.allocs[int(p.prov)].class == ConstData
 
+proc classOf*(m: Memory; id: AllocId): AllocClass = m.allocs[int(id)].class
+
 proc siteOf*(m: Memory; id: AllocId): Site = m.infos[int(id)].site
 
 proc track*(m: var Memory; p: Pointer) =

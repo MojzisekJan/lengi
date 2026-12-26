@@ -11,6 +11,7 @@ import values, memory, modules, code, symbols, expressions, lower, arithmetic, p
 import cnames, transfer, externs, stdio, sockets, descriptors, threads, races, lockorder, processes, signals
 import leaks, marks, messages, report, capture, orders, points, closures
 import peephole, backwards, inputs, trace, hooks, costs, hookcheck, exclusive, varparams, noalloc, refcosts, faults
+import laws, lawcheck, keeplaws, snapshots
 from stores import Kept
 
 type
@@ -25,6 +26,7 @@ type
     track*: Track
     costs*: bool         ## print what the heap blocks of each source line cost
     hooks*: bool         ## test the hooks of the program with the values that it destroys
+    laws*: bool          ## test `==`, `hash`, `<` and the like with the values that the program compares
     exclusive*: bool     ## find changes of `var` parameters from outside
     maxSteps*: int64     ## 0: no limit. Counted are calls and jumps backwards.
     seed*: int           ## for the order in which threads run
@@ -943,6 +945,7 @@ proc realCall(id: int32; a: Regs; n: int): CCall =
 proc testCall(vm: var Vm; fn: CCall; a: Regs; dest: var Scalar): Failure
 proc testHooks(vm: var Vm; index: int; value: Scalar): Outcome {.noinline.}
 proc describeTest(vm: Vm; r: var Report)
+proc testLaws(vm: var Vm; index: int): Outcome {.noinline.}
 
 proc runOnce(vm: var Vm; a: Regs; pc: int; act: var Action): Failure =
   var id = -1'i32
@@ -1964,6 +1967,10 @@ proc exec(vm: var Vm): Outcome =
       goOnAt vm, pc + 1
       let tested = testHooks(vm, int(i.imm), r[0])
       if tested != Done: return tested
+    of OpTestLaws:
+      goOnAt vm, pc + 1
+      let tested = testLaws(vm, int(i.imm))
+      if tested != Done: return tested
     of OpRet:
       finish((if i.b >= 0'i32: r[int(i.b)] else: unset()))
     of OpRetAgg:
@@ -2581,6 +2588,7 @@ proc makeReport(vm: Vm): Report {.noinline.} =
   r.showsHistory = r.heapBlock > 0 and r.heapBlock == shownHistory(vm.opts)
   addCreator vm, r
   if vm.test.failed: describeTest vm, r
+  if f.kind == BrokenLaw: describeLaw vm.m, r
   result = r
 
 proc callFromHost(vm: var Vm; id: int32; free: int): Outcome =
@@ -2633,6 +2641,7 @@ proc addRoots(frames: Frames; regs: Regs; exits: bool; roots: var seq[Pointer]) 
       if r[k].prov != NoAlloc: roots.add toPointer(r[k])
 
 include hookruns
+include lawruns
 
 proc countShift(m: Machine): int =
   ## See `references`.
@@ -2923,6 +2932,9 @@ proc newVm(prog: Program; opts: Options; regs: Regs): Vm =
   result.m.noAllocs = noAllocProcs(prog.dir & "/../..")
   result.m.countsRefs = opts.costs
   result.m.hookChecks.on = opts.hooks
+  if opts.laws:
+    result.m.laws.on = true
+    result.m.laws.sources = lawSources(prog.dir & "/../..")
   if opts.exclusive:
     result.m.mem.loans.on = true
     result.m.varParams = varParams(prog.dir & "/../..")
@@ -3067,10 +3079,11 @@ proc run*(prog: Program; args: seq[string]; opts: Options): Ending =
   if opts.costs: countCosts vm.m.mem
   elif tracks(opts.track): trackBlock vm.m.mem, opts.track.heapBlock, opts.track.offset
   vm.m.trackName = opts.track.name
-  if opts.leaks or shownHistory(opts) > 0: markRefs vm.m.mem
+  if opts.leaks or opts.laws or shownHistory(opts) > 0: markRefs vm.m.mem
   let outcome = start(vm, args)
   result = Ending(code: (if outcome == Done: int(vm.regs[0].bits and 0xff'u64) else: 0), finding: NothingFound)
-  let last = finish(vm, outcome)
+  var last = finish(vm, outcome)
+  if opts.laws and last in {Done, Exited} and not vm.family.isChild and testLastLaws(vm) == Failed: last = Failed
   case last
   of Done: discard
   of Exited, Back: result.code = vm.host.exitCode
@@ -3095,6 +3108,7 @@ proc run*(prog: Program; args: seq[string]; opts: Options): Ending =
     elif stoppedAnywhere(vm, last): discard reportLeaks(vm, stopped = true)
   if opts.hooks and not (vm.family.isChild or vm.test.failed): printTested vm.m.hookChecks, opts.style
   if last in {Done, Exited} and vm.m.noAllocs.len > 0 and not vm.family.isChild: printUnchecked vm
+  if opts.laws and last in {Done, Exited} and not vm.family.isChild: printLaws vm.m.laws, opts.style
   if opts.costs and not vm.family.isChild:
     printCosts costs(vm.m.mem), refLines(vm), refParams(vm), vm.refCosts, opts.style
   if last == Stopped:

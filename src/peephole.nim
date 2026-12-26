@@ -125,7 +125,7 @@ proc removeNops(m: Machine; p: Proc) =
 proc writesOnlyLocals(p: Proc; i: Instr): bool =
   ## Registers and variables of the proc itself. A call may write anything.
   case i.op
-  of OpCall, OpCallReady, OpCallPtr, OpExtern, OpIntrinsic, OpThreadVar, OpLock, OpTestHooks, OpLend: false
+  of OpCall, OpCallReady, OpCallPtr, OpExtern, OpIntrinsic, OpThreadVar, OpLock, OpTestHooks, OpTestLaws, OpLend: false
   of OpCopy, OpZero, OpStore, OpStoreI, OpStoreBits: i.a >= p.slotLo and i.a < p.tempHi
   else: true
 

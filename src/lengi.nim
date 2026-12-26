@@ -24,6 +24,8 @@
 ##   user.
 ## - `keephooks.nim`, `hookcheck.nim` and `hookruns.nim` are for `--hooks`: they keep the hooks of the program through the
 ##   compiler, decide what to test, and run the tests.
+## - `keeplaws.nim`, `lawcheck.nim` and `lawruns.nim` are for `--laws`: they keep the procs that compare values through the
+##   compiler, decide what to test, and run the tests with the values that `snapshots.nim` has copied.
 ## - `varparams.nim` and `exclusive.nim` are for `--exclusive`: which parameters are `var`, and what happened to the
 ##   location of each of them since the call.
 ## - `inputs.nim` runs a program once for each input, `fuzz.nim` makes up inputs with what `trace.nim` has noted.
@@ -36,7 +38,7 @@
 
 import std / [syncio, algorithm, cmdline, strutils, os, osproc, dirs, files, paths, envvars, monotimes]
 import platform, values, modules, cfiles, layout, symbols, eval, messages, capture, orders, report, processes, sandbox
-import signals, inputs, trace, fuzz, keephooks, varparams, faults
+import signals, inputs, trace, fuzz, keephooks, varparams, keeplaws, faults
 
 const
   # the commits, set by build.sh
@@ -76,6 +78,10 @@ lengi fuzz [options] prog.nim [args]
   --hooks        test the hooks =destroy, =wasMoved, =dup, =copy and =sink that the
                  program defines, with values that it destroys. Compiles it into a
                  folder of its own, where no hook is inlined or left out
+  --laws         test `==`, `hash`, `<`, `<=` and the procs that compare for a sort with
+                 values that the program compares: equal values need equal hashes,
+                 and an order has no circles. Compiles it into a folder of its own,
+                 where no such proc is inlined
   --exclusive    report a change of the location of a `var` parameter that is not made
                  through the parameter while the call runs. Compiles the program
                  into a folder of its own, where no such call is inlined
@@ -152,14 +158,14 @@ proc compiledFolder(cache: string): string =
       if kind == pcDir and fileExists(folder & "/" & splitFile(folder).name & ".c.nif"): result = folder
   except: discard
 
-proc compile(source, compiler, options: string; hooks, exclusive: bool; dir: var string): string =
+proc compile(source, compiler, options: string; hooks, laws, exclusive: bool; dir: var string): string =
   ## Compiles a program into a folder of its own and finds its Leng files there. Returns "" or the error message. The
   ## compiler prints only if it fails.
   const
     NotFound = 127   ## exit codes of the shell
     NotExecutable = 126
   let cache = "nimcache/lengi/" & splitFile(source).name & "-" & pathKey(source) &
-              (if hooks: "-hooks" elif exclusive: "-exclusive" else: "")
+              (if hooks: "-hooks" elif exclusive: "-exclusive" else: "") & (if laws: "-laws" else: "")
   try: createDir(paths.path(cache))
   except: return "cannot create the folder " & cache & " here, start lengi in a folder with write permission"
   let log = cache & "/compile.log"
@@ -167,6 +173,16 @@ proc compile(source, compiler, options: string; hooks, exclusive: bool; dir: var
   let cmd = quoteShell(compiler) & " c -d:useMimalloc -d:lengi" & options & " --nimcache:" & quoteShell(cache) & " " &
             quoteShell(source) & " > " & quoteShell(log) & " 2>&1"
   var code = execShellCmd(cmd)
+  if code == 0 and laws:
+    var old: seq[OldFile] = @[]
+    result = keepLaws(cache, old)
+    if result.len > 0: return
+    if old.len > 0: code = execShellCmd(cmd)
+    if code != 0 and old.len > 0:     # it compiled before the change
+      result = restore(old)
+      if result.len > 0: return
+      code = execShellCmd(cmd)
+      if code == 0: writeMessage "lengi: note: calls that the compiler has inlined are not tested in this program\n"
   for step in 1 .. 2:
     if code != 0 or not hooks: break
     var changed = false
@@ -329,6 +345,7 @@ proc parseOption(a: string; s: var Settings): bool =
   elif a.startsWith("--track:"): result = parseTrack(a, s.opts.track)
   elif a == "--costs": s.opts.costs = true
   elif a == "--hooks": s.opts.hooks = true
+  elif a == "--laws": s.opts.laws = true
   elif a == "--exclusive": s.opts.exclusive = true
   elif a.startsWith("--seed:"): result = parseNumber(a, 0, s.opts.seed)
   elif a.startsWith("--many-seeds:"): result = parseNumber(a, 1, s.seeds)
@@ -642,10 +659,11 @@ proc runTarget(target: string; args: seq[string]; settings: Settings): Ending =
   var dir = target
   if target.endsWith(".nim"):
     if not fileExists(target): return refuse("no file " & target)
-    let problem = compile(target, s.compiler, s.compileOptions, s.opts.hooks, s.opts.exclusive, dir)
+    let problem = compile(target, s.compiler, s.compileOptions, s.opts.hooks, s.opts.laws, s.opts.exclusive, dir)
     if problem.len > 0: return refuse(problem)
-  if s.opts.exclusive and not hasSources(dir & "/../.."):
-    return refuse("--exclusive needs the files *.s.nif of the compiler two folders above " & dir)
+  if (s.opts.exclusive or s.opts.laws) and not hasSources(dir & "/../.."):
+    let option = if s.opts.laws: "--laws" else: "--exclusive"
+    return refuse(option & " needs the files *.s.nif of the compiler two folders above " & dir)
   if s.repeat.len == 0 and (s.fuzzing or s.inputs.len > 0 or s.failAllocs or s.failCalls):
     s.repeat = commandLine(s, args)
   if s.fuzzing and s.answer < 0'i32:
@@ -730,7 +748,8 @@ proc runTests(folder: string; settings: Settings): int =
     let stop = passedStop()
     if stop != 0'i32: ending = Ending(code: 128 + int(stop), finding: NothingFound)
     var expected = knownReport(file)
-    if expected == "leak" and not s.opts.leaks or expected == "broken-hook" and not s.opts.hooks: expected = ""
+    if expected == "leak" and not s.opts.leaks or expected == "broken-hook" and not s.opts.hooks or
+        expected == "broken-law" and not s.opts.laws: expected = ""
     let isKnown = expected.len > 0 and hasReport(errorsOf(c), expected)
     let isGone = expected.len > 0 and not isKnown and ending.finding != UnsupportedFound
     stdout.write (if isKnown: "known " & expected
@@ -762,7 +781,8 @@ proc isForWholeRun(option: string): bool =
 
 proc main(): int =
   var s = Settings(opts: Options(leaks: false, track: Track(heapBlock: 0, name: "", offset: -1), costs: false,
-                                 hooks: false, exclusive: false, maxSteps: 0'i64, seed: 0, maxHeap: 0, faults: noFaults(),
+                                 hooks: false, laws: false, exclusive: false, maxSteps: 0'i64, seed: 0, maxHeap: 0,
+                                 faults: noFaults(),
                                  style: Style(json: false, color: AutoColor),
                                  restart: Restart(options: @[], dir: "", isAgain: false),
                                  orders: OrderSettings(mode: Off, seconds: 60, bound: -1, outcomes: false, plan: "")),
@@ -804,9 +824,12 @@ proc main(): int =
     return complain("--costs and --track cannot be used together")
   if s.opts.hooks and (s.opts.costs or tracks(s.opts.track) or s.fuzzing or s.inputs.len > 0 or s.opts.orders.mode != Off):
     return complain("--hooks cannot be used with --costs, --track, --inputs, --all-orders, --order or fuzz")
+  if s.opts.laws and (s.opts.costs or tracks(s.opts.track) or s.fuzzing or s.inputs.len > 0 or
+      s.opts.orders.mode != Off or s.opts.exclusive):
+    return complain("--laws cannot be used with --costs, --track, --inputs, --all-orders, --order, --exclusive or fuzz")
   if s.opts.exclusive and (s.opts.hooks or s.opts.costs or tracks(s.opts.track) or s.fuzzing or s.inputs.len > 0 or
       s.opts.orders.mode != Off):
-    return complain("--exclusive cannot be used with --hooks, --costs, --track, --inputs, --all-orders, --order " &
+    return complain("--exclusive cannot be used with --hooks, --laws, --costs, --track, --inputs, --all-orders, --order " &
       "or fuzz")
   if s.sandbox:
     let problem = sandboxProblem(s.writable)
@@ -819,8 +842,8 @@ proc main(): int =
                     "or fuzz")
   if failing and s.opts.faults.on:
     return complain("--fail-allocs and --fail-calls choose the call that fails, leave out the option for one call")
-  if (failing or s.opts.faults.on) and (s.opts.hooks or s.opts.orders.mode != Off):
-    return complain("a call that fails cannot be combined with --hooks, --all-orders or --order")
+  if (failing or s.opts.faults.on) and (s.opts.hooks or s.opts.laws or s.opts.orders.mode != Off):
+    return complain("a call that fails cannot be combined with --hooks, --laws, --all-orders or --order")
   if s.opts.orders.mode != Off and (s.seeds > 0 or s.opts.maxHeap > 0):
     return complain("--all-orders and --order cannot be combined with --many-seeds or --max-heap")
   if s.opts.orders.mode != Off and (s.fuzzing or s.inputs.len > 0):

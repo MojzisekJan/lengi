@@ -3,7 +3,7 @@
 
 import std / [tables, sets, strutils]
 import platform, values, memory, modules, layout, code, symbols, emitter, expressions, peephole, partial, cfiles
-import hookcheck, exclusive
+import hookcheck, lawcheck, exclusive
 
 proc stmt(c: var Lower; n: Cursor)
 
@@ -615,6 +615,8 @@ proc prepare*(m: Machine; id: int32) =
     else: emit c, OpLock, 0'i32, 0'i32, 0'i32, int64(ord(event))
   let tested = typeToCheck(m, p)
   if tested >= 0: emit c, OpTestHooks, 0'i32, 0'i32, 0'i32, int64(tested)
+  let law = lawToCheck(m, p)
+  if law >= 0: emit c, OpTestLaws, 0'i32, 0'i32, 0'i32, int64(law)
   if comparesStrings(m, p): emit c, instr(OpTraced, 0'i32, 0'i32, 1'i32, 0'i64, uint8(ord(OpNop)))
   if m.countsRefs:
     let op = countOp(m, p)

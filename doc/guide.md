@@ -34,6 +34,7 @@ another is not reported. The program is stopped at the first error, and the repo
 | [`unfinished-thread`](#unfinished-thread) | the program ends before a thread that it created |
 | [`leak`](#leak) | at the end the program cannot reach a heap block that was not freed, only with `--leaks` |
 | [`broken-hook`](#broken-hook) | the hooks `=destroy`, `=wasMoved`, `=dup`, `=copy` and `=sink` of a type do not fit together, only with `--hooks` |
+| [`broken-law`](#broken-law) | `==`, `hash`, `<` or a proc that compares for a sort contradicts itself, only with `--laws` |
 | [`changed-param`](#changed-param) | while a call runs, the location of a parameter is changed without the parameter, only with `--exclusive` |
 | [`no-alloc`](#no-alloc) | a proc with the pragma `noAlloc`, or a proc that it calls, allocates on the heap |
 | [`panic`](#panic) | an input leads to a failed check of the program, only with `--inputs` and `lengi fuzz` |
@@ -79,7 +80,7 @@ tests/tparser.nim: ok
 
 Such a program does not fail and its output is not shown. It fails when the report of this kind does not come any more, so
 the line has to be removed once the error is corrected. No report is hidden in a run without `test`. `known leak` counts only
-with `--leaks` and `known broken-hook` only with `--hooks`.
+with `--leaks`, `known broken-hook` only with `--hooks` and `known broken-law` only with `--laws`.
 
 `lengi fuzz` makes up inputs for a program, see [Inputs](#inputs).
 
@@ -92,6 +93,7 @@ with `--leaks` and `known broken-hook` only with `--hooks`.
 | `--track:N+OFFSET`, `--track:NAME` | print [who wrote](#who-wrote-a-value) these bytes of heap block N, or this variable, last |
 | `--costs` | print the [costs of the heap blocks](#costs-of-heap-blocks) by source line at the end |
 | `--hooks` | [test the lifetime hooks](#lifetime-hooks) that the program defines |
+| `--laws` | [test the comparisons](#comparisons) that the program defines: `==`, `hash`, `<`, `<=` and the procs given to a sort |
 | `--exclusive` | report changes of the [location of a parameter](#parameters-with-a-second-name) that are not made through it |
 | `--seed:N` | use another order of the threads and other addresses, default 0 |
 | `--many-seeds:N` | try the seeds 0 to N - 1, then show the first run that fails, or the last one. `--seed` is ignored |
@@ -963,6 +965,54 @@ lengi: error: broken-hook: use-after-free: 8-byte read of released heap block of
 The report starts with the kind of the error in the test, if there was one, and the place in the hook. The line `the test ran` has
 the calls in their order, up to the end of the test. The error can be in any of them.
 
+### broken-law
+
+This kind is reported only with `--laws`, see [Comparisons](#comparisons). In the program below two headers are equal if they differ only in
+upper and lower case, but their hashes are different. The table compares its keys one by one while it is small, so the first lookup works. With
+more keys it uses the hash, and the second lookup finds nothing:
+
+```nim
+import std / [syncio, tables, hashes, strutils]
+
+type Header = object
+  name: string
+
+func `==`(a, b: Header): bool = cmpIgnoreCase(a.name, b.name) == 0
+func hash(h: Header): Hash = hash(h.name)
+
+proc main() =
+  var lengths = initTable[Header, int]()
+  lengths[Header(name: "Content-Length")] = 120
+  echo lengths.getOrDefault(Header(name: "content-length"), 0)
+  for name in ["Host", "Accept", "Date", "Server"]: lengths[Header(name: name)] = name.len
+  echo lengths.getOrDefault(Header(name: "content-length"), 0)
+
+main()
+```
+
+```
+$ lengi --laws lost_key.nim
+120
+0
+lengi: error: broken-law: a == b is true, but hash(a) and hash(b) are different
+  at lost_key.nim(7, 1) in hash
+    7 | func hash(h: Header): Hash = hash(h.name)
+      | ^
+  `==` is at lost_key.nim(6, 1)
+    6 | func `==`(a, b: Header): bool = cmpIgnoreCase(a.name, b.name) == 0
+      | ^
+  a is Header(name: "Content-Length"), compared at lost_key.nim(12, 16)
+   12 |   echo lengths.getOrDefault(Header(name: "content-length"), 0)
+      |                ^
+  b is Header(name: "content-length"), compared at lost_key.nim(12, 16)
+   12 |   echo lengths.getOrDefault(Header(name: "content-length"), 0)
+      |                ^
+  help: a table loses keys or stores them twice when `==` and hash contradict each other. Compute the hash only from what `==` compares, and in the same way.
+```
+
+The first line says which law is broken, and `a` and `b` are the values that break it. The place after each value is where the
+program compared or hashed it. Here `hashIgnoreCase(h.name)` corrects the error.
+
 ### changed-param
 
 This kind is reported only with `--exclusive`, see [Parameters with a second name](#parameters-with-a-second-name). The program
@@ -1686,6 +1736,55 @@ given instead of a `.nim` file, lengi tests only what is left there.
 
 `--hooks` cannot be used with `--costs`, `--track`, `--inputs`, `--all-orders`, `--order` or `lengi fuzz`.
 
+## Comparisons
+
+A table finds a key with `hash` and `==`, and a sort trusts the answers of its proc. The compiler does not check whether these
+procs fit together. A mistake shows up as a lost key or a wrong order, often far from its cause and only with some values. `--laws` tests them:
+
+```
+lengi --laws prog.nim
+```
+
+| Procs | Law |
+|---|---|
+| `==` | `a == a` is true. `a == b` and `b == a` are the same. If `a == b` and `b == c`, then `a == c` |
+| `hash` | equal values have equal hashes, and the same value has the same hash at another address |
+| `<` | `a < a` is false. `a < b` and `b < a` are not both true. If `a < b` and `b < c`, then `a < c` |
+| `<` in a sort or a heap | also: if neither of `a` and `b` is smaller, and neither of `b` and `c`, then neither of `a` and `c` |
+| `<=` | `a <= a` is true. If `a <= b` and `b <= c`, then `a <= c` |
+| `cmp` and the procs given to a sort | `cmp(a, b)` and `cmp(b, a)` have opposite signs or are both 0. Below 0 and equal both carry over from `a`, `b` and `b`, `c` to `a`, `c` |
+
+The first broken law ends the program with the report [`broken-law`](#broken-law). lengi takes the values from the program: it keeps a
+copy of some of those that the program compares or hashes, and calls the procs with all pairs of them. This happens after 6
+different values of a type, then after 16, up to six times, and at the end of the program. The program itself may never compare the two or
+three values of the report with each other, but each of them did occur.
+
+The tests run in a copy of the process, so they change nothing in the program, and output of the procs is discarded. A test ends
+without a result if a proc calls a C function that has an effect outside of the process, if it fails or ends the program with these
+values, if a second call gives another answer, or after 5 million steps. At the end of the run lengi prints how many procs and values were
+tested, and the reasons for the tests without a result.
+
+Tested are the procs that the program defines with the names `==`, `hash`, `<` and `<=`, those whose names begin with `cmp` or `compare`,
+and all procs that `std/algorithm` or `std/heapqueue` calls. The two parameters must have the same type. A proc that is not used for a
+sort and never gives a number below 0 is left out, because it may count differences. Not tested are:
+
+- comparisons of the library, such as those of numbers and strings, and those that the compiler generates. They count only together with
+  an own `==` or `hash` of the same type, as when a type has a `hash` of its own and the `==` of the compiler
+- values with a float that is not a number: it is not equal to itself by definition
+- values of more than 16 KB or 200 heap blocks, and those with a pointer to a variable
+- procs that use a seq, a string or an object in a global variable, if they get less than 6 values: such a variable can be empty at the
+  end of the program
+- whether `<` and `==` agree. An order by priority alone is fine
+
+An `==` that allows a small difference between floats breaks the law of three values: 0.0 is close to 0.07 and 0.07 to 0.14, but 0.0 may
+not be close to 0.14. If that is intended, give the proc another name, such as `isClose`.
+
+The compiler inlines small procs. With `--laws` it is therefore started twice, in a folder of its own, and lengi changes its files in
+between so that these procs stay. If a folder with Leng files is given instead of a `.nim` file, lengi tests only the calls that are
+left there, and it needs the files `*.s.nif` two folders above.
+
+`--laws` cannot be used with `--exclusive`, `--costs`, `--track`, `--inputs`, `--all-orders`, `--order` or `lengi fuzz`.
+
 ## Parameters with a second name
 
 The compiler rejects `take(b.item, b)` if `b` is an object, because the first argument is a part of the second one. If the
@@ -1726,7 +1825,7 @@ between so that procs with such parameters stay calls. The folder with the Leng 
 If it is given instead of a `.nim` file, it must still be in the folder where the compiler made it, and calls that are
 inlined there are missed. If the compiler fails on the changed files, lengi compiles the program without the change and says so.
 
-`--exclusive` cannot be used with `--hooks`, `--costs`, `--track`, `--inputs`, `--all-orders`, `--order` or `lengi fuzz`.
+`--exclusive` cannot be used with `--hooks`, `--laws`, `--costs`, `--track`, `--inputs`, `--all-orders`, `--order` or `lengi fuzz`.
 
 ## Threads
 
@@ -2023,7 +2122,7 @@ The following limits apply:
 - Changes to files are made in every run. The input is read once and passed to every run.
 - Of a place with many calls only the first and the last fail. An error that only the fifth of ten calls shows is
   missed.
-- The options cannot be combined with `--many-seeds`, `--all-orders`, `--order`, `--hooks`, `--inputs`, `--costs`,
+- The options cannot be combined with `--many-seeds`, `--all-orders`, `--order`, `--hooks`, `--laws`, `--inputs`, `--costs`,
   `--track` or `fuzz`.
 - The standard library does not check every allocation of its own, so a program that uses `std/json` or opens a
   file gets reports whose place is in the library.
@@ -2108,6 +2207,9 @@ A `leak` that stands for several of the same origin has their number as `count`.
 `broken-hook` has `order`, the calls of the test, and `value`, the place where the program destroys `x`, with `file`, `line` and
 `col`.
 
+`broken-law` has the proc in `stack` and its values in `steps`, each with the place where the program compared or hashed it. For
+`==` and `hash` that do not fit together the first step is the place of `==`.
+
 `data-race` has `conflict`, the earlier access of the other thread, with `access`, `file`, `line` and `col`. `changed-param` has it for the
 write that did not go through the parameter, if its place is known, and `steps` for the calls that led there.
 
@@ -2115,7 +2217,7 @@ If the program has several threads, `thread` is the number of the one with the e
 is the place where the thread was created, except for the main thread. With `--all-orders`, `order` is the text for `--order`. In
 a process made by `fork`, `forked` is the place of that call.
 
-Six other messages are objects too. They have `note` instead of `kind`, because they are no errors:
+Seven other messages are objects too. They have `note` instead of `kind`, because they are no errors:
 
 - `failed-check` and `stopped` have `message`, `stack`, `omitted`, and `threads`, `thread`, `seed`, `created` and `forked` as above.
 - `intended-leaks` has the number of `blocks` and their `bytes`.
@@ -2123,6 +2225,8 @@ Six other messages are objects too. They have `note` instead of `kind`, because 
 - `no-alloc-unchecked` has `procs`, the names of the procs with the pragma `noAlloc` that did not run as procs of their own.
 - `hooks`, the end of a run with `--hooks`, has `types`. Each has `type`, the name, `tests`, the number of tested values, `useful`,
   the number of those with a heap block or a file to release, and `skipped`, why a test did not end, or an empty text.
+- `laws`, the end of a run with `--laws`, has `tests`. Each has `procs`, their names, `type`, `values`, the number of tested values,
+  and `skipped` as above.
 
 All other messages of lengi, such as the result of `--many-seeds`, are lines that begin with `lengi:`. An
 event of `--track` has further lines with `  called from` below it. All of them go to stderr too, like everything the program

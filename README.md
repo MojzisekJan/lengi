@@ -19,6 +19,7 @@ It is intended for testing code with `ptr`, `addr`, `cast`, `alloc` or custom `=
 - conversions of floats that do not fit into the integer type, and endless recursion
 - memory leaks, with `--leaks`
 - lifetime hooks such as `=destroy` and `=copy` that do not fit together, with `--hooks`
+- `==`, `hash`, `<` and procs for a sort that contradict themselves, with the values that show it, with `--laws`
 - parameters whose location changes in another way while the call runs, with `--exclusive`
 
 ## Example

@@ -124,12 +124,18 @@ const
       "hook own it.",
     BrokenHook: "after =wasMoved(x), =destroy(x) must do nothing, and all other hooks must still work with x. A value and " &
       "its copy must be independent: each is destroyed once, in any order. =copy(x, x) must keep the value.",
+    BrokenLaw: "a table loses keys or stores them twice when `==` and hash contradict each other. Compute the hash " &
+      "only from what `==` compares, and in the same way.",
     ChangedParam: "a `var` parameter needs its location for itself until the call ends, and any other parameter keeps " &
       "its value. Copy the value to a variable and pass that, or make the change through the parameter.",
     Allocates: "a proc with the pragma noAlloc and the procs it calls must not take memory from the heap. Reserve it " &
       "before the call, or use a buffer of a fixed size.",
     Unsupported: "this is a limit of lengi and says nothing about your program. Other code for lengi can be " &
       "chosen with `when defined(lengi)`. See the limits in doc/guide.md."]
+
+  OrderHelp* = "a sort gives a wrong or changing order with it. Compare one part after the other, where the next one " &
+    "decides only when the parts before it are equal. Equal values need 0, and the difference of two numbers can " &
+    "overflow."
 
   CapacityHelp* = "the seq or string became shorter after the pointer was taken, or the pointer goes beyond its " &
     "length. Only the elements below `len` exist. The room behind them is kept for elements that are added later."
