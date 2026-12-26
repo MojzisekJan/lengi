@@ -63,7 +63,10 @@ Then lengi is built in its own folder with the path of the Nimony checkout:
 ```
 
 This creates `bin/lengi`. Without an argument `build.sh` uses the folder in `NIMONY_DIR`, or the one whose `nimony` is in
-`PATH`. To run the example above, save it as `scores.nim`:
+`PATH`. `./build.sh --profile /path/to/nimony` builds lengi twice and tunes the second build with counts from a few test programs.
+It takes several times as long, and the result was 2 to 25 % faster in five of six measured programs on Linux.
+
+To run the example above, save it as `scores.nim`:
 
 ```
 ./bin/lengi --nimony:/path/to/nimony/bin/nimony scores.nim
