@@ -1,7 +1,7 @@
 ## Runs in a process of their own, for `--many-seeds`, `--all-orders` and `lengi test`. The output and what lengi found
 ## are kept in files without a name.
 
-import std / syncio
+import std / [syncio, monotimes]
 import platform, values, messages, signals
 
 type
@@ -23,6 +23,8 @@ proc cSeek(fd: int32; offset: int; whence: int32): int {.importc: "lseek", heade
 proc cPread(fd: int32; p: pointer; n, offset: int): int {.importc: "pread", header: "<unistd.h>".}
 proc cRead(fd: int32; p: pointer; n: int): int {.importc: "read", header: "<unistd.h>".}
 proc cWrite(fd: int32; p: pointer; n: int): int {.importc: "write", header: "<unistd.h>".}
+proc cKill(pid, sig: int32): int32 {.importc: "kill", header: "<signal.h>".}
+proc cUsleep(microseconds: uint32): int32 {.importc: "usleep", header: "<unistd.h>".}
 
 proc endingWith*(finding: Finding): Ending =
   Ending(finding: finding, code: case finding
@@ -83,6 +85,37 @@ proc endCapture*(c: Capture; ending: var Ending): string =
   let waited = cWait(c.pid, status, 0'i32)
   passTo 0'i32
   if waited < 0'i32: return "cannot wait for the process of a run"
+  if cPread(c.verdict, addr finding, 1, 0) < 0 or int(finding) > ord(high(Finding)):
+    return "cannot read the result of a run"
+  ending = Ending(code: exitCode(status), finding: Finding(finding))
+  result = ""
+
+proc endCaptureWithin*(c: Capture; ending: var Ending; nanoseconds: int64; late: var bool): string =
+  ## As `endCapture`, for a run that may wait for ever. After the given time the run gets SIGTERM, so it says where it
+  ## waits, and SIGKILL two seconds later.
+  const NoHang = 1'i32
+  let start = ticks(getMonoTime())
+  var status = 0'i32
+  var pause = 50'u32      # microseconds
+  late = false
+  var killed = false
+  while true:
+    let waited = cWait(c.pid, status, NoHang)
+    if waited < 0'i32:
+      passTo 0'i32
+      return "cannot wait for the process of a run"
+    if waited > 0'i32: break
+    let passed = ticks(getMonoTime()) - start
+    if passed >= nanoseconds and not late:
+      late = true
+      discard cKill(c.pid, 15'i32)
+    elif passed >= nanoseconds + 2_000_000_000'i64 and not killed:
+      killed = true
+      discard cKill(c.pid, 9'i32)
+    discard cUsleep(pause)
+    if pause < 2000'u32: pause = pause * 2'u32
+  passTo 0'i32
+  var finding = 0'u8
   if cPread(c.verdict, addr finding, 1, 0) < 0 or int(finding) > ord(high(Finding)):
     return "cannot read the result of a run"
   ending = Ending(code: exitCode(status), finding: Finding(finding))

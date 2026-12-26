@@ -5,12 +5,12 @@
 ## number of steps. `stopAt` is the step of the next switch or of `--max-steps`, so the loop has only one number to
 ## compare with.
 
-import std / [tables, syncio, strutils]
+import std / [tables, sets, syncio, strutils, algorithm]
 import "../compiler/src/lib" / intrinsics
 import values, memory, modules, code, symbols, expressions, lower, arithmetic, partial, builtins
 import cnames, transfer, externs, stdio, sockets, descriptors, threads, races, lockorder, processes, signals
-import leaks, marks, messages, report, capture, orders, points
-import peephole, backwards, inputs, trace, hooks, costs, hookcheck
+import leaks, marks, messages, report, capture, orders, points, closures
+import peephole, backwards, inputs, trace, hooks, costs, hookcheck, exclusive, varparams, noalloc, refcosts, faults
 from stores import Kept
 
 type
@@ -25,12 +25,14 @@ type
     track*: Track
     costs*: bool         ## print what the heap blocks of each source line cost
     hooks*: bool         ## test the hooks of the program with the values that it destroys
+    exclusive*: bool     ## find changes of `var` parameters from outside
     maxSteps*: int64     ## 0: no limit. Counted are calls and jumps backwards.
     seed*: int           ## for the order in which threads run
     maxHeap*: int        ## in megabytes, 0: no limit. Above it `malloc` returns nil.
     style*: Style        ## of the reports
     restart*: Restart    ## the options without --seed
     orders*: OrderSettings
+    faults*: Faults      ## calls that fail on purpose
     batch*: nil Batch        ## runs the program with many inputs
 
   Frame = object
@@ -102,6 +104,7 @@ type
     parked: int          ## a thread that has no frames because it is at the end of the program, or -1
     raced: Failure       ## found while variables were released
     writes: seq[Writes]
+    refCosts: RefCosts   ## for `--costs`
     refCalls, unrefCalls: ManualCalls    ## for the history of a block
     unclearCalls: bool   ## a change of the count may have come from one of the two, or not
     releasedLast: bool   ## the count has just gone below one reference
@@ -306,6 +309,7 @@ proc uninitAddress(vm: var Vm; pc: int): Outcome {.noinline.} =
   stop(vm, pc, failure(UninitUse, "an uninitialised value is used as an address"))
 
 proc showEvent(vm: var Vm; pc: int) {.noinline.}
+proc countRefs(vm: var Vm; op: CountOp; address: Scalar; pc: int) {.noinline.}
 
 template noteEvent(at: int) {.untyped.} =
   if vm.m.mem.event.kind != NoEvent: showEvent vm, at
@@ -344,8 +348,9 @@ proc noteAccess(vm: var Vm; pc: int; address: Pointer; size: int; write, atomic:
       " races with the " & accessName(vm), p.prov)
 
 proc noteRelease(vm: var Vm; address: Pointer): Failure {.noinline.} =
-  let p = settled(vm.m.mem, address)
   result = ok()
+  if isLent(vm.m.mem, address.prov): return
+  let p = settled(vm.m.mem, address)
   if released(vm.threads.races, vm.threads.current, p, vm.other):
     result = failure(DataRace, "the release of " & title(vm.m.mem, p.prov) & " races with the " & accessName(vm),
                      p.prov)
@@ -533,11 +538,35 @@ proc runPending(vm: var Vm; free: int): Outcome =
 proc noteNewBlock(vm: var Vm; pc: int; address: Scalar) {.noinline.} =
   if address.bits != 0'u64: allocated vm.threads.races, vm.threads.current, toPointer(address), blockSite(vm, pc)
 
+proc arm(vm: var Vm; pc: int) {.noinline.} =
+  ## The next allocation is one that may fail on purpose. Its place is the call stack.
+  var key = 0xcbf29ce484222325'u64
+  var i = vm.frames.len - 1
+  mix key, uint64(pc)
+  let first = max(0, i - Depth)
+  while i >= first:
+    mix key, cast[uint64](vm.frames[i].p)
+    if i < vm.frames.len - 1: mix key, uint64(vm.frames[i].pc)
+    dec i
+  vm.m.faults.key = key
+  vm.m.faults.armed = true
+
+proc mayAllocate(vm: Vm; what: string): Failure {.noinline.} =
+  ## No running proc of this thread has the pragma `noAlloc`.
+  for i in countdown(vm.frames.len - 1, 0):
+    if vm.frames[i].p.noAlloc:
+      return failure(Allocates, vm.frames[i].p.name & " has the pragma noAlloc, but " & what)
+  result = ok()
+
 proc heapCall(vm: var Vm; p: ProcPtr; args: Regs; pc: int; dest: var Scalar): Failure =
   let n = p.sig.params.len
   for i in 0 ..< n:
     if not args[i].init: return unsetValue("argument " & $(i + 1) & " of " & p.name, args[i])
   let last = args[n-1]
+  if vm.m.noAllocRuns > 0 and HeapOp(p.fn) in {HeapAlloc, HeapAlloc0, HeapRealloc}:
+    result = mayAllocate(vm, "a heap block of " & plural(cast[int](last.bits), "byte") & " is allocated")
+    if result.failed: return
+  if vm.m.faults.on and HeapOp(p.fn) in {HeapAlloc, HeapAlloc0, HeapRealloc}: arm vm, pc
   if vm.ordered: vm.threads.orders.loops[vm.threads.current].progress = true
   if vm.watch and HeapOp(p.fn) in {HeapFree, HeapRealloc}:
     result = noteRelease(vm, toPointer(if HeapOp(p.fn) == HeapFree: last else: args[n-2]))
@@ -548,6 +577,7 @@ proc heapCall(vm: var Vm; p: ProcPtr; args: Regs; pc: int; dest: var Scalar): Fa
   of HeapFree: result = heapFree(vm.m, toPointer(last), heapSite(vm, pc))
   of HeapSize: result = heapSize(vm.m, toPointer(last), dest)
   of HeapRealloc: result = heapRealloc(vm.m, toPointer(args[n-2]), cast[int](last.bits), heapSite(vm, pc), dest)
+  if vm.m.faults.armed: vm.m.faults.armed = false
   if vm.watch and HeapOp(p.fn) in {HeapAlloc, HeapAlloc0, HeapRealloc} and not result.failed: noteNewBlock vm, pc, dest
 
 proc takeVariable(vm: var Vm; a: AggParam; r: Regs; count: int): Failure =
@@ -665,6 +695,7 @@ proc switchTo(vm: var Vm; next: int) =
   vm.host.errno = vm.threads.list[next].errno
   vm.regCount = if next == 0: RegCount else: ThreadRegCount
   turn vm.threads, next, vm.steps
+  vm.m.mem.loans.thread = int32(next)
 
 proc stillRuns(frames: Frames; depth: int): bool =
   frames.len >= depth and frames[depth-1].dest == HandlerDest
@@ -967,6 +998,7 @@ proc otherProcess(vm: var Vm; f: CFn; a: Regs; n, pc: int; dest: var Scalar; act
   again.options.add "--seed:" & $vm.opts.seed
   result = processCall(vm.family, vm.threads, vm.signals, vm.m, vm.host, f, a, n, again, dest, act)
   if f == FnFork and vm.family.isChild and not result.failed and dest.bits == 0'u64:
+    vm.m.faults.on = false
     goOnAt vm, pc + 1
     let maker = vm.frames[programFrame(vm)]
     vm.forkedAt = maker.p.positions[positionIndex(vm.m, maker.p, maker.pc - 1)].userPos
@@ -1142,6 +1174,7 @@ proc callTurn(vm: var Vm; id: int32; a: Regs; pc: int; act: var AfterCall): bool
 
 const HeapFunctions = {FnMalloc, FnMiMalloc, FnCalloc, FnMiCalloc, FnRealloc, FnMiRealloc, FnFree, FnMiFree, FnMemalign,
                        FnAlignedAlloc, FnStrdup, FnStrndup, FnFopen, FnFclose}
+const AllocFunctions = {FnMalloc, FnMiMalloc, FnCalloc, FnMiCalloc, FnRealloc, FnMiRealloc, FnMemalign, FnAlignedAlloc}
 
 proc noteFailedCheck(vm: var Vm) {.noinline.}
 
@@ -1216,6 +1249,47 @@ proc divide(vm: var Vm) {.noinline.} =
       if vm.m.procs[i].ready: learn b, vm.m.prog, vm.m.procs[i].decl
     while not runNext(b): learn vm, b
 
+const
+  ReadFailures = {FnRead, FnPread, FnReadv, FnRecv, FnRecvFrom}
+  WriteFailures = {FnWrite, FnPwrite, FnWritev, FnFsync, FnFtruncate}
+  SendFailures = {FnSend, FnSendTo, FnSendMsg}
+  OpenFailures = {FnOpen, FnSocket, FnAccept, FnAccept4}
+  CallFailures = ReadFailures + WriteFailures + SendFailures + OpenFailures + {FnConnect}
+
+proc errorOf(f: CFn): int =
+  ## What a failed call leaves in `errno`: an error that can happen at any time.
+  const
+    EIO = 5
+    EMFILE = 24
+    ENOSPC = 28
+    EPIPE = 32
+    ECONNRESET = when defined(macosx): 54 else: 104
+    ECONNREFUSED = when defined(macosx): 61 else: 111
+  if f in {FnRecv, FnRecvFrom}: ECONNRESET
+  elif f in ReadFailures: EIO
+  elif f in WriteFailures: ENOSPC
+  elif f in SendFailures: EPIPE
+  elif f == FnConnect: ECONNREFUSED
+  else: EMFILE
+
+proc refuses(vm: var Vm; id: int32; a: Regs; pc: int; value: var Scalar): bool {.noinline.} =
+  ## With a count of the calls that may fail on purpose: true if this call of a file or socket function is the one.
+  ## It is not made then. The three standard files are left alone, a program can do little about them.
+  let f = CFn(id)
+  result = false
+  if f in AllocFunctions: arm vm, pc
+  if f notin CallFailures: return
+  if f notin {FnOpen, FnSocket} and a[0].init and a[0].bits <= 2'u64: return
+  arm vm, pc
+  vm.m.faults.armed = false
+  result = fails(vm.m.faults, FailCall)
+  if not result: return
+  if vm.m.faults.calls.failed == 1:
+    vm.m.faults.calls.site = int32(vm.host.site)
+    vm.m.faults.calls.what = id
+  setErrno vm.m, vm.host, errorOf(f)
+  value = number(-1)
+
 proc runC(vm: var Vm; id: int32; r: Regs; base, n, pc: int; dest: int32): AfterCall {.noinline.} =
   ## The arguments are in `n` registers from `base`. `dest` is the register for the result or -1. The next instruction
   ## extends the result to its type.
@@ -1227,6 +1301,11 @@ proc runC(vm: var Vm; id: int32; r: Regs; base, n, pc: int; dest: int32): AfterC
   let fn = realCall(id, a, n)
   let own = offset(a, fn.skipped)
   let frames = vm.frames.len
+  if vm.m.noAllocRuns > 0 and CFn(fn.id) in HeapFunctions - {FnFree, FnMiFree, FnFclose}:
+    let allowed = mayAllocate(vm, "the C function " & $CFn(fn.id) & " is called, which allocates on the heap")
+    if allowed.failed:
+      discard stop(vm, pc, allowed)
+      return Fail
   if vm.ordered:
     var instead = GoOn
     if callTurn(vm, fn.id, own, pc, instead): return instead
@@ -1239,9 +1318,12 @@ proc runC(vm: var Vm; id: int32; r: Regs; base, n, pc: int; dest: int32): AfterC
     if b != nil: noteBytes vm, b.trace, own
   var value = unset()
   var act = Go
-  let f = if vm.test.runs and not isHarmless(fn.id): testCall(vm, fn, own, value)
+  let refused = vm.m.faults.on and refuses(vm, fn.id, own, pc, value)
+  let f = if refused: ok()
+          elif vm.test.runs and not isHarmless(fn.id): testCall(vm, fn, own, value)
           elif waits(vm, fn.id): blockingCall(vm, fn, own, n - fn.skipped, pc, value, act)
           else: plainCall(vm, fn.id, own, n - fn.skipped, pc, value)
+  if vm.m.faults.armed: vm.m.faults.armed = false
   if f.failed:
     discard stop(vm, pc, f)
     return Fail
@@ -1806,11 +1888,23 @@ proc exec(vm: var Vm): Outcome =
       track vm.m.mem, q
       if i.k == 1'u8: vm.m.mem.event = copiedEvent(q.prov, nilPointer())
       noteEvent pc
+    of OpLend:
+      let v = r[int(i.a)]
+      if v.init:
+        if wantsFree(vm.m.mem.loans): forgetLoans vm.m.mem, allRoots(vm, true)
+        let q = lend(vm.m.mem, toPointer(v), int(i.imm), LoanKind(i.k), Site(i.c))
+        if q.prov != v.prov:
+          r[int(i.a)] = toScalar(q)
+          r[int(i.b)] = toScalar(q)
     of OpTemp:
       if r[int(i.a)].prov == NoAlloc: r[int(i.a)] = newVariable(vm, int(i.imm))
     of OpRelease:
       releaseSlots vm, r, i.b, i.c, userSite(vm.m, p, pc)
       noRaced
+    of OpLenStored:
+      let q = address(i.a, i.imm)
+      if i.k == 0'u8: seqLenChanged vm.m.mem, q, int(i.c)
+      else: stringLenChanged vm.m.mem, q, int(i.c), int(i.x)
     of OpChunkSize:
       let q = address(i.b, 0'i64)
       var n = 0
@@ -1864,6 +1958,8 @@ proc exec(vm: var Vm): Outcome =
         switchThread
       check lockCall(vm, pc, LockEvent(int(i.imm)), r[int(i.b)], r[int(i.a)])
     of OpIntrinsic: runIntrinsic IntrinsicOp(i.a)
+    of OpCount:
+      countRefs vm, CountOp(int(i.imm)), (if i.b >= 0'i32: r[int(i.b)] else: unset()), pc
     of OpTestHooks:
       goOnAt vm, pc + 1
       let tested = testHooks(vm, int(i.imm), r[0])
@@ -1959,7 +2055,7 @@ proc eventText(m: Machine; p: ProcPtr; pc: int; e: BlockEvent): string =
   of NoEvent, Written, Copied: result = ""
   of Allocated: result = "allocated"
   of Freed: result = "freed"
-  of Made, FirstRead, Filled: result = ""
+  of Made, FirstRead, Filled, Intruded: result = ""
   of Stored:
     result = ""
     let file = p.positions[positionIndex(m, p, pc)].pos.file
@@ -2066,6 +2162,131 @@ proc userFrame(vm: Vm; pc: int): int =
 proc frameLine(vm: Vm; frame, pc: int): int =
   ## The instruction that the frame is at.
   if frame == vm.frames.len - 1: pc else: max(vm.frames[frame].pc - 1, 0)
+
+proc isManualCount(vm: var Vm; pc, user: int; site: int32): bool =
+  ## The change of a count comes from `GC_ref` or `GC_unref`. An inlined call may have lost its position in refops.nim,
+  ## so the line of the program is read too, once.
+  const File = "/std/system/refops.nim"
+  for i in countdown(vm.frames.len - 2, user):
+    let p = vm.frames[i].p
+    let at = positionIndex(vm.m, p, frameLine(vm, i, pc))
+    if p.positions[at].pos.file.endsWith(File): return true
+    var k = p.positions[at].inlined
+    while k >= 0'i32:
+      if posOf(vm.m.prog, p.inlinedCalls[int(k)].place).file.endsWith(File): return true
+      k = p.inlinedCalls[int(k)].outer
+  if not knowsLine(vm.refCosts, site):
+    let p = vm.frames[user].p
+    var line = ""
+    let found = sourceLine(p.positions[positionIndex(vm.m, p, frameLine(vm, user, pc))].userPos, line)
+    noteLine vm.refCosts, site, found and (line.contains("GC_ref") or line.contains("GC_unref"))
+  result = isManualLine(vm.refCosts, site)
+
+proc ownerIndex(vm: var Vm; p: ProcPtr): int32 =
+  ownerOf(vm.refCosts, cast[int](p), (if p.name == ModuleInit: "" else: p.name), posOf(vm.m.prog, p.decl))
+
+proc valueIn(vm: var Vm; p: ProcPtr; pc: int; reg: int32): int32 =
+  ## The instruction of `p` that put into a register what `reg` holds in front of the instruction `pc`, found through
+  ## moves. A parameter of `p` is `FirstParam` minus its number.
+  let who = ownerIndex(vm, p)
+  result = valueAt(vm.refCosts, who, pc, reg)
+  if result != NotAsked: return
+  result = UnknownValue
+  var r = reg
+  var at = pc
+  for _ in 1 .. 50:
+    let d = definition(vm.m, p, at, r)
+    if d == Unclear: break
+    if d == AtStart:
+      if int(r) < p.sig.params.len: result = FirstParam - r
+      break
+    let i = p.code[d]
+    if i.op notin Moves and (i.op != OpLea or i.imm != 0'i64):
+      result = int32(d)
+      break
+    r = i.b
+    at = d
+  keepValue vm.refCosts, who, pc, reg, result
+
+proc copyValue(vm: var Vm; frame: var int): int32 =
+  ## The `=dup` of a `ref` returns its parameter with one more count. So an increment in this proc also counts the
+  ## result of the call, a value of the caller at `frame`.
+  result = UnknownValue
+  frame = vm.frames.len - 2
+  let p = vm.frames[frame].p
+  let at = callPc(vm.frames[frame])
+  if frame == 0 or not p.name.startsWith("=dup") or valueIn(vm, p, at, p.code[at].b) != FirstParam: return
+  let caller = vm.frames[frame - 1]
+  let call = caller.p.code[callPc(caller)]
+  if call.op in {OpCall, OpCallReady} and call.c >= 0'i32 and caller.base + int(call.b) == vm.frames[frame].base:
+    dec frame
+    result = int32(callPc(caller))
+
+proc countedValue(vm: var Vm; user: int; frame: var int; param: var int32): int32 =
+  ## The value whose count the proc on top changes, and the frame of the proc that made it. A parameter is followed
+  ## into the caller. `param` is set if it is one of the proc at `user`.
+  const Depth = 8
+  frame = vm.frames.len - 2
+  var at = callPc(vm.frames[frame])
+  var r = vm.frames[frame].p.code[at].b
+  result = UnknownValue
+  for hop in 1 .. Depth:
+    result = valueIn(vm, vm.frames[frame].p, at, r)
+    if result > FirstParam or frame == 0 or hop == Depth: return
+    let index = FirstParam - result
+    let caller = vm.frames[frame - 1]
+    let call = caller.p.code[callPc(caller)]
+    if call.op notin {OpCall, OpCallReady, OpCallPtr} or caller.base + int(call.b) != vm.frames[frame].base: return
+    if frame == user: param = paramId(vm.refCosts, ownerIndex(vm, vm.frames[frame].p), index)
+    dec frame
+    at = callPc(caller)
+    r = call.b + index
+
+proc countRefs(vm: var Vm; op: CountOp; address: Scalar; pc: int) {.noinline.} =
+  ## For `--costs`: a call begins, or the proc that runs now changes the count of the object at `address`. The change
+  ## belongs to the innermost proc of the program and to its line.
+  let me = vm.threads.current
+  if op == CallBegins:
+    entered vm.refCosts, me, vm.frames.len - 1
+    return
+  if op == CountUnknown:
+    vm.refCosts.unknown = true
+    return
+  var before = 0'i64
+  let number = if address.init: refCount(vm.m.mem, settled(vm.m.mem, toPointer(address)), before) else: 0
+  if number == 0 or (op == CountDownOwned and before != 0'i64): return     # `arcDec` follows if others refer to it
+  let user = userFrame(vm, pc)
+  let p = vm.frames[user].p
+  let site = int32(userSite(vm.m, p, frameLine(vm, user, pc)))
+  let who = ownerIndex(vm, p)
+  var value = UnknownValue
+  var frame = user
+  var param = -1'i32
+  var copyFrame = user
+  var copy = UnknownValue
+  if vm.frames.len >= 2 and not isManualCount(vm, pc, user, site):
+    value = countedValue(vm, user, frame, param)
+    if op == CountUp: copy = copyValue(vm, copyFrame)
+  let call = callAt(vm.refCosts, me, frame)
+  if op == CountUp:
+    incremented vm.refCosts, int32(number), site, who, before, param,
+      [Counted(call: call, value: value), Counted(call: callAt(vm.refCosts, me, copyFrame), value: copy)]
+  else: decremented vm.refCosts, int32(number), site, who, before, Counted(call: call, value: value)
+
+proc refLines(vm: Vm): seq[(SrcPos, RefCounts)] =
+  result = @[]
+  for i in 0 ..< vm.refCosts.sites.len:
+    let counts = vm.refCosts.sites[i]
+    if counts.incs > 0 or counts.decs > 0: result.add (sitePos(vm.m.mem, Site(i)), counts)
+
+proc refParams(vm: Vm): seq[ParamRow] =
+  ## The parameters that cancelled increments came through.
+  result = @[]
+  for one in vm.refCosts.params:
+    if one.cancels > 0:
+      let p = cast[ProcPtr](vm.refCosts.ownerKeys[int(one.owner)])
+      result.add ParamRow(name: paramName(vm.m, p.decl, int(one.index)),
+                          owner: vm.refCosts.ownerNames[int(one.owner)], cancels: one.cancels)
 
 proc countEvent(vm: var Vm; pc: int; e: BlockEvent) =
   ## For `--costs`. To count references and to release a block is no use of its contents.
@@ -2248,11 +2469,15 @@ proc keepWrite(vm: var Vm; site: Site; line: string) =
   vm.writes[at].last.add line
 
 proc showEvent(vm: var Vm; pc: int) {.noinline.} =
-  ## Something happened to the tracked block or variable, or to any block for `--costs`.
+  ## Something happened to the tracked block or variable, to any block for `--costs`, or to the location of a parameter
+  ## for `--exclusive`.
   const Depth = 40         ## most of the frames may be in the standard library
   let e = vm.m.mem.event
   vm.m.mem.event.kind = NoEvent
   if vm.frames.len == 0: return
+  if e.kind == Intruded:
+    setChanged vm.m.mem.loans, int32(heapSite(vm, pc))
+    return
   if e.kind in {Made, FirstRead}:
     countEvent vm, pc, e
     return
@@ -2314,6 +2539,11 @@ proc foundKey(vm: Vm): uint64 =
   result = errorKey(vm.failure.kind, [inner.positions[positionIndex(vm.m, inner, max(vm.frames[n-1].pc - 1, 0))].pos,
                                       outer.p.positions[positionIndex(vm.m, outer.p, max(outer.pc - 1, 0))].userPos])
 
+proc isInStack(stack: seq[Place]; pos: SrcPos): bool =
+  result = false
+  for place in stack:
+    if place.pos.line == pos.line and place.pos.file == pos.file: return true
+
 proc makeReport(vm: Vm): Report {.noinline.} =
   if vm.m.traced:   # the report reads the instructions
     for i in 0 ..< vm.m.procs.len: untrace vm.m.procs[i]
@@ -2333,12 +2563,20 @@ proc makeReport(vm: Vm): Report {.noinline.} =
     let i = vm.frames.len - 1
     let p = vm.frames[i].p
     if countsReferences(p.positions[positionIndex(vm.m, p, callPc(vm.frames[i]))].pos.file): r.help = CountHelp
+  if f.kind == OutOfBounds and f.msg.endsWith(UnusedRoom): r.help = CapacityHelp
   if f.kind == LockOrder: addCircle vm, r
   if f.kind == Deadlock: addAbandoned vm, r
   if f.kind == LockKept: addHeld vm, r, me, vm.heldAtEnd
   if f.kind == DataRace:
     r.other = accessName(vm)
     r.otherPos = sitePos(vm.m.mem, vm.other.site)
+  if f.kind == ChangedParam:
+    let change = Site(changedAt(vm.m.mem.loans))
+    if change != NoSite: r.other = "other write"
+    r.otherPos = sitePos(vm.m.mem, change)
+    for caller in callersOf(vm.m.mem, change):
+      if not isInStack(r.stack, caller): r.steps.add Step(text: "in the call", pos: caller)
+    r.heapBlock = 0
   if r.place == trackedPlace(vm) or "block " & r.place == trackedPlace(vm): r.place = ""
   r.showsHistory = r.heapBlock > 0 and r.heapBlock == shownHistory(vm.opts)
   addCreator vm, r
@@ -2417,7 +2655,8 @@ proc lostText(counted: int): string =
   "counts " & plural(counted, "reference") & ", but " &
     (if counted == 1: "it does not exist any more" else: "none of them exists any more")
 
-proc leakReport(m: Machine; g: LeakGroup; tracked: int; pointers: seq[int32]; shift: int): Report =
+proc leakReport(m: Machine; g: LeakGroup; tracked: int; pointers: seq[int32]; shift: int;
+                known: var EnvTypes): Report =
   const ShownBlocks = 6
   result = Report(kind: Leak, msg: "", stack: @[], omitted: 0, origins: @[], steps: @[])
   if g.isCycle:
@@ -2432,7 +2671,10 @@ proc leakReport(m: Machine; g: LeakGroup; tracked: int; pointers: seq[int32]; sh
         step.callers = origin.callers
       result.steps.add step
     result.omittedSteps = g.count - shown
-    result.help = CycleHelp
+    result.capture = captureNote(m, known, g.markedWay)
+    result.help = if result.capture.heapBlock == 0: CycleHelp
+                  elif result.capture.holderBlock == result.capture.heapBlock: OwnClosureHelp
+                  else: ClosureHelp
     result.msg = if g.count == 1: "heap block of " & plural(g.bytes, "byte") & " refers to itself and is not reachable"
                  else: plural(g.count, "heap block") & ", " & plural(g.bytes, "byte") &
                        " in total, refer to each other and are not reachable"
@@ -2478,25 +2720,31 @@ proc addIntended(m: Machine; lost: seq[AllocId]; roots: var seq[Pointer]) =
       roots.add Pointer(address: base, prov: id)
 
 proc printLeaks(vm: var Vm; lost: seq[AllocId]) =
-  let groups = groupLeaks(vm.m.mem, lost, vm.endedVars)
+  var environments: seq[AllocId] = @[]
+  var known = initTable[int32, SymId]()
+  for id in lost:
+    if isEnvironment(vm.m, known, id): environments.add id
+  let groups = groupLeaks(vm.m.mem, lost, vm.endedVars, environments)
   let shown = if vm.opts.style.json: groups.len else: min(groups.len, 20)
   let pointers = countPointers(vm.m.mem)
   let shift = countShift(vm.m)
-  for i in 0 ..< shown: print leakReport(vm.m, groups[i], shownHistory(vm.opts), pointers, shift), vm.opts.style
+  for i in 0 ..< shown: print leakReport(vm.m, groups[i], shownHistory(vm.opts), pointers, shift, known), vm.opts.style
   if groups.len > shown: writeMessage "lengi: ... and " & plural(groups.len - shown, "more leak") & "\n"
 
-proc allRoots(vm: Vm): seq[Pointer] =
-  ## Everything that the program can use without a pointer in memory.
+proc allRoots(vm: Vm; stopped: bool): seq[Pointer] =
+  ## Everything that the program can use without a pointer in memory. `stopped`: the program did not come to its end,
+  ## so the thread on top can be anywhere, and the result of an ended thread can still be asked for.
   var roots: seq[Pointer] = @[]
   for i in 0 ..< vm.m.globalIds.len: roots.add vm.m.globalIds[i]
   for i in 0 ..< vm.threads.list.len:
     for k in 0 ..< vm.threads.list[i].tls.len: roots.add vm.threads.list[i].tls[k]
-    if i == vm.threads.current: addRoots vm.frames, vm.regs, true, roots
+    if stopped and vm.threads.list[i].result.prov != NoAlloc: roots.add toPointer(vm.threads.list[i].result)
+    if i == vm.threads.current: addRoots vm.frames, vm.regs, not stopped, roots
     elif not isEnded(vm.threads, i): addRoots vm.stacks[i].frames, vm.stacks[i].regs, false, roots
   result = roots
 
-proc reportLeaks(vm: var Vm): bool =
-  var roots = allRoots(vm)
+proc reportLeaks(vm: var Vm; stopped = false): bool =
+  var roots = allRoots(vm, stopped)
   let all = lostBlocks(vm.m, roots)
   let known = roots.len
   addIntended vm.m, all, roots
@@ -2505,8 +2753,23 @@ proc reportLeaks(vm: var Vm): bool =
   let b = vm.opts.batch
   if result and b != nil: noteFound b, errorKey(Leak, [allocatedAt(vm.m.mem, lost[0])])
   if result: printLeaks vm, lost
+  if result and stopped: printStopped vm.opts.style
   if roots.len > known:
     printIntended all.len - lost.len, totalSize(vm.m, all) - totalSize(vm.m, lost), vm.opts.style
+
+proc stoppedAnywhere(vm: Vm; last: Outcome): bool =
+  ## By a signal or by `--max-steps`, in a run of its own that tests no hooks. The leak check is possible there.
+  let limit = last == Failed and vm.failure.kind == StepLimit
+  result = (last == Stopped or limit) and vm.opts.batch == nil and not vm.ordered and not vm.test.runs and
+    not vm.test.failed
+
+proc printUnchecked(vm: Vm) =
+  ## The procs with the pragma `noAlloc` that never ran as procs of their own.
+  var names: seq[string] = @[]
+  let left = vm.m.noAllocs
+  for symbol in left: names.add shortName(symbol)
+  sort names
+  printNoAllocUnchecked names, vm.opts.style
 
 proc reportAbandoned(vm: Vm): bool =
   ## The first lock that nobody released after its thread had ended.
@@ -2564,7 +2827,7 @@ proc showLost(vm: var Vm; number: int) =
 proc showKeepers(vm: var Vm; number: int) =
   ## The tracked block is still there at the end.
   const Shown = 10
-  let way = wayTo(vm.m.mem, allRoots(vm), blockOf(vm.m.mem, number))
+  let way = wayTo(vm.m.mem, allRoots(vm, false), blockOf(vm.m.mem, number))
   var s = "lengi: block " & $number & " was not freed"
   if way.len == 0: s.add ", the program cannot reach it any more\n"
   elif way.len == 1: s.add ", a running proc has a pointer to it\n"
@@ -2650,15 +2913,22 @@ proc newVm(prog: Program; opts: Options; regs: Regs): Vm =
               steps: 0'i64, stopAt: 0'i64, failure: ok(), unset: NoSite, threads: initThreads(opts.seed, opts.orders),
               stacks: @[Stack(frames: noFrames(), regs: nil)], spareStacks: @[], stopped: @[],
               regCount: RegCount, family: initFamily(), signals: initSignals(), forkedAt: noPos(), fixed: 0,
-              pauseNow: false, atomicNow: false, watch: false, raced: ok(), writes: @[],
+              pauseNow: false, atomicNow: false, watch: false, raced: ok(), writes: @[], refCosts: initRefCosts(),
               other: default(Access), abandoned: @[], heldAtEnd: default(HeldLock), test: default(HookTest),
               endedVars: initTable[int, int](),
               stoppedBy: 0'i32, refCalls: noCalls(), unrefCalls: noCalls(), unclearCalls: false, releasedLast: false,
               failedCheck: default(Report), divided: false,
               ordered: opts.orders.mode != Off, quiet: 0, quietProc: nil, parked: -1)
-  result.m.clearsAll = opts.leaks
+  result.m.clearsAll = opts.leaks or opts.exclusive or tracks(opts.track)   # all of them look for pointers in registers
+  result.m.noAllocs = noAllocProcs(prog.dir & "/../..")
+  result.m.countsRefs = opts.costs
   result.m.hookChecks.on = opts.hooks
+  if opts.exclusive:
+    result.m.mem.loans.on = true
+    result.m.varParams = varParams(prog.dir & "/../..")
   if opts.maxHeap > 0: result.m.heapRoom = opts.maxHeap * 1024 * 1024
+  result.m.faults = opts.faults
+  if opts.faults.on and result.m.heapRoom < 0: result.m.heapRoom = high(int) div 2    # `heapAlloc` asks with a limit
 
 proc checkThreads(vm: var Vm): Outcome =
   ## The main thread has returned, which stops all other threads wherever they are.
@@ -2758,6 +3028,30 @@ proc endProcess(vm: var Vm; ending: Ending): Ending =
   if vm.opts.restart.isAgain and result.finding != NothingFound: noteForStarter ord(result.finding)
   finish vm.family
 
+proc failedPlace(vm: Vm; site: Site): string =
+  var origins: seq[Origin] = @[]
+  addOrigin vm.m.mem, Allocated, site, origins
+  if origins.len == 0: return "?"
+  result = show(origins[0].pos)
+  for i in 0 ..< origins[0].callers.len:
+    result.add (if i == 0: ", called from " else: " and ") & show(origins[0].callers[i])
+
+proc failedLine(vm: Vm; c: Counter; what, done: string): string =
+  result = "lengi: " & what & " " & $c.failAt
+  if c.failed == 0: return result & " was not reached, the program made " & plural(c.seen, what) & "\n"
+  if c.failed > 1: result.add " and the " & $(c.failed - 1) & " after it"
+  result.add " " & done & (if c.failed > 1: ", the first at " else: " at ") & failedPlace(vm, Site(c.site)) & "\n"
+
+proc endFaults(vm: Vm) =
+  ## Says which call failed on purpose, for the reader of a report and for the search that made this run.
+  noteSteps vm.m.faults, vm.steps
+  let allocs = vm.m.faults.allocs
+  let calls = vm.m.faults.calls
+  if allocs.failAt > 0: writeMessage failedLine(vm, allocs, "allocation", "returned nil")
+  if calls.failAt > 0:
+    let f = CFn(calls.what)
+    writeMessage failedLine(vm, calls, "call", "failed, " & $f & " with errno " & $errorOf(f))
+
 proc run*(prog: Program; args: seq[string]; opts: Options): Ending =
   let regs = cMalloc(RegCount * sizeof(Scalar))
   if regs == nil:
@@ -2795,14 +3089,20 @@ proc run*(prog: Program; args: seq[string]; opts: Options): Ending =
   let abandoned = last in {Done, Exited} and reportAbandoned(vm)
   if abandoned: result = endingWith(ErrorFound)
   if tracks(opts.track): endHistory vm, last
-  if last in {Done, Exited} and not abandoned and opts.leaks and reportLeaks(vm): result = endingWith(LeaksFound)
+  if opts.leaks and not abandoned:
+    if last in {Done, Exited}:
+      if reportLeaks(vm): result = endingWith(LeaksFound)
+    elif stoppedAnywhere(vm, last): discard reportLeaks(vm, stopped = true)
   if opts.hooks and not (vm.family.isChild or vm.test.failed): printTested vm.m.hookChecks, opts.style
-  if opts.costs and not vm.family.isChild: printCosts costs(vm.m.mem), opts.style
+  if last in {Done, Exited} and vm.m.noAllocs.len > 0 and not vm.family.isChild: printUnchecked vm
+  if opts.costs and not vm.family.isChild:
+    printCosts costs(vm.m.mem), refLines(vm), refParams(vm), vm.refCosts, opts.style
   if last == Stopped:
     flushPrinted vm.host
     flushFiles()
     if not vm.family.isChild: finish vm.family
     endBy vm.stoppedBy
+  if vm.m.faults.on: endFaults vm
   leaveStops vm.signals
   result = endProcess(vm, result)
   if own != nil: endRun own, result.code, result.finding, vm.m.heapRefused

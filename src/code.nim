@@ -4,8 +4,8 @@
 ## 0 or 1, floats are their IEEE bits. Aggregates and variables with a taken address live in the simulated memory, their
 ## registers hold the address.
 
-import std / tables
-import values, memory, modules, layout, hooks
+import std / [tables, sets]
+import values, memory, modules, layout, hooks, faults
 
 type
   TyKind* = enum
@@ -70,6 +70,11 @@ type
     OpChunkSize     ## a = the `size` the allocator would keep for the heap block at b, see `chunkSize` in lower.nim
     OpTraced        ## the jump, `case` or comparison in k, or two strings at b and c for OpNop. Noted for `lengi fuzz`
     OpTestHooks     ## the proc is the `=destroy` of hookChecks.types[imm]
+    OpLend          ## the parameter a gets a loan of imm bytes, `LoanKind` in k, `Site` in c. It ends with slot b
+    OpLenStored     ## the length of a `seq` was stored at a + imm, its items have c bytes. With 1 in k: that of a long
+                    ## `string`, whose characters begin c bytes behind it. The library always reads x of them
+    OpCount         ## for `--costs`, at the start of a proc: its call begins, or it changes the count of the `ref`
+                    ## object at b. imm is a `CountOp`
     OpUnsupported   ## messages[imm]
 
   FloatOp* = enum
@@ -158,8 +163,12 @@ type
     nregs*: int32
     clearLo*, clearHi*: int32  ## the registers that lose their old value when the proc is called
     address*: Pointer        ## when the address of the proc was taken
+    noAlloc*: bool           ## has the pragma of this name
   Proc* = ref ProcObj
   ProcPtr* = ptr ProcObj     ## of a proc in `procs`, without reference counting
+
+  CountOp* = enum
+    CallBegins, CountUp, CountDown, CountDownOwned, CountUnknown
 
   HeapOp* = enum
     HeapAlloc, HeapAlloc0, HeapRealloc, HeapFree, HeapSize
@@ -177,16 +186,21 @@ type
     mem*: Memory
     heapRoom*: int           ## bytes that the program may still allocate, -1 without a limit
     heapRefused*: bool         ## the program wanted more
+    faults*: Faults            ## calls that fail on purpose
     procs*: seq[Proc]
     procIds*: Table[SymId, int32]
+    noAllocs*: HashSet[string]   ## symbols of the procs with the pragma `noAlloc` that have not run yet
+    noAllocRuns*: int        ## how many of them have run, so heap calls are checked
     procOfAlloc*: Table[int32, int32]
     globals*: Table[SymId, GlobalVar]
     globalIds*: seq[Pointer]    ## the memory of all globals
     environ*: Pointer          ## the C variable of this name
     traced*: bool              ## branches and comparisons are noted, see `OpTraced`
-    clearsAll*: bool           ## for `--leaks`: no register keeps the value of an earlier call
+    clearsAll*: bool           ## no register keeps the value of an earlier call, see `allRoots` in eval.nim
+    countsRefs*: bool          ## for `--costs`: procs begin with `OpCount`
     hooks*: HookMap            ## for `--costs`
     hookChecks*: HookChecks    ## for `--hooks`
+    varParams*: HashSet[string]    ## for `--exclusive`, see varparams.nim
     streams*: array[3, Pointer]    ## the `FILE` of stdin, stdout and stderr, made for a C file that mentions them
     streamVars*: array[3, Pointer]
     notesTouches*: bool        ## fill `touches`
@@ -250,13 +264,16 @@ proc instr*(op: Op; a, b, c: int32; imm: int64 = 0'i64; k = 0'u8; x = 0'i16): In
   Instr(op: op, k: k, x: x, a: a, b: b, c: c, imm: imm)
 
 proc newMachine*(prog: Program; seed: int): Machine =
-  Machine(prog: prog, layout: initLayout(prog), mem: initMemory(seed), heapRoom: -1, heapRefused: false, procs: @[],
+  Machine(prog: prog, layout: initLayout(prog), mem: initMemory(seed), heapRoom: -1, heapRefused: false,
+          faults: noFaults(), procs: @[],
           procIds: initTable[SymId, int32](), globalIds: @[], environ: nilPointer(), traced: false,
-          clearsAll: false, hooks: initHookMap(), hookChecks: initHookChecks(),
+          clearsAll: false, countsRefs: false, hooks: initHookMap(), hookChecks: initHookChecks(),
+          varParams: initHashSet[string](),
           streams: [nilPointer(), nilPointer(), nilPointer()], streamVars: [nilPointer(), nilPointer(), nilPointer()],
           notesTouches: false, touches: @[], trackName: "",
           procOfAlloc: initTable[int32, int32](),
           globals: initTable[SymId, GlobalVar](), threadVars: @[], strings: initTable[string, Pointer](),
           consts: @[], vars: @[], sigs: @[], tables: @[],
           valid: @[ValidValues(lo: 0'i64, hi: 1'i64, list: @[], name: "bool")], validOf: initTable[int, int32](),
-          messages: @[], pending: @[], errv: nilPointer(), fromLib: @[])
+          messages: @[], pending: @[], errv: nilPointer(), fromLib: @[], noAllocs: initHashSet[string](),
+          noAllocRuns: 0)

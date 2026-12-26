@@ -5,7 +5,9 @@
 ## from a file that is newer than what was made of it. So this module changes two of the files:
 ##
 ## 1. `*.s.nif`, the checked source of a module: every hook gets the pragma `noinline`. An index at the end of the file
-##    has the places of the declarations, so none of them may move: white space inside of the hook gives the room.
+##    has the places of the declarations, also of the type variables of a generic proc and of what is declared in a proc
+##    and has a name of its own in the module. None of them may move, so white space between the two that are next to
+##    the pragma gives the room.
 ## 2. `*.x.nif`, the lowered module: the hooks become roots, the procs that are kept without a caller. The list of the
 ##    roots is at the start, so the place of the index and that of the first declaration change by its growth.
 
@@ -16,21 +18,21 @@ const
   Hooks = ["=destroy", "=wasMoved", "=dup", "=copy", "=sink"]
   Space = {' ', '\n'}
 
-proc skipSpace(s: string; at: int): int =
+proc skipSpace*(s: string; at: int): int =
   result = at
   while result < s.len and s[result] in Space: inc result
 
-proc skipText(s: string; at: int): int =
+proc skipText*(s: string; at: int): int =
   ## Behind a string or a character. Quotes in it are escaped with a number.
   result = at + 1
   while result < s.len and s[result] != s[at]: inc result
   inc result
 
-proc skipAtom(s: string; at: int): int =
+proc skipAtom*(s: string; at: int): int =
   result = if s[at] in {'"', '\''}: skipText(s, at) else: at
   while result < s.len and s[result] notin Space + {'(', ')', '"', '\''}: inc result
 
-proc skipNode(s: string; at: int): int =
+proc skipNode*(s: string; at: int): int =
   ## Behind the next node.
   result = skipSpace(s, at)
   if result >= s.len: return
@@ -72,7 +74,31 @@ proc withoutSpace(s: string; need: int; left: var int): string =
       result.add s[i]
       inc i
 
-proc keepHook(s: string; start, name: int): string =
+proc isIndexed(s: string; at: int): bool =
+  ## At a `(`. The names of other declarations, such as `x.0`, have one dot.
+  let name = skipSpace(s, skipAtom(s, at + 1))
+  if name >= s.len or s[name] != ':': return false
+  var dots = 0
+  for i in name ..< skipAtom(s, name): dots += ord(s[i] == '.')
+  result = dots > 1
+
+proc movable(s: string; at, first, last: int; before, behind: var int) =
+  ## The part around `at` that has no declaration of the index. All of them must keep their places.
+  before = skipAtom(s, first + 1)
+  behind = last
+  var i = before
+  while i < last:
+    if s[i] in {'"', '\''}: i = skipText(s, i)
+    else:
+      if s[i] == '(' and isIndexed(s, i):
+        if i >= at:
+          behind = i
+          while s[behind-1] in Space: dec behind     # the index has the place in front of the white space
+          return
+        before = skipAtom(s, i + 1)
+      inc i
+
+proc keepHook*(s: string; start, name: int): string =
   ## The proc at `start` with the pragma and the same length, or "" if it has one or there is no room.
   let stop = skipNode(s, start)
   var at = skipAtom(s, name)
@@ -81,14 +107,17 @@ proc keepHook(s: string; start, name: int): string =
   let behind = skipNode(s, at)
   if at >= stop or s.substr(at, behind - 1).contains(Pragma.substr(0, Pragma.len - 2)): return ""
   var changed = ""
-  if s[at] == '.': changed = "(pragmas" & Pragma & ")"
+  if s[at] == '.': changed = "(pragmas" & s.substr(at + 1, behind - 1) & Pragma & ")"
   else:
     let first = skipAtom(s, at + 1)
     changed = s.substr(at, first - 1) & Pragma & s.substr(first, behind - 1)
+  var first, last = 0
+  movable s, behind, start, stop, first, last
+  if first > at: return ""
   var left = 0
-  let whole = s.substr(start, at - 1) & changed & s.substr(behind, stop - 1)
-  result = withoutSpace(whole, whole.len - (stop - start), left)
-  if left > 0: result = ""
+  let whole = s.substr(first, at - 1) & changed & s.substr(behind, last - 1)
+  let part = withoutSpace(whole, whole.len - (last - first), left)
+  result = if left > 0: "" else: s.substr(start, first - 1) & part & s.substr(last, stop - 1)
 
 proc noInline(s: var string): bool =
   ## Step 1.

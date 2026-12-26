@@ -9,6 +9,7 @@ import values, memory
 type
   LeakGroup* = object
     blocks*: seq[AllocId]   ## one block, or a shortest way around the cycle from its first block
+    markedWay*: seq[AllocId]   ## the same from the first marked block of the cycle, empty if it has none
     isCycle*: bool
     count*, bytes*: int     ## of the block or of all blocks in the cycle
     behind*, behindBytes*: int   ## the other blocks that can be reached from there and are in no group before
@@ -135,22 +136,37 @@ proc origin(m: Memory; g: LeakGroup): string =
   result = $g.isCycle & " " & $g.count & " " & $g.threadVar
   for id in g.blocks: result.add " " & $int32(allocationSite(m, id))
 
-proc groupLeaks*(m: var Memory; lost: seq[AllocId]; threadVars: Table[int, int]): seq[LeakGroup] =
+proc firstMarked(g: Graph; marked: seq[AllocId]): Table[int, int] =
+  ## By component: its first node that is marked.
+  result = initTable[int, int]()
+  var isMarked = initTable[int32, bool]()
+  for id in marked: isMarked[int32(id)] = true
+  for node in 0 ..< g.ids.len:
+    if isMarked.hasKey(int32(g.ids[node])) and not result.hasKey(g.componentOf[node]):
+      result[g.componentOf[node]] = node
+
+proc groupLeaks*(m: var Memory; lost: seq[AllocId]; threadVars: Table[int, int];
+                 marked: seq[AllocId] = @[]): seq[LeakGroup] =
   ## In the order of the first allocation. Each block is counted in one group. `threadVars` has the variables that ended
-  ## with their thread, by the number of the block.
+  ## with their thread, by the number of the block. `marked` are lost blocks that a report of a cycle should start from.
   var g = initGraph(m, lost)
   findComponents g
   classify g
+  let markedIn = firstMarked(g, marked)
   var counted = newSeq[bool](lost.len)
   var firstOf = initTable[string, int]()
   result = @[]
   for node in 0 ..< lost.len:
     let component = g.componentOf[node]
     if counted[node] or g.hasOwner[component] and not g.isCycle[component]: continue
-    var group = LeakGroup(blocks: @[], isCycle: g.isCycle[component], count: 0, bytes: 0, behind: 0, behindBytes: 0,
-                          threadVar: threadVars.getOrDefault(blockNumber(m, g.ids[node]), -1), more: 0, moreBytes: 0)
+    var group = LeakGroup(blocks: @[], markedWay: @[], isCycle: g.isCycle[component], count: 0, bytes: 0, behind: 0,
+                          behindBytes: 0, threadVar: threadVars.getOrDefault(blockNumber(m, g.ids[node]), -1),
+                          more: 0, moreBytes: 0)
     if group.isCycle:
       for step in wayAround(g, node): group.blocks.add g.ids[step]
+      let start = markedIn.getOrDefault(component, -1)
+      if start >= 0:
+        for step in wayAround(g, start): group.markedWay.add g.ids[step]
     else: group.blocks.add g.ids[node]
     collect g, node, counted, group
     let key = origin(m, group)

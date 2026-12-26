@@ -73,7 +73,7 @@ proc reads(i: Instr; r: int32): bool =
      OpAddI, OpSubI, OpMulI, OpAndI, OpOrI, OpXorI, OpShlI, OpShrSI, OpShrUI, OpDivSI, OpDivUI, OpModSI, OpModUI,
      OpNot, OpNeg, OpNotBool, OpFloatConv, OpJTrue, OpJFalse,
      OpJEqI, OpJNeI, OpJLtSI, OpJLeSI, OpJGtSI, OpJGeSI, OpJLtUI, OpJLeUI, OpJGtUI, OpJGeUI,
-     OpSwitch, OpLoad8, OpLoadU, OpLoadS, OpLoadValid, OpLoadBits, OpLea, OpBound, OpRet: i.b == r
+     OpSwitch, OpLoad8, OpLoadU, OpLoadS, OpLoadValid, OpLoadBits, OpLea, OpBound, OpRet, OpCount: i.b == r
   of OpStoreI, OpZero: i.a == r
   of OpStore, OpStoreBits, OpCopy: i.a == r or i.b == r
   of OpCall, OpCallReady: r >= i.b   # the arguments, above them are the registers of the called proc
@@ -125,7 +125,7 @@ proc removeNops(m: Machine; p: Proc) =
 proc writesOnlyLocals(p: Proc; i: Instr): bool =
   ## Registers and variables of the proc itself. A call may write anything.
   case i.op
-  of OpCall, OpCallReady, OpCallPtr, OpExtern, OpIntrinsic, OpThreadVar, OpLock, OpTestHooks: false
+  of OpCall, OpCallReady, OpCallPtr, OpExtern, OpIntrinsic, OpThreadVar, OpLock, OpTestHooks, OpLend: false
   of OpCopy, OpZero, OpStore, OpStoreI, OpStoreBits: i.a >= p.slotLo and i.a < p.tempHi
   else: true
 

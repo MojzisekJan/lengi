@@ -19,6 +19,7 @@ It is intended for testing code with `ptr`, `addr`, `cast`, `alloc` or custom `=
 - conversions of floats that do not fit into the integer type, and endless recursion
 - memory leaks, with `--leaks`
 - lifetime hooks such as `=destroy` and `=copy` that do not fit together, with `--hooks`
+- parameters whose location changes in another way while the call runs, with `--exclusive`
 
 ## Example
 
@@ -81,6 +82,7 @@ lengi --leaks prog.nim            # report memory leaks too
 lengi --many-seeds:100 prog.nim   # try 100 orders of the threads
 lengi --seed:24 prog.nim          # repeat one of them
 lengi --all-orders prog.nim       # try all orders of the threads of a small program
+lengi --fail-allocs prog.nim      # let each allocation fail in a run of its own
 lengi --sandbox prog.nim          # keep the program from changing files, only on Linux
 lengi --format:json prog.nim      # reports as JSON
 lengi test tests                  # run every tests/t*.nim

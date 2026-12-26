@@ -146,6 +146,15 @@ proc chunkSize(c: var Lower; chunk: Val): Val =
   emit c, OpChunkSize, r, addressReg(c, chunk), int32(4096'i64 - sizes[0]), sizes[1]
   result = regVal(r, tyOf(c.m, c.m.layout.base.intType))
 
+proc lengthKind(c: Lower; t: Cursor; field: SymId): LengthKind =
+  ## Whether the field is `len` of a `seq` or `fullLen` of the block of a long `string`.
+  result = NoLength
+  if cursorIsNil(t) or t.kind != Symbol: return
+  let s = c.m.prog.pool.symString(symId(t, c.m.prog.pool))
+  let f = c.m.prog.pool.symString(field)
+  if s.startsWith("seq.0.") and f.startsWith("len."): result = SeqLength
+  elif s.startsWith("LongString.0.") and s.contains(".sys") and f.startsWith("fullLen."): result = StringLength
+
 proc fieldPlace(obj: Val; t: Ty; offset: int64): Val =
   ## A packed object can be aligned itself while its fields are not.
   var align = min(t.align, obj.align)
@@ -161,6 +170,8 @@ proc field*(c: var Lower; n: Cursor): Val =
   skip k
   let f = symId(k, c.m.prog.pool)
   if isChunk(c, obj.ty.cur) and symName(c.m.prog, f) == "size": return chunkSize(c, obj)
+  c.length = lengthKind(c, obj.ty.cur, f)
+  c.lengthOf = obj.ty.cur
   skip k
   let depth = if k.hasMore and k.kind == IntLit: int(intVal(k)) else: 0
   var info = noField()

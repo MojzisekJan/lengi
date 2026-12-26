@@ -3,7 +3,7 @@
 ## Pointers are simulated, so buffers are copied into host memory for the call and back.
 
 import std / [strutils, tables, syncio]
-import platform, values, memory, code, cnames, messages, transfer, cmath, arithmetic, printf
+import platform, values, memory, code, cnames, messages, transfer, cmath, arithmetic, printf, faults
 
 type
   Mapping = object
@@ -261,10 +261,24 @@ proc unmapMemory(m: Machine; h: var Host; a: Regs): Failure =
       break
   if not result.failed: result = release(m.mem, p, Global, h.site)
 
+proc inLibrary(m: Machine; site: Site): bool =
+  ## An allocation whose place is in the standard library: a module of it starts, or one of its threads runs. Every
+  ## program has these, so they are not counted and never fail on purpose.
+  let i = int(int32(site))
+  while m.faults.fromStart.len <= i: m.faults.fromStart.add 0'i8
+  if m.faults.fromStart[i] == 0'i8:
+    m.faults.fromStart[i] = if libraryPart(sitePos(m.mem, site).file) >= 0: 1'i8 else: 2'i8
+  result = m.faults.fromStart[i] == 1'i8
+
 proc heapAlloc*(m: Machine; size: int; zero: bool; site: Site; dest: var Scalar; align = 16): Failure =
   const RealLimit = 1 shl 40   ## the compiled program gets nil only for blocks beyond anything the machine has
   if m.heapRoom >= 0:
     dest = number(0)
+    if m.faults.armed:
+      m.faults.armed = false
+      if not inLibrary(m, site) and fails(m.faults, FailAlloc):
+        if m.faults.allocs.failed == 1: m.faults.allocs.site = int32(site)
+        return ok()
     if size > m.heapRoom:
       m.heapRefused = true
       return ok()

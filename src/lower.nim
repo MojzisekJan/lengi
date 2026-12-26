@@ -3,7 +3,7 @@
 
 import std / [tables, sets, strutils]
 import platform, values, memory, modules, layout, code, symbols, emitter, expressions, peephole, partial, cfiles
-import hookcheck
+import hookcheck, exclusive
 
 proc stmt(c: var Lower; n: Cursor)
 
@@ -93,6 +93,8 @@ proc variable(c: var Lower; n: Cursor) =
   let next = c.next
   if isInferred: assignValue c, v, inferredValue
   else: setFirstValue c, v, d.value, s, n
+  if d.value.exprKind == AddrC and unpar(sub(d.value)).exprKind == DotC and c.length != NoLength:
+    c.lengths[s] = (c.length, c.lengthOf)
   c.next = next
 
 proc assignObject(c: var Lower; lhs, rhs: Cursor) =
@@ -116,6 +118,50 @@ proc assignObject(c: var Lower; lhs, rhs: Cursor) =
     let v = constructed(c, rhs)
     copyAgg c, place(c, lhs), v
 
+const AlwaysRead = 7   ## `AlwaysAvail` of stringimpl.nim: the library copies so many characters of any long string
+
+proc isFrom(c: Lower; n: Cursor; file: string): bool = posOf(c.m.prog, n).file.endsWith(file)
+
+proc isNamed(c: Lower; f: FieldInfo; name: string): bool = c.m.prog.pool.symString(f.sym).startsWith(name)
+
+proc emptiesMoved(c: Lower; n: Cursor): bool =
+  ## The statement behind `n` stores into `data` of a `seq`. Then both are `=wasMoved`, and the buffer has another
+  ## owner whose length still holds.
+  var k = n
+  skip k
+  if k.stmtKind != AsgnS: return false
+  let lhs = unpar(sub(k))
+  result = lhs.exprKind == DotC and second(lhs).kind == Symbol and
+    c.m.prog.pool.symString(symId(second(lhs), c.m.prog.pool)).startsWith("data.")
+
+proc lengthStored(c: var Lower; n: Cursor; d: Val; kind: LengthKind; t: Cursor) =
+  ## Behind a store of the library into the length of a `seq` or of a long `string`: the room behind this length in
+  ## the buffer is not in use, see `limit` in memory.nim. A store from any other file means nothing.
+  if d.kind != VMem: return
+  let fields = objectFields(c.m.layout, t)
+  if kind == SeqLength:
+    if fields.len != 2 or not isNamed(c, fields[0], "len.") or not isNamed(c, fields[1], "data.") or
+        fields[1].offset != 8 or not isFrom(c, n, "/system/seqimpl.nim") or emptiesMoved(c, n): return
+    let item = elemType(c.m.layout, fields[1].typ)
+    if cursorIsNil(item): return
+    let size = typeInfo(c.m.layout, item).size
+    if size > 0 and size <= int(high(int32)): emit c, instr(OpLenStored, d.reg, 0'i32, int32(size), d.imm)
+  elif kind == StringLength:
+    if fields.len != 4 or not isNamed(c, fields[0], "fullLen.") or not isNamed(c, fields[3], "data.") or
+        not isFrom(c, n, "/system/stringimpl.nim"): return
+    emit c, instr(OpLenStored, d.reg, 0'i32, int32(fields[3].offset), d.imm, 1'u8, int16(AlwaysRead))
+
+proc lengthOfPlace(c: Lower; lhs: Cursor; t: var Cursor): LengthKind =
+  ## Of the place that was lowered last: the field itself, or what a pointer to it points to.
+  result = NoLength
+  if lhs.exprKind == DotC:
+    result = c.length
+    t = c.lengthOf
+  elif lhs.exprKind == DerefC and sub(lhs).kind == Symbol:
+    let known = c.lengths.getOrDefault(symId(sub(lhs), c.m.prog.pool), (NoLength, default(Cursor)))
+    result = known[0]
+    t = known[1]
+
 proc assign(c: var Lower; n: Cursor) =
   let lhs = unpar(sub(n))
   let rhs = unpar(second(n))
@@ -135,6 +181,9 @@ proc assign(c: var Lower; n: Cursor) =
     let d = place(c, lhs)
     at c, lhs
     assignValue c, d, v
+    var t = default(Cursor)
+    let kind = lengthOfPlace(c, lhs, t)
+    if kind != NoLength: lengthStored c, n, d, kind, t
 
 proc keepOverflow(c: var Lower; n: Cursor) =
   let e = sub(n)
@@ -452,6 +501,20 @@ proc stmt(c: var Lower; n: Cursor) =
   c.user = user
   c.nodeIdx = -1'i32
 
+proc lend(c: var Lower; d: ParamDecl; reg: int32; ty: Ty; n: Cursor) =
+  ## For `--exclusive`.
+  if not c.m.mem.loans.on or ty.kind != TPtr or ty.cur.typeKind != PtrT: return
+  if libraryPart(posOf(c.m.prog, c.node).file) >= 0: return
+  let s = symId(d.name, c.m.prog.pool)
+  let isVar = c.m.varParams.contains(c.m.prog.pool.symString(c.p.sym) & " " & c.m.prog.pool.symString(s))
+  let isValue = not cursorIsNil(findPragma(d.pragmas, ConstrefP))
+  if not (isVar or isValue): return
+  let size = tyOf(c.m, sub(ty.cur)).size
+  if size <= 0'i32 or size > int32(MaxLoan): return
+  let name = newSite(c.m.mem, symName(c.m.prog, s), posOf(c.m.prog, n))
+  emit c, instr(OpLend, reg, c.slot, int32(name), int64(size), uint8(ord(if isVar: VarLoan else: ValueLoan)))
+  inc c.slot
+
 proc parameters(c: var Lower; params: Cursor) =
   if params.kind != TagLit: return
   var k = sub(params)
@@ -467,6 +530,7 @@ proc parameters(c: var Lower; params: Cursor) =
       return
     let ty = tyOf(c.m, d.typ)
     let tracked = isTracked(c.m, symName(c.m.prog, s), k)
+    lend c, d, i, ty, k
     if ty.kind == TAgg:
       c.p.aggParams.add AggParam(reg: i, size: ty.size, align: ty.align,
                                  site: newSite(c.m.mem, symName(c.m.prog, s), posOf(c.m.prog, k)))
@@ -502,6 +566,17 @@ proc comparesStrings(m: Machine; p: Proc): bool =
   m.traced and p.sig.params.len >= 2 and p.name in ["equalStringsLong", "cmpStringPtrs", "startsWithImpl"] and
     posOf(m.prog, p.decl).file.endsWith("/std/system/stringimpl.nim")
 
+proc countOp(m: Machine; p: Proc): CountOp =
+  ## What `--costs` notes when the proc is called. `arcInc` and `arcDec` of the memory management are all that changes
+  ## the count of a `ref` object, unless the program was compiled with a cycle collector.
+  result = CallBegins
+  if p.name notin ["arcInc", "arcDec", "arcDecOwned"]: return
+  let file = posOf(m.prog, p.decl).file
+  if file.endsWith("/std/system/arc.nim") or file.endsWith("/std/system/atomicarc.nim"):
+    result = if p.name == "arcInc": CountUp else: CountDown
+  elif file.endsWith("/std/system/ownedrefs.nim"): result = CountDownOwned
+  elif p.name != "arcDecOwned" and file.contains("/std/system/"): result = CountUnknown
+
 proc home(m: Machine; decl, body: Cursor): Cursor =
   ## Where the code of a proc begins that has no position of its own. The declaration of an instance of a generic has
   ## the position of the first call that needed it. That is no place in a proc of the library, and other
@@ -511,15 +586,24 @@ proc home(m: Machine; decl, body: Cursor): Cursor =
     let info = rawLineInfo(body)
     if info.isValid and isLibFile(m, info.file): result = body
 
+proc noteNoAlloc(m: Machine; p: Proc) =
+  let symbol = m.prog.pool.symString(p.sym)
+  if m.noAllocs.contains(symbol):
+    m.noAllocs.excl symbol
+    p.noAlloc = true
+    inc m.noAllocRuns
+
 proc prepare*(m: Machine; id: int32) =
   ## Makes the code of a proc.
   let p = m.procs[id]
+  if m.noAllocs.len > 0: noteNoAlloc m, p
   var n = if m.prog.cBodies.len > 0: cBody(m.prog, p.sym) else: default(Cursor)
   if cursorIsNil(n): n = p.decl
   let d = takeProcDecl(n)
   let start = home(m, p.decl, d.body)
   var c = newLower(m, p, start)
   c.varCount = int32(p.sig.params.len)
+  if m.mem.loans.on: c.varCount += c.varCount
   survey c, d.body
   layoutFrame c, p.sig.params.len + ord(p.sig.varargs)
   openBlock c
@@ -532,6 +616,9 @@ proc prepare*(m: Machine; id: int32) =
   let tested = typeToCheck(m, p)
   if tested >= 0: emit c, OpTestHooks, 0'i32, 0'i32, 0'i32, int64(tested)
   if comparesStrings(m, p): emit c, instr(OpTraced, 0'i32, 0'i32, 1'i32, 0'i64, uint8(ord(OpNop)))
+  if m.countsRefs:
+    let op = countOp(m, p)
+    emit c, OpCount, -1'i32, (if op == CallBegins: -1'i32 else: 0'i32), -1'i32, int64(ord(op))
   if d.body.kind == DotToken: unsupported c, "proc without a body: " & p.name
   else: stmt c, d.body
   c.node = start
@@ -551,3 +638,18 @@ proc refuseEmit*(m: Machine; n: Cursor) =
   unsupported c, "emit at module level" & m.prog.emitProblem
   finish c
   m.pending.add p
+
+proc paramName*(m: Machine; decl: Cursor; index: int): string =
+  ## Of a parameter of a proc, "" if it has no such one.
+  result = ""
+  var n = decl
+  let d = takeProcDecl(n)
+  if d.params.kind != TagLit: return
+  var k = sub(d.params)
+  var i = 0
+  while k.hasMore:
+    if i == index:
+      var one = k
+      return symName(m.prog, symId(takeParamDecl(one).name, m.prog.pool))
+    inc i
+    skip k

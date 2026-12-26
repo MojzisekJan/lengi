@@ -34,6 +34,8 @@ another is not reported. The program is stopped at the first error, and the repo
 | [`unfinished-thread`](#unfinished-thread) | the program ends before a thread that it created |
 | [`leak`](#leak) | at the end the program cannot reach a heap block that was not freed, only with `--leaks` |
 | [`broken-hook`](#broken-hook) | the hooks `=destroy`, `=wasMoved`, `=dup`, `=copy` and `=sink` of a type do not fit together, only with `--hooks` |
+| [`changed-param`](#changed-param) | while a call runs, the location of a parameter is changed without the parameter, only with `--exclusive` |
+| [`no-alloc`](#no-alloc) | a proc with the pragma `noAlloc`, or a proc that it calls, allocates on the heap |
 | [`panic`](#panic) | an input leads to a failed check of the program, only with `--inputs` and `lengi fuzz` |
 | [`unsupported`](#unsupported) | the program needs a feature that is not implemented in lengi, this is not an error in the program |
 
@@ -61,6 +63,24 @@ tries 20 thread orders in each program. The exit code is 0 if all programs pass 
 code other than 0 also counts as a failure. The exit code is 103 if a program is not supported and all others pass, and 2 if the
 folder cannot be read or has no such programs.
 
+A program with an error that is known can say so in a comment line at its start, with the kind of the report and any words
+after it:
+
+```nim
+# lengi: known use-after-free, the fix waits for the new buffer type
+```
+
+```
+$ lengi test tests
+tests/tbuffer.nim: known use-after-free
+tests/tparser.nim: ok
+2 programs: 1 ok, 1 known, 0 failed, 0 unsupported
+```
+
+Such a program does not fail and its output is not shown. It fails when the report of this kind does not come any more, so
+the line has to be removed once the error is corrected. No report is hidden in a run without `test`. `known leak` counts only
+with `--leaks` and `known broken-hook` only with `--hooks`.
+
 `lengi fuzz` makes up inputs for a program, see [Inputs](#inputs).
 
 | Option | Meaning |
@@ -72,6 +92,7 @@ folder cannot be read or has no such programs.
 | `--track:N+OFFSET`, `--track:NAME` | print [who wrote](#who-wrote-a-value) these bytes of heap block N, or this variable, last |
 | `--costs` | print the [costs of the heap blocks](#costs-of-heap-blocks) by source line at the end |
 | `--hooks` | [test the lifetime hooks](#lifetime-hooks) that the program defines |
+| `--exclusive` | report changes of the [location of a parameter](#parameters-with-a-second-name) that are not made through it |
 | `--seed:N` | use another order of the threads and other addresses, default 0 |
 | `--many-seeds:N` | try the seeds 0 to N - 1, then show the first run that fails, or the last one. `--seed` is ignored |
 | `--all-orders`, `--all-orders:SECONDS` | try every order of the threads that can make a difference, see [All orders](#all-orders). Default limit: 60 seconds, 0: no limit |
@@ -79,9 +100,11 @@ folder cannot be read or has no such programs.
 | `--outcomes` | with `--all-orders`: do not stop at an error, show each different result once |
 | `--order:TEXT` | repeat one order of `--all-orders` |
 | `--inputs:PATH` | run the program once for each file in the folder PATH, see [Inputs](#inputs) |
-| `--time:N`, `--runs:N` | stop `lengi fuzz` after N seconds, default 60, or after N runs |
+| `--time:N`, `--runs:N` | stop `lengi fuzz`, `--fail-allocs` or `--fail-calls` after N seconds, default 60, or after N runs |
 | `--max-steps:N` | stop after N calls and jumps backwards, default 0: no limit |
 | `--max-heap:N` | `malloc` returns nil when the program needs more than N megabytes, default 0: no limit. `-d:nimMaxHeap=N` does the same |
+| `--fail-allocs`, `--fail-calls` | run the program once for each allocation or file call that can fail, see [Failing calls](#failing-calls) |
+| `--fail-alloc:N`, `--fail-call:N` | one run in which allocation N or call N fails |
 | `--sandbox`, `--sandbox:FOLDER` | protect the real files, see [Sandbox](#sandbox) |
 | `--format:json` | write every report as one JSON object on a line of stderr |
 | `--color:auto`, `always`, `never` | default: colours on a terminal, unless `NO_COLOR` is set |
@@ -185,6 +208,33 @@ lengi: error: out-of-bounds: 8-byte read at offset 32 of heap block of 32 bytes
     2 | let p = cast[ptr UncheckedArray[int]](alloc0(4 * sizeof(int)))
       |                                       ^
 ```
+
+The buffer of a `seq` or of a long `string` is often larger than its length. The room behind the last element belongs to no
+element, so an access to it through a raw pointer is reported as well. This finds a pointer to an element that `pop`, `setLen`,
+`shrink`, `del` or `delete` removed. The compiled program prints 30 here:
+
+```nim
+import std/syncio
+var jobs = @[10, 20, 30]
+let last = addr jobs[2]
+discard jobs.pop()
+echo last[]
+```
+
+```
+$ lengi unused_capacity.nim
+lengi: error: out-of-bounds: 8-byte read at offset 16 of heap block of 24 bytes. Its seq or string uses 16 bytes, the rest is unused capacity
+  at unused_capacity.nim(5, 6) in the top level of unused_capacity.nim
+    5 | echo last[]
+      |      ^
+  allocated at unused_capacity.nim(2, 5)
+    2 | var jobs = @[10, 20, 30]
+      |     ^
+```
+
+lengi learns the length from the stores of the standard library into it. A buffer from `newSeqOfCap` is checked after the first
+`add`. In a long string the first 7 characters are always allowed, and so is the byte behind the last character, where a
+`cstring` has its zero. A pointer to a removed element is not reported once a new element has taken its place.
 
 ### misaligned
 
@@ -786,6 +836,71 @@ on this way or beside it.
 `other {.cursor.}: nil Node`. It is not counted, so another ref must keep the object alive for as long as the field is used.
 `{.acyclic.}` does not break a cycle.
 
+A closure that captures the object which stores it makes such a cycle too, although no field of the program points back.
+The compiler moves the captured variables of a proc into one heap block, and every closure of that proc keeps the block alive.
+If a block of the cycle is one of these, the report names the proc, the variable that leads around the cycle, and the place
+that holds the closure:
+
+```nim
+import std/syncio
+type
+  Button = ref object
+    label: string
+    onClick: nil proc () {.closure.}
+
+proc makeButton(label: string): Button =
+  let b = Button(label: label, onClick: nil)
+  b.onClick = proc () {.closure.} =
+    echo "clicked ", b.label
+  result = b
+
+proc main =
+  let b = makeButton("ok")
+  b.onClick()
+
+main()
+```
+
+```
+$ lengi --leaks closure.nim
+clicked ok
+lengi: error: leak: 2 heap blocks, 64 bytes in total, refer to each other and are not reachable
+  block 4 refers to block 5
+  allocated at closure.nim(8, 3)
+    8 |   let b = Button(label: label, onClick: nil)
+      |   ^
+  called from closure.nim(14, 11)
+  called from closure.nim(17, 1)
+  block 5 refers to block 4
+  allocated at closure.nim(8, 17)
+  called from closure.nim(14, 11)
+   14 |   let b = makeButton("ok")
+      |           ^
+  called from closure.nim(17, 1)
+  block 4 holds the variables of makeButton that closures capture
+  the closure at closure.nim(9, 20) captures b, and b.onClick holds this closure
+    9 |   b.onClick = proc () {.closure.} =
+      |                    ^
+```
+
+Block 4 has the variable `b`, and block 5 is the button. Ways to break the cycle:
+
+- `b.onClick = nil` when the button is no longer needed.
+- Capture a copy that is not counted, `let weak {.cursor.} = b`, and use `weak` in the closure. Something else must then keep the
+  button alive for as long as the closure can be called.
+- Capture only what the closure needs, here `let text = b.label`.
+- Give the closure the object as a parameter, `proc (b: Button) {.closure.}`, and let the caller pass it.
+- Declare the field as `owned`, `onClick: owned nil proc () {.closure.}`. The compiler then rejects a closure whose variables
+  can be part of a cycle.
+
+All closures of a proc share the block, so a closure also keeps the variables alive that only another closure uses. The report
+then says `its variable form refers to block 5, and form.onOpen holds the closure at ..., which keeps block 4 alive`. A closure that
+another closure of the same proc captures is stored in the block that it uses itself. This block is lost without any object:
+the report says `its variable inner holds the closure at ..., which uses these variables too`. A nested proc that is called by
+its name is not stored there. If a name of a field is not known, the report has the number of the block instead, or only the
+first of the two lines. With `--mm:orc` and `--mm:yrc` the collector frees these cycles or still knows them at the end, so
+lengi reports none.
+
 Nimony does not destroy the thread variables of a thread that ends. If a lost block was in such a variable, the advice names the
 variable. The variable can also belong to the standard library: `getEnv` keeps a copy of the environment for each thread.
 
@@ -847,6 +962,102 @@ lengi: error: broken-hook: use-after-free: 8-byte read of released heap block of
 
 The report starts with the kind of the error in the test, if there was one, and the place in the hook. The line `the test ran` has
 the calls in their order, up to the end of the test. The error can be in any of them.
+
+### changed-param
+
+This kind is reported only with `--exclusive`, see [Parameters with a second name](#parameters-with-a-second-name). The program
+below has no error in its use of memory. `clear` sets all counts to 0, and then `take` writes the old count minus 1 over the 0:
+
+```nim
+import std/syncio
+
+type
+  Item = object
+    count: int
+  Box = ref object
+    items: seq[Item]
+
+proc clear(box: Box) =
+  for i in 0 ..< box.items.len: box.items[i].count = 0
+
+proc take(item: var Item; box: Box): int =
+  result = item.count
+  clear box
+  item.count = result - 1
+
+proc main() =
+  let box = Box(items: @[Item(count: 3), Item(count: 4)])
+  echo take(box.items[0], box)
+  echo box.items[0].count
+
+main()
+```
+
+```
+$ lengi --exclusive swap_in.nim
+3
+lengi: error: changed-param: this write to parameter item discards one that did not go through item
+  at swap_in.nim(15, 7) in take
+   15 |   item.count = result - 1
+      |       ^
+  called from swap_in.nim(19, 8) in main
+  called from swap_in.nim(22, 1) in the top level of swap_in.nim
+  the other write was at swap_in.nim(10, 45)
+   10 |   for i in 0 ..< box.items.len: box.items[i].count = 0
+      |                                             ^
+  in the call at swap_in.nim(14, 3)
+   14 |   clear box
+      |   ^
+  allocated at swap_in.nim(18, 24)
+   18 |   let box = Box(items: @[Item(count: 3), Item(count: 4)])
+      |                        ^
+  help: a `var` parameter needs its location for itself until the call ends, and any other parameter keeps its value. Copy the value to a variable and pass that, or make the change through the parameter.
+```
+
+### no-alloc
+
+```nim
+import std/syncio
+template noAlloc() {.pragma.}
+
+proc record(log: var seq[int]; value: int) = log.add value
+
+proc mix(log: var seq[int]; a, b: int): int {.noAlloc, noinline.} =
+  result = a + b
+  record log, result
+
+var log = newSeqOfCap[int](1)
+echo mix(log, 1, 2)
+echo mix(log, 3, 4)
+```
+
+```
+$ lengi no_alloc.nim
+3
+lengi: error: no-alloc: mix has the pragma noAlloc, but a heap block of 16 bytes is allocated
+  at no_alloc.nim(4, 46) in record
+    4 | proc record(log: var seq[int]; value: int) = log.add value
+      |                                              ^
+    inlined from std/system/seqimpl.nim(167, 39)
+  called from no_alloc.nim(8, 3) in mix
+  called from no_alloc.nim(12, 6) in the top level of no_alloc.nim
+```
+
+The program declares the pragma itself, in any module, with `template noAlloc() {.pragma.}`. While a proc with this pragma runs,
+its thread must not take memory from the heap, neither in the proc nor in anything that it calls: `alloc`, a new `ref`, a `seq`
+or string that grows, and C functions such as `malloc` and `strdup`. Freeing is allowed, and so is what other threads do. The
+first allocation is reported. This is a check of the runs that lengi sees and no proof for all inputs: the first call
+above fits into the reserved memory and passes.
+
+The compiler puts small procs into their callers, and then nothing shows when such a proc runs. `{.noinline.}` prevents that.
+After a run without an error lengi names the procs that it could not check, because they were inlined or never called:
+
+```
+lengi: noAlloc was not checked for never, tiny: they did not run as a proc of their own. The compiler puts a small proc into its callers, {.noinline.} prevents that
+```
+
+lengi finds the pragma in the files `*.s.nif` of the compiler, two folders above the Leng files. A folder of Leng files that was
+copied without them is not checked.
 
 ### panic
 
@@ -1052,6 +1263,46 @@ variables, the thread variables, and the variables of the threads that still run
 that the start of a module of the standard library allocates are left out, because the program cannot free them.
 After `quit` the variables of all procs that have not returned count too, so a block that one of them refers to is not a leak.
 All leaks are reported together, the first 20 as text or all of them with `--format:json`.
+
+A program that does not end by itself, such as a server, is checked when it is stopped by Ctrl-C, by SIGTERM or by `--max-steps`.
+Only the blocks that nothing refers to at that moment are reported. The variables of all procs that run count, in every thread,
+also those that a proc does not read again. A block that is still referred to is not listed, because the program could free
+it later. The block that was lost last can be missing for that reason.
+
+```nim
+import std/syncio
+proc handle(n: int): int =
+  let buffer = cast[ptr int](alloc(32))
+  buffer[] = n
+  result = buffer[] + 1
+proc serve() =
+  var n = 0
+  while true: n = handle(n)
+echo "start"
+serve()
+```
+
+```
+$ lengi --leaks --max-steps:3000 serve.nim
+start
+lengi: error: step-limit: stopped after 3000 steps
+  at serve.nim(3, 30)
+    3 |   let buffer = cast[ptr int](alloc(32))
+      |                              ^
+  called from serve.nim(8, 17) in serve
+  called from serve.nim(10, 1) in the top level of serve.nim
+lengi: error: leak: heap block of 32 bytes is not reachable and was not freed; 1476 more leaks of the same origin, 47232 bytes in total
+  allocated at serve.nim(3, 30)
+    3 |   let buffer = cast[ptr int](alloc(32))
+      |                              ^
+  called from serve.nim(8, 17)
+  called from serve.nim(10, 1)
+  see its history with --track:6
+lengi: the program was stopped, heap blocks that something still refers to are not listed
+```
+
+The exit code is that of the stop, 101 for the step limit and 130 or 143 for a signal. There is no such check with `--all-orders`,
+`--inputs` and `lengi fuzz`.
 
 A block that is meant to live until the end can be marked with a comment:
 
@@ -1299,6 +1550,94 @@ copies share one block until one of them changes.
 
 The end of the table names a block of the line that kept the most. `--track` with this number shows [what keeps it](#history-of-a-block).
 
+### Reference count changes
+
+Below the table of the heap blocks, `--costs` prints how often each line raised and lowered the reference count of a `ref`
+object, and the same for each proc. The lines with the most cancelled increments come first. Ten lines and five procs are
+shown. With `--format:json` all of them are in the member `counts`, as `lines`, `procs` and `params`.
+
+| Column | Meaning |
+|---|---|
+| `inc` | the increments of a count that ran at this line |
+| `dec` | the decrements, including the one that frees the object |
+| `cancel` | the increments that a decrement in the same call of the proc took back |
+
+An increment is cancelled when a decrement of the same value follows in the same call of the proc, and the count was never
+lower in between. The call then left the count as it found it, and the object would have lived as long without the pair. A
+parameter is the value of the caller, so a callee that copies its parameter and a caller that then releases its variable
+cancel too. The line below the table names such parameters.
+
+```nim
+import std/syncio
+
+type
+  Node = ref object
+    value: int
+  Tree = object
+    kids: seq[Node]
+
+proc keep(t: var Tree; n: Node) {.noinline.} =
+  t.kids.add n
+
+proc total(t: Tree): int =
+  result = 0
+  for i in 0 ..< t.kids.len:
+    let k = t.kids[i]
+    result += k.value
+
+proc main =
+  var t = Tree(kids: @[])
+  for i in 0 ..< 1000:
+    let n = Node(value: i)
+    keep t, n
+  echo total(t)
+
+main()
+```
+
+```
+$ lengi --costs tree.nim
+499500
+...
+lengi: reference count changes by line
+       inc       dec    cancel  line
+      1000         0      1000  tree.nim(10)  t.kids.add n
+      1000         0      1000  tree.nim(15)  let k = t.kids[i]
+         0      3000         0  tree.nim(6)  Tree = object
+      2000      3000      2000  all
+lengi: 2000 of 2000 increments cancelled, 100 %
+lengi: cancelled increments of a parameter: 1000 of `n` in keep
+lengi: reference count changes by proc
+       inc       dec    cancel  proc
+      1000      3000      1000  main at tree.nim(18)
+      1000         0      1000  keep at tree.nim(9)
+```
+
+`keep` copies `n` into the `seq`, and `main` releases its own `n` right after the call. With `n: sink Node` the reference moves
+and both changes are gone. In `total`, `let k` is a second reference to an item that the `seq` keeps alive anyway.
+`result += t.kids[i].value` does not count, nor does `let k {.cursor.} = t.kids[i]`. After both changes:
+
+```
+lengi: reference count changes by line
+       inc       dec    cancel  line
+         0      1000         0  tree.nim(6)  Tree = object
+         0      1000         0  all
+lengi: reference count changes by proc
+       inc       dec    cancel  proc
+         0      1000         0  main at tree.nim(17)
+```
+
+The 1000 decrements that are left free the objects. A decrement at the end of a scope has the position that the compiler gives
+it, often the type or the first line of the block, so `dec` is seldom on the line of its increment. A proc that the compiler
+inlined counts for its caller: here `total` is part of `main`.
+
+The column says what happened in this run. With another input something else may release the object in between, and then
+the pair is needed. Not every pair can be removed in the program. If the line calls a proc of the standard library, the pair
+can be inside of that proc, and a temporary that the compiler makes for a call counts too. Then only the library or the
+compiler can avoid it. Some pairs are not found: a reference that a proc returns and its caller releases, and a reference
+that is read from memory twice. `GC_ref` and `GC_unref` never cancel. For a program that was compiled with a cycle collector,
+`--mm:orc` or `--mm:yrc`, the changes are not shown.
+
 ## Lifetime hooks
 
 A type with a custom `=destroy` follows rules that the compiler does not check. A mistake often stays hidden, because the program
@@ -1346,6 +1685,48 @@ up to three times, in a folder of its own, and lengi changes its files in betwee
 given instead of a `.nim` file, lengi tests only what is left there.
 
 `--hooks` cannot be used with `--costs`, `--track`, `--inputs`, `--all-orders`, `--order` or `lengi fuzz`.
+
+## Parameters with a second name
+
+The compiler rejects `take(b.item, b)` if `b` is an object, because the first argument is a part of the second one. If the
+program reaches the location through a `ref`, a `ptr`, a global variable or a closure, the compiler accepts the call. `--exclusive`
+looks at such calls while the program runs:
+
+```
+lengi --exclusive prog.nim
+```
+
+A report needs two steps, both while the call runs. First a byte of the location gets another value, and the write does not go
+through the parameter or a pointer made from it. Then one of these happens to the same byte:
+
+| Parameter | Use after the change |
+|---|---|
+| `var` or `out` | the proc reads the byte through the parameter |
+| `var` or `out` | the proc writes it through the parameter, and has read it before the change but not after it |
+| any other, if it is large and the compiler passes a pointer | the proc reads it. Nimony assumes that such a parameter keeps its value |
+
+The language does not forbid the first two. The program can be right if the author expects the change, so look at the report
+before changing the code.
+
+Not reported are:
+
+- a read of the location without the parameter while the parameter has a new value there
+- a change to the same value, a change of other bytes, and a change after the last use
+- a change by another thread, which is a [`data-race`](#data-race) unless a lock protects it
+- parameters of the standard library, also of its generic procs, and locations larger than 64 KB
+- `var` parameters of hooks, the procs whose names start with `=`
+- a change between two calls if a `var` parameter is passed on whole: both calls count as one use of the same parameter
+- a call that the compiler has inlined
+- any change if pointers lead from the location back to the same block or variable, directly or through other blocks. An
+  example is a list whose last node points to the list object. The proc may have found the pointer through the parameter
+- a write through a pointer that an earlier call made from its own parameter and kept
+
+The compiler inlines small procs. With `--exclusive` it is therefore started twice, in a folder of its own, and lengi changes its files in
+between so that procs with such parameters stay calls. The folder with the Leng files alone does not say which parameters are `var`.
+If it is given instead of a `.nim` file, it must still be in the folder where the compiler made it, and calls that are
+inlined there are missed. If the compiler fails on the changed files, lengi compiles the program without the change and says so.
+
+`--exclusive` cannot be used with `--hooks`, `--costs`, `--track`, `--inputs`, `--all-orders`, `--order` or `lengi fuzz`.
 
 ## Threads
 
@@ -1560,6 +1941,93 @@ The following limits apply:
 - The start of the program up to the first call that others can notice, such as reading or writing, runs only once. Every run
   goes on from there.
 
+## Failing calls
+
+The code for a full memory or a broken file rarely runs in a test, so its errors stay. `--fail-allocs` runs the
+program many times and lets one allocation return nil in each run. This program frees both blocks at the end, but
+not on the way out for the second allocation:
+
+```nim
+import std / syncio
+
+proc sum(n: int): int =
+  let a = cast[ptr UncheckedArray[int]](alloc(n * sizeof(int)))
+  if a == nil: return -1
+  let b = cast[ptr UncheckedArray[int]](alloc(n * sizeof(int)))
+  if b == nil: return -1
+  result = 0
+  for i in 0 ..< n:
+    a[i] = i
+    b[i] = i
+    result += a[i] + b[i]
+  dealloc b
+  dealloc a
+
+var total = 0
+for n in 1 .. 5: total += sum(n)
+echo total
+```
+
+```
+$ lengi --leaks --fail-allocs sum.nim
+40
+lengi: error: leak: heap block of 8 bytes is not reachable and was not freed
+  allocated at sum.nim(5, 41)
+    5 |   let a = cast[ptr UncheckedArray[int]](alloc(n * sizeof(int)))
+      |                                         ^
+  called from sum.nim(18, 27)
+  see its history with --track:4
+  help: the program cannot reach this block any more. Free it on every way out, or let a ref, seq or =destroy hook own it.
+lengi: allocation 2 returned nil at sum.nim(7, 41), called from sum.nim(18, 27)
+lengi: repeat with: lengi --fail-alloc:2 --leaks sum.nim
+lengi: 12 allocations at 4 places, 12 runs with a failure: 8 ok, 4 failed, 0 unsupported, 1 different report
+```
+
+The first run fails nothing. Its output and exit code are shown, and it counts the allocations. A place is an
+allocation with its call stack, up to 24 calls deep. Of each place the first and the last allocation are tried,
+first alone and then together with all allocations after it, as when the memory stays full,
+so the ten allocations in `sum`, which are at two places, make eight runs. A run fails if lengi reports something.
+Each different report
+is shown once, followed by the allocation that returned nil and the command for that run alone. The exit code of a
+run does not count: a program may well end with 1 when it has no memory. The exit code of the search is 101 for an
+error, 102 if there were only leaks, 103 if a run needs a feature that is not supported and no other fails, and
+otherwise the one of the first run.
+
+`--fail-calls` does the same for calls that the system can refuse: `open`, `read`, `pread`, `readv`, `write`,
+`pwrite`, `writev`, `fsync`, `ftruncate`, `socket`, `connect`, `accept`, `send`, `sendto`, `sendmsg`, `recv` and
+`recvfrom`. The call is not made, returns -1 and sets `errno`: `EMFILE` for a call that opens something, `EIO` for
+reads, `ENOSPC` for writes, `EPIPE` for sends, `ECONNRESET` for `recv` and `ECONNREFUSED` for `connect`. Both
+options can be given together.
+
+| Option | Meaning |
+|---|---|
+| `--fail-alloc:N`, `--fail-call:N` | one run in which allocation N or call N fails |
+| `--fail-allocs-from:N`, `--fail-calls-from:N` | one run in which all of them fail from number N on, as when the memory stays full |
+| `--runs:N` | at most N runs with a failure, default 1000 |
+| `--time:N` | start no new run after N seconds, default 60 |
+
+What a failed allocation leads to is decided by the program and the library: `alloc` returns nil, a `seq` keeps its
+old contents, a string becomes the marker that `isOom` recognises, and `new` ends the program or raises
+`OutOfMemError` in a proc with `.raises`. So these runs also test the code after an error that is raised.
+
+The following limits apply:
+
+- Allocations whose place is in the standard library itself are not counted and never fail: those of the start of
+  its modules and those of its own threads. An allocation that the library makes for a call of the program counts.
+- Reads and writes of stdin, stdout and stderr never fail.
+- Only the first process is counted, not one that the program makes with `fork`.
+- The numbers belong to this program, this input and this seed. With threads, other seeds have other numbers.
+- A program can wait in a loop for memory or for a file. A run with a failure is stopped with `step-limit` after
+  ten times the steps of the first run and a million more, unless `--max-steps` is given. A run that waits longer
+  than ten times the first run and five seconds more is stopped too, and the report says where each thread waits.
+- Changes to files are made in every run. The input is read once and passed to every run.
+- Of a place with many calls only the first and the last fail. An error that only the fifth of ten calls shows is
+  missed.
+- The options cannot be combined with `--many-seeds`, `--all-orders`, `--order`, `--hooks`, `--inputs`, `--costs`,
+  `--track` or `fuzz`.
+- The standard library does not check every allocation of its own, so a program that uses `std/json` or opens a
+  file gets reports whose place is in the library.
+
 ## Continuous integration
 
 `lengi test` runs every program `t*.nim` of a folder and returns an exit code other than 0 if one of them fails, so it can be
@@ -1624,21 +2092,35 @@ thread ended. A `leak` of a cycle has `steps` too, one for each block that is sh
 The place is that of the allocation of `fromBlock`. Both numbers can be used for `--track`, as `block` in the report of a single
 block. `omittedSteps` is the number of blocks of the cycle that are not shown, and is missing if there are none.
 
+If a block of the cycle holds the variables that closures captured, the report has `closure`:
+
+```
+"closure":{"block":4,"owner":"makeButton","variable":"b","target":5,"holderBlock":5,"holder":"b.onClick","proc":"an anonymous proc","captures":true,"file":"closure.nim","line":9,"col":20}
+```
+
+`block` is that block and `owner` the proc whose variables it has. `variable` refers to the block `target`. `holderBlock` has the
+closure, `holder` names the place in it and is empty if it is not known, `file`, `line` and `col` are where the closure is
+written. `captures` says whether the code of this closure uses the variable. The fields from `variable` on, or from
+`holderBlock` on, are missing if they were not found.
+
 A `leak` that stands for several of the same origin has their number as `count`.
 
 `broken-hook` has `order`, the calls of the test, and `value`, the place where the program destroys `x`, with `file`, `line` and
 `col`.
 
-`data-race` has `conflict`, the earlier access of the other thread, with `access`, `file`, `line` and `col`.
+`data-race` has `conflict`, the earlier access of the other thread, with `access`, `file`, `line` and `col`. `changed-param` has it for the
+write that did not go through the parameter, if its place is known, and `steps` for the calls that led there.
 
 If the program has several threads, `thread` is the number of the one with the error, `seed` is the seed of the run, and `created`
 is the place where the thread was created, except for the main thread. With `--all-orders`, `order` is the text for `--order`. In
 a process made by `fork`, `forked` is the place of that call.
 
-Four other messages are objects too. They have `note` instead of `kind`, because they are no errors:
+Six other messages are objects too. They have `note` instead of `kind`, because they are no errors:
 
 - `failed-check` and `stopped` have `message`, `stack`, `omitted`, and `threads`, `thread`, `seed`, `created` and `forked` as above.
 - `intended-leaks` has the number of `blocks` and their `bytes`.
+- `leaks-at-stop` follows the leaks of a program that was stopped: blocks that are still referred to are not listed.
+- `no-alloc-unchecked` has `procs`, the names of the procs with the pragma `noAlloc` that did not run as procs of their own.
 - `hooks`, the end of a run with `--hooks`, has `types`. Each has `type`, the name, `tests`, the number of tested values, `useful`,
   the number of those with a heap block or a file to release, and `skipped`, why a test did not end, or an empty text.
 
@@ -1711,7 +2193,7 @@ reports use the names and lines of the Nim source, and a run with threads can be
   may behave differently in the compiled program.
 - A pointer computed from the addresses of two blocks, such as a relative pointer, may access any live block. A wrong
   address is reported only if it does not belong to any block.
-- Rules about pointers that must not refer to the same memory are not checked.
+- Rules about pointers that must not refer to the same memory are not checked, apart from [parameters](#parameters-with-a-second-name).
 - Only Linux on x86-64 and macOS on ARM64 are supported. On macOS `kevent` works for reading, writing and events of the program,
   but not for timers, processes, signals and changes of files.
 

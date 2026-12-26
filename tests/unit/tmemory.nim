@@ -395,6 +395,24 @@ proc testCosts() =
   let costs = m.costs()
   check costs.len == 1 and costs[0][1].blocks == 2 and costs[0][1].bytes == 32 and costs[0][1].unread == 1, "costs"
 
+proc testRefCount() =
+  var m = initMemory()
+  countCosts m
+  let site = newSite(m, "", SrcPos(file: "a.nim", line: 7'i32, col: 1'i32))
+  let a = m.allocate(16, 8, HeapBlock, site)
+  let v = m.variable(8)
+  var word = 0'i64
+  check m.refCount(a, word) == 0, "the first word of a new block is no number"
+  fine m.storeScalar(a, 8, 8, number(2)), "store the count"
+  check m.refCount(a, word) == 1 and word == 2'i64, "the count of a block that was not read"
+  check m.refCount(a + 8, word) == 0, "not the start of the block"
+  check m.refCount(v, word) == 0, "a variable"
+  fine m.storeScalar(a, 8, 8, toScalar(v)), "store a pointer"
+  check m.refCount(a, word) == 0, "a pointer is no count"
+  fine m.release(a, HeapBlock, site), "free"
+  check m.refCount(a, word) == 0, "a freed block"
+  check m.costs()[0][1].unread == 1, "to ask for the count is no read"
+
 proc copyFor(m: var Memory; source: Pointer; site: Site): Pointer =
   ## What `=dup` of a seq with two items does.
   result = m.allocate(16, 8, HeapBlock, site)
@@ -720,6 +738,83 @@ proc testPlaces() =
       let b = odd.allocate(size, align, StackVar, "b", pos(1)).address mod uint64(2 * align)
       check a == uint64(align) and b == 0'u64, "places for alignment " & $align
 
+proc testCapacity() =
+  ## The room behind the length of a `seq` or a long `string`.
+  var m = initMemory()
+  var s = num(0)
+  var size = 0
+  let header = m.variable(16, "s")
+  let buffer = m.block0(64, "buffer")
+  for i in 0 ..< 8: fine m.storeScalar(buffer + 8 * i, 8, 8, num(uint64(i))), "fill"
+  fine m.storeScalar(header + 8, 8, 8, Scalar(bits: buffer.address, prov: buffer.prov, init: true)), "data"
+  fine m.storeScalar(header, 8, 8, num(3)), "len"
+  m.seqLenChanged header, 8
+  fine m.loadScalar(buffer + 16, 8, 8, s), "the last item"
+  const Rest = " of heap block buffer of 64 bytes. Its seq or string uses 24 bytes, the rest is unused capacity"
+  fails m.loadScalar(buffer + 24, 8, 8, s), OutOfBounds, "8-byte read at offset 24" & Rest
+  fails m.storeScalar(buffer + 56, 8, 8, num(1)), OutOfBounds, "8-byte write at offset 56" & Rest
+  fails m.storeScalar(buffer + 20, 8, 1, num(1)), OutOfBounds, "8-byte write at offset 20" & Rest
+  fails m.fillBytes(buffer, 25, 0'u8), OutOfBounds, "25-byte write at offset 0" & Rest
+  fails m.copyBytes(header, buffer + 24, 8), OutOfBounds, "8-byte read at offset 24" & Rest
+  fails m.checkRead(buffer + 63, 1), OutOfBounds, "1-byte read at offset 63" & Rest
+  fails m.loadScalar(buffer + 64, 8, 8, s), OutOfBounds, "8-byte read at offset 64 of heap block buffer of 64 bytes"
+  check m.title(buffer.prov) == "heap block buffer of 64 bytes", "the title has the whole size"
+
+  fine m.blockSize(buffer, size), "size query"
+  check size == 64, "the whole size"
+  fine m.loadScalar(buffer + 56, 8, 8, s), "the library asked for the size and may write the next item"
+  check s.bits == 7'u64, "the room kept its bytes"
+  fine m.storeScalar(header, 8, 8, num(0)), "empty"
+  m.seqLenChanged header, 8
+  fails m.loadScalar(buffer, 1, 1, s), OutOfBounds,
+    "1-byte read at offset 0 of heap block buffer of 64 bytes. Its seq or string uses 0 bytes, the rest is unused capacity"
+  fine m.storeScalar(header, 8, 8, num(9)), "a length that the block cannot hold"
+  m.seqLenChanged header, 8
+  fine m.loadScalar(buffer + 56, 8, 8, s), "nothing is limited then"
+  fine m.release(buffer, HeapBlock, pos(3)), "free"
+  fails m.loadScalar(buffer, 8, 8, s), UseAfterFree, "8-byte read of released heap block buffer of 64 bytes"
+
+  # not the start of a heap block: nothing happens
+  let other = m.block0(32, "other")
+  fine m.storeScalar(header + 8, 8, 8, Scalar(bits: other.address + 8'u64, prov: other.prov, init: true)), "inside"
+  fine m.storeScalar(header, 8, 8, num(1)), "len"
+  m.seqLenChanged header, 8
+  fine m.storeScalar(other + 24, 8, 8, num(1)), "a pointer into a block limits nothing"
+  fine m.storeScalar(header + 8, 8, 8, Scalar(bits: header.address, prov: header.prov, init: true)), "a variable"
+  m.seqLenChanged header, 8
+  fine m.loadScalar(header + 8, 8, 8, s), "a variable is never limited"
+
+  # a long string: length, count, capacity, characters
+  let text = m.block0(24 + 40, "text")
+  fine m.fillBytes(text, 64, 65'u8), "characters"
+  fine m.storeScalar(text, 8, 8, num(20)), "fullLen"
+  m.stringLenChanged text, 24, 7
+  fine m.loadScalar(text + 24 + 20, 1, 1, s), "the place of the zero behind the characters"
+  fails m.loadScalar(text + 24 + 21, 1, 1, s), OutOfBounds,
+    "1-byte read at offset 45 of heap block text of 64 bytes. Its seq or string uses 45 bytes, the rest is unused capacity"
+  fine m.storeScalar(text, 8, 8, num(2)), "shorter"
+  m.stringLenChanged text, 24, 7
+  fine m.loadScalar(text + 24 + 6, 1, 1, s), "the first characters are always read"
+  fails m.loadScalar(text + 24 + 7, 1, 1, s), OutOfBounds,
+    "1-byte read at offset 31 of heap block text of 64 bytes. Its seq or string uses 31 bytes, the rest is unused capacity"
+  fine m.storeScalar(text, 8, 8, num(40)), "full"
+  m.stringLenChanged text, 24, 7
+  fine m.loadScalar(text + 63, 1, 1, s), "all of it"
+
+  # a block with two pointers in one cell keeps an id for each byte behind all cells
+  let mixed = m.block0(32, "mixed")
+  fine m.fillBytes(mixed, 32, 0'u8), "zero"
+  fine m.storeScalar(header + 8, 8, 8, Scalar(bits: mixed.address, prov: mixed.prov, init: true)), "data"
+  fine m.storeScalar(header, 8, 8, num(2)), "len"
+  m.seqLenChanged header, 8
+  fine m.storeScalar(mixed, 8, 8, Scalar(bits: other.address, prov: other.prov, init: true)), "a pointer"
+  fine m.storeScalar(mixed + 4, 8, 1, Scalar(bits: text.address, prov: text.prov, init: true)), "another one over it"
+  fine m.loadScalar(mixed + 24, 8, 8, s), "such a block is not limited"
+  m.seqLenChanged header, 8
+  fine m.loadScalar(mixed + 24, 8, 8, s), "and stays so"
+  fine m.loadScalar(mixed + 4, 8, 1, s), "the pointer"
+  check s.prov == text.prov and s.bits == text.address, "the pointer is whole"
+
 testAccess()
 testPlaces()
 testRelease()
@@ -733,6 +828,7 @@ testPointers()
 testAnyAlloc()
 testTracked()
 testCosts()
+testRefCount()
 testCopies()
 testWay()
 testCallers()
@@ -740,6 +836,7 @@ testTrackedPlace()
 testOrigins()
 testLeaks()
 testLeaksAtAnyOffset()
+testCapacity()
 testModel()
 echo checks, " checks, ", errors, " failed"
 if errors > 0: quit 1

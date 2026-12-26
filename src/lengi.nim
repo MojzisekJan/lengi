@@ -20,19 +20,23 @@
 ## - `threads.nim` decides which thread runs, `races.nim` and `stores.nim` what the threads see of each other.
 ##   `orders.nim` tries all orders, `points.nim` says which operations matter for that.
 ## - `leaks.nim` groups the blocks that are lost at the end. `report.nim` prints what was found, `costs.nim` the table
-##   of `--costs`. `sandbox.nim` protects the files of the user.
+##   of `--costs`, with the changes of reference counts from `refcosts.nim`. `sandbox.nim` protects the files of the
+##   user.
 ## - `keephooks.nim`, `hookcheck.nim` and `hookruns.nim` are for `--hooks`: they keep the hooks of the program through the
 ##   compiler, decide what to test, and run the tests.
+## - `varparams.nim` and `exclusive.nim` are for `--exclusive`: which parameters are `var`, and what happened to the
+##   location of each of them since the call.
 ## - `inputs.nim` runs a program once for each input, `fuzz.nim` makes up inputs with what `trace.nim` has noted.
+## - `marks.nim` reads the comments for lengi in the source, `noalloc.nim` finds the procs with the pragma `noAlloc`.
 ##
 ## `capture.nim` runs a program in a process of its own, for `--many-seeds`, `--all-orders` and `lengi test`.
 ##
 ## stdout and the exit code are those of the compiled program unless there is a report. What lengi cannot run has to
 ## end as `unsupported`. It must never be guessed or skipped.
 
-import std / [syncio, algorithm, cmdline, strutils, os, osproc, dirs, files, paths, envvars]
+import std / [syncio, algorithm, cmdline, strutils, os, osproc, dirs, files, paths, envvars, monotimes]
 import platform, values, modules, cfiles, layout, symbols, eval, messages, capture, orders, report, processes, sandbox
-import signals, inputs, trace, fuzz, keephooks
+import signals, inputs, trace, fuzz, keephooks, varparams, faults
 
 const
   # the commits, set by build.sh
@@ -67,10 +71,14 @@ lengi fuzz [options] prog.nim [args]
                  show who wrote these bytes of block N or of a variable last
   --costs        print what the heap blocks of each source line cost: their number,
                  their bytes, the bytes copied, the blocks that were never read, the
-                 copies that were not needed, and the blocks that were not freed
+                 copies that were not needed, and the blocks that were not freed.
+                 Then the changes of the reference counts of ref objects by line
   --hooks        test the hooks =destroy, =wasMoved, =dup, =copy and =sink that the
                  program defines, with values that it destroys. Compiles it into a
                  folder of its own, where no hook is inlined or left out
+  --exclusive    report a change of the location of a `var` parameter that is not made
+                 through the parameter while the call runs. Compiles the program
+                 into a folder of its own, where no such call is inlined
   --seed:N       another order of the threads and other addresses, default 0
   --many-seeds:N try the seeds 0 to N - 1, N is at least 1. Show only the first
                  run that fails, or the last one. --seed is ignored
@@ -86,11 +94,23 @@ lengi fuzz [options] prog.nim [args]
                  as stdin, or with its name in place of the argument @@. Show each
                  different error once. Linux only
                  With fuzz: the files are examples of good inputs to begin with
-  --time:N       stop fuzz after N seconds, default 60, or no limit with --runs
-  --runs:N       stop fuzz after N runs
+  --time:N       stop fuzz, --fail-allocs and --fail-calls after N seconds, default 60.
+                 With fuzz and --runs there is no limit
+  --runs:N       stop them after N runs
   --max-steps:N  stop after N calls and jumps backwards, default 0: no limit
   --max-heap:N   malloc returns nil when the program needs more than N megabytes,
                  default 0: no limit. -d:nimMaxHeap=N does the same
+  --fail-allocs  run the program once for each place that allocates, and let the
+                 allocation return nil in that run. Then once more for each place,
+                 with all later allocations failing too. Show each different report
+                 once, with the option that repeats its run. Limits: --runs:N,
+                 default 1000, and --time:N, default 60 seconds
+  --fail-calls   the same for the calls of open, read, write, connect, send, recv
+                 and similar functions, which fail with a value in errno
+  --fail-alloc:N, --fail-call:N
+                 one run in which allocation N or call N fails
+  --fail-allocs-from:N, --fail-calls-from:N
+                 one run in which they all fail from number N on
   --sandbox[:FOLDER]
                  all files are read-only, except in FOLDER and in an empty /tmp.
                  No network and no other processes. Linux only, needs bwrap
@@ -132,13 +152,14 @@ proc compiledFolder(cache: string): string =
       if kind == pcDir and fileExists(folder & "/" & splitFile(folder).name & ".c.nif"): result = folder
   except: discard
 
-proc compile(source, compiler, options: string; hooks: bool; dir: var string): string =
+proc compile(source, compiler, options: string; hooks, exclusive: bool; dir: var string): string =
   ## Compiles a program into a folder of its own and finds its Leng files there. Returns "" or the error message. The
   ## compiler prints only if it fails.
   const
     NotFound = 127   ## exit codes of the shell
     NotExecutable = 126
-  let cache = "nimcache/lengi/" & splitFile(source).name & "-" & pathKey(source) & (if hooks: "-hooks" else: "")
+  let cache = "nimcache/lengi/" & splitFile(source).name & "-" & pathKey(source) &
+              (if hooks: "-hooks" elif exclusive: "-exclusive" else: "")
   try: createDir(paths.path(cache))
   except: return "cannot create the folder " & cache & " here, start lengi in a folder with write permission"
   let log = cache & "/compile.log"
@@ -153,6 +174,16 @@ proc compile(source, compiler, options: string; hooks: bool; dir: var string): s
              else: keepHooks([cache & "/c", compiledFolder(cache)], ".x.nif", changed)
     if result.len > 0: return
     if changed: code = execShellCmd(cmd)
+  if code == 0 and exclusive:
+    var old: seq[OldFile] = @[]
+    result = keepCalls(cache, old)
+    if result.len > 0: return
+    if old.len > 0: code = execShellCmd(cmd)
+    if code != 0 and old.len > 0:     # it compiled before the change
+      result = restore(old)
+      if result.len > 0: return
+      code = execShellCmd(cmd)
+      if code == 0: writeMessage "lengi: note: calls that the compiler has inlined are not checked in this program\n"
   if code == NotFound or code == NotExecutable:
     return "cannot run the compiler " & compiler & ", name it with --nimony:/path/to/nimony/bin/nimony"
   if code != 0:
@@ -260,6 +291,7 @@ type
     inputs: string          ## the folder with inputs, or ""
     limits: Limits          ## of fuzz, -1 seconds: not set
     fuzzing: bool
+    failAllocs, failCalls: bool   ## every allocation, every call of a file or socket function fails in a run of its own
     answer: int32           ## the file for the input that `fuzz` finds, -1: this is the process that waits for it
     repeat: string          ## the command for a run like this one, but with one input
     help, version: bool
@@ -297,6 +329,7 @@ proc parseOption(a: string; s: var Settings): bool =
   elif a.startsWith("--track:"): result = parseTrack(a, s.opts.track)
   elif a == "--costs": s.opts.costs = true
   elif a == "--hooks": s.opts.hooks = true
+  elif a == "--exclusive": s.opts.exclusive = true
   elif a.startsWith("--seed:"): result = parseNumber(a, 0, s.opts.seed)
   elif a.startsWith("--many-seeds:"): result = parseNumber(a, 1, s.seeds)
   elif a == "--all-orders" or a.startsWith("--all-orders:"):
@@ -318,6 +351,16 @@ proc parseOption(a: string; s: var Settings): bool =
     result = parseNumber(a, 0, n)
     s.opts.maxSteps = int64(n)
   elif a.startsWith("--max-heap:"): result = parseNumber(a, 0, s.opts.maxHeap)
+  elif a == "--fail-allocs": s.failAllocs = true
+  elif a == "--fail-calls": s.failCalls = true
+  elif a.startsWith("--fail-call:") or a.startsWith("--fail-calls-from:"):
+    s.opts.faults.on = true
+    s.opts.faults.calls.andLater = a.startsWith("--fail-calls-from:")
+    result = parseNumber(a, 1, s.opts.faults.calls.failAt)
+  elif a.startsWith("--fail-alloc:") or a.startsWith("--fail-allocs-from:"):
+    s.opts.faults.on = true
+    s.opts.faults.allocs.andLater = a.startsWith("--fail-allocs-from:")
+    result = parseNumber(a, 1, s.opts.faults.allocs.failAt)
   elif a == "--format:text": s.opts.style.json = false
   elif a == "--format:json": s.opts.style.json = true
   elif a == "--color:auto": s.opts.style.color = AutoColor
@@ -378,6 +421,7 @@ proc enterSandbox(target, dir: string; args: seq[string]; s: Settings): string =
   let writable = if s.writable.len > 0: wholePath(s.writable) else: ""
   var needed = @[whole, parentDir(wholePath(target))]
   if s.inputs.len > 0: needed.add wholePath(s.inputs)
+  if s.opts.exclusive: needed.add parentDir(parentDir(whole))
   result = restartInSandbox(command, writable, needed)
 
 proc startBatch(p: Program; args: seq[string]; opts: Options; b: Batch; traced = false): Ending =
@@ -400,7 +444,7 @@ proc commandLine(s: Settings; args: seq[string]): string =
   result = "lengi"
   if s.sandbox: result.add " " & quoteShell("--sandbox" & (if s.writable.len > 0: ":" & s.writable else: ""))
   for a in s.passed:
-    if not (a.startsWith("--inputs:") or a.startsWith("--time:") or a.startsWith("--runs:")):
+    if not (a.startsWith("--inputs:") or a.startsWith("--time:") or a.startsWith("--runs:") or a.startsWith("--fail-")):
       result.add " " & quoteShell(a)
   for a in args: result.add " " & (if a == FilePlace: FilePlace else: quoteShell(a))
 
@@ -464,14 +508,146 @@ proc endSearch(pid: int32; name: string; s: Settings): Ending =
   stderr.write "lengi: input: " & shown(input) & ", saved as " & file & "\n"
   stderr.write "lengi: repeat with: " & commandFor(command, file) & "\n"
 
+proc trialRun(p: Program; args: seq[string]; opts: Options; c: var Capture; ending: var Ending; patience: int64;
+              late: var bool): string =
+  ## One run in a process of its own, stopped after `patience` nanoseconds if that is not 0. Returns "" or the error
+  ## message.
+  discard cSeek(0'i32, 0, 0'i32)
+  c = default(Capture)
+  result = startCapture(c)
+  if result.len == 0 and c.pid == 0'i32: leaveCapture run(p, args, opts)
+  late = false
+  if result.len == 0:
+    result = if patience > 0'i64: endCaptureWithin(c, ending, patience, late) else: endCapture(c, ending)
+
+proc reportKey(errors: string): string =
+  ## The first line of the report without its numbers, and its place. Two runs with the same key have found the same.
+  result = ""
+  for line in splitLines(errors):
+    if result.len > 0: return result & line
+    if line.startsWith("{"): return line     # JSON has the place in the same line
+    if line.contains("lengi: error"):      # colours may come first
+      for c in line:
+        if c notin {'0'..'9'}: result.add c
+      result.add "\n"
+
+proc failOption(t: Trial): string =
+  let what = if t.kind == FailAlloc: "alloc" else: "call"
+  result = (if t.andLater: "--fail-" & what & "s-from:" else: "--fail-" & what & ":") & $t.at
+
+proc counted(found: Plan; kinds: set[FaultKind]): string =
+  result = ""
+  if FailAlloc in kinds:
+    result = plural(found.seen[0], "allocation") & " at " & plural(found.places[0], "place")
+  if FailCall in kinds:
+    if result.len > 0: result.add " and "
+    result.add plural(found.seen[1], "call") & " at " & plural(found.places[1], "place")
+
+proc runFailures(p: Program; args: seq[string]; opts: Options; s: Settings): Ending =
+  ## The first run fails nothing and counts the calls. Then one of them fails in each run, and after these runs each
+  ## one fails together with all later ones. A run fails if lengi
+  ## reports something. The exit code of the program says nothing, it may well end with 1 when it has no memory.
+  const
+    Runs = 1000
+    Seconds = 60
+  if not keepInput(): return refuse("cannot keep the input for several runs")
+  parseAll p
+  var mine = opts
+  if mine.style.color == AutoColor: mine.style.color = if useColor(AutoColor): AlwaysColor else: NoColor
+  if not sharePlaces(mine.faults): return refuse("cannot share memory with the runs")
+  mine.faults.on = true
+  var kinds: set[FaultKind] = {}
+  if s.failAllocs: kinds.incl FailAlloc
+  if s.failCalls: kinds.incl FailCall
+  var c = default(Capture)
+  result = Ending(code: 0, finding: NothingFound)
+  var late = false
+  let before = ticks(getMonoTime())
+  var problem = trialRun(p, args, mine, c, result, 0'i64, late)
+  if problem.len > 0:
+    close c
+    return refuse(problem)
+  showAll c
+  close c
+  var stop = passedStop()
+  if stop != 0'i32: endBy stop
+  if result.finding != NothingFound:
+    stderr.write "lengi: the run without a failure ends with a report, no failure was tried\n"
+    return
+  let start = ticks(getMonoTime())
+  let patience = 10'i64 * (start - before) + 5_000_000_000'i64    # a run with a failure may wait for ever
+  let seconds = if s.limits.seconds >= 0: s.limits.seconds else: Seconds
+  let limit = if s.limits.runs > 0: s.limits.runs else: Runs
+  let found = plan(mine.faults, kinds, high(int))
+  var trials: seq[Trial] = @[]
+  for t in found.trials: trials.add t
+  for t in found.trials: trials.add Trial(kind: t.kind, at: t.at, andLater: true)     # the memory stays full
+  forget mine.faults
+  var steps = 0'i64
+  if mine.maxSteps == 0'i64:
+    steps = 10'i64 * found.steps + 1_000_000'i64     # a program may ask for memory in a loop until it gets some
+    mine.maxSteps = steps
+  var keys: seq[string] = @[]
+  var runs, failed, unsupported = 0
+  var worst = NothingFound
+  var timeUp = false
+  for t in trials:
+    if runs >= limit: break
+    timeUp = seconds > 0 and ticks(getMonoTime()) - start >= int64(seconds) * 1_000_000_000'i64
+    if timeUp: break
+    mine.faults.allocs.failAt = if t.kind == FailAlloc: t.at else: 0
+    mine.faults.calls.failAt = if t.kind == FailCall: t.at else: 0
+    mine.faults.allocs.andLater = t.andLater
+    mine.faults.calls.andLater = t.andLater
+    var ending = default(Ending)
+    problem = trialRun(p, args, mine, c, ending, patience, late)
+    if problem.len > 0:
+      close c
+      return refuse(problem)
+    inc runs
+    stop = passedStop()
+    let crashed = ending.finding == NothingFound and ending.code > 128 and not late
+    if ending.finding == UnsupportedFound: inc unsupported
+    elif ending.finding != NothingFound or crashed or late: inc failed
+    if ending.finding != NothingFound or crashed or late or stop != 0'i32:
+      let errors = errorsOf(c)
+      let key = if late: "late\n" elif crashed: "exit code " & $ending.code & "\n" else: reportKey(errors)
+      if keys.find(key) < 0 or stop != 0'i32:
+        keys.add key
+        stderr.write errors
+        if crashed: stderr.write "lengi: the run ended with exit code " & $ending.code & "\n"
+        if late:
+          let waited = plural(int(patience div 1_000_000_000'i64), "second")
+          stderr.write "lengi: the run did not end in " & waited & " and was stopped\n"
+        var options = failOption(t)
+        if steps > 0'i64 and errors.contains("step-limit"): options.add " --max-steps:" & $steps
+        stderr.write "lengi: repeat with: lengi " & options & s.repeat.substr("lengi".len) & "\n"
+      if ending.finding == ErrorFound or crashed or late: worst = ErrorFound
+      elif worst != ErrorFound and (ending.finding == LeaksFound or worst == NothingFound): worst = ending.finding
+    close c
+    if stop != 0'i32: endBy stop
+  var line = "lengi: " & counted(found, kinds) & ", " & plural(runs, "run") & " with a failure"
+  if runs < trials.len:
+    line.add " of " & $trials.len & (if timeUp: ", stopped after " & plural(seconds, "second") & ", see --time"
+                                     else: ", see --runs")
+  line.add ": " & $(runs - failed - unsupported) & " ok, " & $failed & " failed, " & $unsupported & " unsupported"
+  if failed + unsupported > 0: line.add ", " & plural(keys.len, "different report")
+  stderr.write line & "\n"
+  if found.unnoted > 0:
+    stderr.write "lengi: " & plural(found.unnoted, "call") & " at more places were left out, there are too many\n"
+  if worst != NothingFound: result = endingWith(worst)
+
 proc runTarget(target: string; args: seq[string]; settings: Settings): Ending =
   var s = settings
   var dir = target
   if target.endsWith(".nim"):
     if not fileExists(target): return refuse("no file " & target)
-    let problem = compile(target, s.compiler, s.compileOptions, s.opts.hooks, dir)
+    let problem = compile(target, s.compiler, s.compileOptions, s.opts.hooks, s.opts.exclusive, dir)
     if problem.len > 0: return refuse(problem)
-  if s.repeat.len == 0 and (s.fuzzing or s.inputs.len > 0): s.repeat = commandLine(s, args)
+  if s.opts.exclusive and not hasSources(dir & "/../.."):
+    return refuse("--exclusive needs the files *.s.nif of the compiler two folders above " & dir)
+  if s.repeat.len == 0 and (s.fuzzing or s.inputs.len > 0 or s.failAllocs or s.failCalls):
+    s.repeat = commandLine(s, args)
   if s.fuzzing and s.answer < 0'i32:
     s.answer = hostMemoryFile()
     if s.answer < 0'i32: return refuse("cannot keep the input")
@@ -502,6 +678,7 @@ proc runTarget(target: string; args: seq[string]; settings: Settings): Ending =
   if s.fuzzing: result = runFuzzer(p, named, opts, s)
   elif s.inputs.len > 0: result = runInputs(p, named, opts, s)
   elif s.seeds > 0: result = runSeeds(p, named, opts, s.seeds)
+  elif s.failAllocs or s.failCalls: result = runFailures(p, named, opts, s)
   else: result = run(p, named, opts)
 
 proc testFiles(folder: string; files: var seq[string]): string =
@@ -515,6 +692,22 @@ proc testFiles(folder: string; files: var seq[string]): string =
   if files.len == 0: result = "no programs t*.nim in " & folder
   sort files
 
+proc knownReport(file: string): string =
+  ## The kind in a line `# lengi: known KIND` among the comment lines at the start of the program, or "".
+  const Mark = "# lengi: known "
+  result = ""
+  let text = try: readFile(file) except: ""
+  for line in text.splitLines():
+    if line.startsWith(Mark):
+      let words = line.substr(Mark.len).splitWhitespace()
+      return if words.len > 0: words[0].strip(chars = {',', '.', ':', ';'}) else: ""
+    if line.len > 0 and not line.startsWith("#"): return
+
+proc hasReport(errors, kind: string): bool =
+  for line in errors.splitLines():
+    if line.startsWith("lengi: error: " & kind & ":") or line.startsWith("{\"kind\":\"" & kind & "\""): return true
+  result = false
+
 proc runTests(folder: string; settings: Settings): int =
   var files: seq[string] = @[]
   let unreadable = testFiles(folder, files)
@@ -522,7 +715,7 @@ proc runTests(folder: string; settings: Settings): int =
   var s = settings
   if s.opts.style.color == AutoColor: s.opts.style.color = if useColor(AutoColor): AlwaysColor else: NoColor
   openNull 0'i32, 0'i32
-  var failed, unsupported = 0
+  var failed, unsupported, known = 0
   for file in files:
     stdout.write printable(file) & ": "
     flushFile stdout
@@ -536,37 +729,47 @@ proc runTests(folder: string; settings: Settings): int =
       return complain(problem)
     let stop = passedStop()
     if stop != 0'i32: ending = Ending(code: 128 + int(stop), finding: NothingFound)
-    stdout.write (case ending.finding
-                  of ErrorFound: "error"
-                  of LeaksFound: "leak"
-                  of UnsupportedFound: "unsupported"
-                  of NothingFound: (if ending.code == 0: "ok" else: "exit code " & $ending.code)) & "\n"
+    var expected = knownReport(file)
+    if expected == "leak" and not s.opts.leaks or expected == "broken-hook" and not s.opts.hooks: expected = ""
+    let isKnown = expected.len > 0 and hasReport(errorsOf(c), expected)
+    let isGone = expected.len > 0 and not isKnown and ending.finding != UnsupportedFound
+    stdout.write (if isKnown: "known " & expected
+                  elif isGone: "no " & expected & " report, correct the line `# lengi: known`"
+                  else:
+                    case ending.finding
+                    of ErrorFound: "error"
+                    of LeaksFound: "leak"
+                    of UnsupportedFound: "unsupported"
+                    of NothingFound: (if ending.code == 0: "ok" else: "exit code " & $ending.code)) & "\n"
     flushFile stdout
-    if ending.code != 0: showAll c
+    if ending.code != 0 and not isKnown: showAll c
     if stop != 0'i32: endBy stop
-    if ending.finding == UnsupportedFound: inc unsupported
-    elif ending.code != 0: inc failed
+    if isKnown: inc known
+    elif ending.finding == UnsupportedFound: inc unsupported
+    elif ending.code != 0 or isGone: inc failed
     close c
   stdout.write plural(files.len, "program") & ": " &
-    $(files.len - failed - unsupported) & " ok, " & $failed & " failed, " & $unsupported & " unsupported\n"
+    $(files.len - failed - unsupported - known) & " ok, " & (if known > 0: $known & " known, " else: "") & $failed &
+    " failed, " & $unsupported & " unsupported\n"
   result = if failed > 0: 101 elif unsupported > 0: 103 else: 0
 
 proc isForWholeRun(option: string): bool =
   ## Not for a program that the tested one starts.
   result = false
   for name in ["--many-seeds:", "--sandbox", "--verdict:", "--inputs:", "--time:", "--runs:", "--repeat:", "--answer:",
-               "--again", "--program-name:", "--all-orders", "--max-switches:", "--outcomes", "--order:"]:
+               "--again", "--program-name:", "--all-orders", "--max-switches:", "--outcomes", "--order:", "--fail-"]:
     if option.startsWith(name): return true
 
 proc main(): int =
   var s = Settings(opts: Options(leaks: false, track: Track(heapBlock: 0, name: "", offset: -1), costs: false,
-                                 hooks: false, maxSteps: 0'i64, seed: 0, maxHeap: 0,
+                                 hooks: false, exclusive: false, maxSteps: 0'i64, seed: 0, maxHeap: 0, faults: noFaults(),
                                  style: Style(json: false, color: AutoColor),
                                  restart: Restart(options: @[], dir: "", isAgain: false),
                                  orders: OrderSettings(mode: Off, seconds: 60, bound: -1, outcomes: false, plan: "")),
                    seeds: 0, compiler: getEnv("NIMONY", "nimony"), compileOptions: "", sandbox: false,
                    writable: "", name: "", passed: @[], inputs: "",
-                   limits: Limits(seconds: -1, runs: 0), fuzzing: false, answer: -1'i32, repeat: "",
+                   limits: Limits(seconds: -1, runs: 0), fuzzing: false, failAllocs: false, failCalls: false,
+                   answer: -1'i32, repeat: "",
                    help: false, version: false)
   var targets: seq[string] = @[]
   var testing = false
@@ -592,7 +795,8 @@ proc main(): int =
   if testing and (s.fuzzing or s.inputs.len > 0) or s.seeds > 0 and (s.fuzzing or s.inputs.len > 0):
     return complain("--inputs and fuzz cannot be used with test or --many-seeds")
   if s.opts.costs and (s.fuzzing or s.inputs.len > 0): return complain("--costs cannot be used with --inputs or fuzz")
-  if not s.fuzzing and (s.limits.seconds >= 0 or s.limits.runs > 0): return complain("--time and --runs are for fuzz")
+  if not (s.fuzzing or s.failAllocs or s.failCalls) and (s.limits.seconds >= 0 or s.limits.runs > 0):
+    return complain("--time and --runs are for fuzz, --fail-allocs and --fail-calls")
   if s.fuzzing and not s.sandbox and s.answer < 0'i32:
     s.sandbox = sandboxProblem("").len == 0
     if not s.sandbox: stderr.write "lengi: there is no sandbox here, the program can change files\n"
@@ -600,11 +804,23 @@ proc main(): int =
     return complain("--costs and --track cannot be used together")
   if s.opts.hooks and (s.opts.costs or tracks(s.opts.track) or s.fuzzing or s.inputs.len > 0 or s.opts.orders.mode != Off):
     return complain("--hooks cannot be used with --costs, --track, --inputs, --all-orders, --order or fuzz")
+  if s.opts.exclusive and (s.opts.hooks or s.opts.costs or tracks(s.opts.track) or s.fuzzing or s.inputs.len > 0 or
+      s.opts.orders.mode != Off):
+    return complain("--exclusive cannot be used with --hooks, --costs, --track, --inputs, --all-orders, --order " &
+      "or fuzz")
   if s.sandbox:
     let problem = sandboxProblem(s.writable)
     if problem.len > 0: return complain(problem)
   if s.opts.orders.mode == Off and (s.opts.orders.outcomes or s.opts.orders.bound >= 0):
     return complain("--outcomes and --max-switches need --all-orders")
+  let failing = s.failAllocs or s.failCalls
+  if failing and (s.seeds > 0 or s.fuzzing or s.inputs.len > 0 or s.opts.costs or tracks(s.opts.track)):
+    return complain("--fail-allocs and --fail-calls cannot be used with --many-seeds, --inputs, --costs, --track " &
+                    "or fuzz")
+  if failing and s.opts.faults.on:
+    return complain("--fail-allocs and --fail-calls choose the call that fails, leave out the option for one call")
+  if (failing or s.opts.faults.on) and (s.opts.hooks or s.opts.orders.mode != Off):
+    return complain("a call that fails cannot be combined with --hooks, --all-orders or --order")
   if s.opts.orders.mode != Off and (s.seeds > 0 or s.opts.maxHeap > 0):
     return complain("--all-orders and --order cannot be combined with --many-seeds or --max-heap")
   if s.opts.orders.mode != Off and (s.fuzzing or s.inputs.len > 0):

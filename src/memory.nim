@@ -31,9 +31,13 @@
 ## seed it is never a multiple of twice that, with an odd seed always. An access at a fixed offset that needs more is
 ## aligned by chance in one of the two cases at most, so two seeds find it. A check against the alignment of the type
 ## alone would need one run, but it would report code that computes an aligned address in a byte array itself.
+##
+## The buffer of a `seq` or of a long `string` has room behind its elements. `limit` takes this room away from the
+## size that the accesses see, so they fail on the fast ways and `accessError` says why. The whole size stays in
+## `AllocInfo`. `blockSize` gives the room back: the library asks for the size of the buffer before a `seq` grows.
 
-import std/syncio
-import "values", addresses, copies
+import std / [syncio, sets]
+import "values", addresses, copies, exclusive
 
 const
   PoolCells = 16
@@ -41,7 +45,8 @@ const
 
 type
   AllocClass* = enum
-    StackVar, Global, ConstData, HeapBlock, ProcAddr
+    StackVar, Global, ConstData, HeapBlock, ProcAddr,
+    Lent             ## the id of a parameter, see exclusive.nim
 
   Site* = distinct int32
     ## A name and a source position, see `newSite`. A number is cheap to keep for each allocation.
@@ -105,6 +110,7 @@ type
   BlockEventKind* = enum
     NoEvent, Allocated, Freed, Stored, Written, Copied   ## of the tracked block or variable
     Made, FirstRead, Filled                              ## of any heap block, for `--costs`
+    Intruded                                             ## the location of a parameter was changed, see `loans`
 
   BlockEvent* = object
     ## The last thing that happened to an allocation.
@@ -151,6 +157,7 @@ type
     nextIsRef*: bool       ## the block that is allocated next is for the object of a `ref`
     costs: seq[SiteCosts]  ## by site, may be shorter than `sites`
     copies: Copies
+    loans*: Loans          ## for `--exclusive`
     event*: BlockEvent
 
   Chunk = object
@@ -209,7 +216,7 @@ proc initMemory*(seed = 0): Memory =
                   deadVars: newGraveyard(DeadVars), deadBlocks: newGraveyard(DeadBlocks),
                   byAddress: initAddressIndex(), heapBlocks: 0, notable: high(int), track: 0, trackOffset: -1,
                   trackedVars: @[], trackedSizes: @[], counting: false, marksRefs: false, nextIsRef: false,
-                  costs: @[], copies: initCopies(),
+                  costs: @[], copies: initCopies(), loans: initLoans(),
                   event: noEvent())
   result.allocs.add Alloc(base: 0'u64, size: 0'u64, cells: nil, class: Global, live: false, frozen: false,
                           recycled: false, perByte: false, tracked: false, unread: false)
@@ -266,6 +273,7 @@ proc title*(m: Memory; id: AllocId): string =
   of ConstData: result = "constant"
   of HeapBlock: result = "heap block"
   of ProcAddr: result = "proc"
+  of Lent: result = "parameter"
   let name = m.sites[int(m.infos[i].site)].name
   if name.len > 0:
     result.add " "
@@ -284,6 +292,18 @@ proc staleMsg(what: string): string =
 proc known(m: Memory; id: AllocId): bool {.inline.} =
   int(id) > 0 and int(id) < m.allocs.len
 
+const UnusedRoom* = ", the rest is unused capacity"    ## the end of the message for an access to it
+
+proc isLimited(m: Memory; id: AllocId): bool =
+  ## See `limit`.
+  let a = unsafeAddr m.allocs[int(id)]
+  a.live and not a.unread and a.size < m.infos[int(id)].size
+
+proc fitsWhole(m: Memory; p: Pointer; size: int): bool =
+  let whole = m.infos[int(p.prov)].size
+  let off = p.address - m.allocs[int(p.prov)].base
+  off <= whole and uint64(size) <= whole - off
+
 proc accessError(m: Memory; p: Pointer; size, align: int; write: bool): Failure {.noinline.} =
   ## Checks in this order: nil, no allocation, freed, bounds, alignment, writing a constant.
   let what = $size & "-byte" & (if write: " write" else: " read")
@@ -301,6 +321,9 @@ proc accessError(m: Memory; p: Pointer; size, align: int; write: bool): Failure 
   let off = p.address - m.allocs[id].base
   let blockSize = m.allocs[id].size
   if size < 0 or off > blockSize or uint64(size) > blockSize - off:
+    if isLimited(m, p.prov) and size > 0 and fitsWhole(m, p, size):
+      return fail(OutOfBounds, p.prov, what & " at offset " & $off & " of " & name & ". Its seq or string uses " &
+        plural(int(blockSize), "byte") & UnusedRoom)
     return fail(OutOfBounds, p.prov, what & " at offset " & $cast[int64](off) & " of " & name)
   if align > 1 and (p.address and uint64(align - 1)) != 0'u64:
     return fail(Misaligned, p.prov, what & " at offset " & $off & " of " & name & " needs alignment " & $align)
@@ -319,14 +342,28 @@ proc entry(m: var Memory; id: AllocId): AllocPtr {.inline.} =
   if i >= 0 and i < m.allocs.len: addr m.allocs[i]
   else: addr m.allocs[0]
 
+proc isLent*(m: Memory; id: AllocId): bool {.inline.} =
+  int(id) > 0 and int(id) < m.allocs.len and m.allocs[int(id)].class == Lent
+
+proc ownerOf(m: Memory; p: Pointer): AllocId =
+  ## The allocation behind the id of a parameter. `AnyAlloc` for a pointer from an earlier use of the id, which only
+  ## lengi itself can still have, for example as the result of a thread. No other allocation has the address behind the
+  ## last byte.
+  let i = int(m.infos[int(p.prov)].number)
+  let isOld = m.loans.list[i].recycled and p.address - m.loans.list[i].ownerBase > m.loans.list[i].ownerSize
+  result = if isOld: AnyAlloc else: m.loans.list[i].owner
+
 proc settled*(m: var Memory; p: Pointer): Pointer =
   ## The same address with the allocation it is in now, for a pointer with `AnyAlloc`. Builds the index of the
   ## addresses if there is none, or if `add` dropped it.
   result = p
-  if p.prov != AnyAlloc: return
+  if p.prov != AnyAlloc:
+    if m.loans.on and isLent(m, p.prov): result.prov = ownerOf(m, p)
+    if result.prov != AnyAlloc: return
   if not m.byAddress.active:
     m.byAddress.start
-    for i in 1 ..< m.allocs.len: m.byAddress.add m.allocs[i].base, m.infos[i].size, AllocId(i)
+    for i in 1 ..< m.allocs.len:
+      if m.allocs[i].class != Lent: m.byAddress.add m.allocs[i].base, m.infos[i].size, AllocId(i)
     m.byAddress.finish
   result.prov = m.byAddress.find(p.address)
 
@@ -585,6 +622,11 @@ proc release*(m: var Memory; p: Pointer; class: AllocClass; site: Site): Failure
   let e = entry(m, p.prov)
   if not e.live or e.base != p.address or e.class != class:
     if p.prov == AnyAlloc: return release(m, settled(m, p), class, site)
+    if e.class == Lent:
+      if class == StackVar:
+        endLoan m, p.prov
+        return ok()
+      return release(m, settled(m, p), class, site)
     return blockError(m, p, class, "release", DoubleFree)
   dropCells m.pool, e.cells, cellCount(m.infos[int(p.prov)].size), e.perByte
   e.cells = nil
@@ -592,16 +634,25 @@ proc release*(m: var Memory; p: Pointer; class: AllocClass; site: Site): Failure
   e.live = false
   m.infos[int(p.prov)].freedSite = site
   if class == HeapBlock:
-    if e.frozen: noteFreed m, p.prov
+    if e.frozen and not m.loans.on: noteFreed m, p.prov
     bury(m.infos, m.deadBlocks, p.prov)
   elif class == StackVar: bury(m.infos, m.deadVars, p.prov)
   result = ok()
 
+proc unlimit(m: var Memory; id: AllocId) {.inline.} =
+  let e = entry(m, id)
+  if not e.unread: e.size = m.infos[int(id)].size
+
 proc blockSize*(m: var Memory; p: Pointer; dest: var int; class = HeapBlock): Failure =
-  ## The requested size of a heap block, for realloc and allocatedSize. `p` must be its start.
+  ## The requested size of a heap block, for realloc and allocatedSize. `p` must be its start. The block is not
+  ## limited afterwards, see `limit`.
   let q = settled(m, p)
-  result = blockError(m, q, class, "size query", UseAfterFree)
-  if not result.failed: dest = int(m.infos[int(q.prov)].size)
+  let e = entry(m, q.prov)
+  result = if e.live and e.base == q.address and e.class == class: ok()     # without the texts of `blockError`
+           else: blockError(m, q, class, "size query", UseAfterFree)
+  if not result.failed:
+    dest = int(m.infos[int(q.prov)].size)
+    if class == HeapBlock: unlimit m, q.prov
 
 proc bounds*(m: Memory; id: AllocId; base, size: var uint64) =
   ## Of a live allocation, size 0 for any other.
@@ -629,6 +680,11 @@ proc costs*(m: var Memory): seq[(SrcPos, SiteCosts)] =
 
 proc sitePos*(m: Memory; site: Site): SrcPos = m.sites[int(site)].pos
 proc siteName*(m: Memory; site: Site): string = m.sites[int(site)].name
+
+proc callersOf*(m: Memory; site: Site): seq[SrcPos] =
+  result = @[]
+  for c in m.sites[int(site)].callers:
+    if c != NoSite: result.add sitePos(m, c)
 
 proc onSameLine*(m: Memory; a, b: Site): bool =
   a == b or sitePos(m, a).line == sitePos(m, b).line and sitePos(m, a).file == sitePos(m, b).file
@@ -658,6 +714,9 @@ proc maskOf(n: int): uint8 {.inline.} = uint8((1'u32 shl uint32(n)) - 1'u32)
 
 proc maskBits(n: int): uint64 {.inline.} =
   if n >= 8: high(uint64) else: (1'u64 shl uint64(8 * n)) - 1'u64
+
+proc indexOf(m: Memory; a: AllocPtr): int {.inline.} =
+  (cast[int](a) - cast[int](unsafeAddr m.allocs[0])) div sizeof(Alloc)
 
 proc byteIds(a: Alloc): ByteIds {.inline.} = cast[ByteIds](addr a.cells[cellCount(a.size)])
 
@@ -707,6 +766,7 @@ proc readChunk(a: Alloc; off, n: int): Chunk {.inline.} =
 proc useByteIds(m: var Memory; a: var Alloc) {.noinline.} =
   ## One id per byte from now on. Moves the cells.
   if a.perByte: return
+  if not a.unread: a.size = m.infos[indexOf(m, cast[AllocPtr](addr a))].size    # the ids are behind all cells, see `limit`
   let n = cellCount(a.size)
   let cells = newBig(m.pool, n, sizeof(Cell) + 8 * sizeof(AllocId))
   if cells == nil: quit "lengi: out of memory"
@@ -753,12 +813,254 @@ proc writeChunk(m: var Memory; a: var Alloc; off, n: int; c: Chunk) {.inline.} =
     writePart(m, a, off, room, c)
     writePart(m, a, off + room, n - room, upperPart(c, room))
 
+proc clash(m: var Memory; loan: int; kind: Clash): Failure =
+  if kind == NoClash: return ok()
+  m.loans.clashed = loan
+  let l = addr m.loans.list[loan]
+  if l.leadsBack: return ok()
+  let name = m.sites[int(l.name)].name
+  let what = "parameter " & name
+  result = fail(ChangedParam, l.owner,
+    if l.kind == ValueLoan: what & " is read after its value has changed, and it is not var"
+    elif kind == ReadsChange: what & " is read after a write to its location that did not go through " & name
+    else: "this write to parameter " & name & " discards one that did not go through " & name)
+
+proc loanOf(m: Memory; id: AllocId): int {.inline.} = int(m.infos[int(id)].number)
+
+proc relation(m: Memory; id: AllocId; loan: int): Relation =
+  result = Outside
+  let start = m.loans.list[loan].startedAt
+  var id = id
+  while isLent(m, id):
+    let i = loanOf(m, id)
+    if i == loan: return ByParam
+    let l = addr m.loans.list[i]
+    if l.oldestEnd < start or not l.active and l.endedAt < start: result = Unsure
+    id = l.parent
+
+proc refersTo(m: var Memory; p: Pointer; size: int; owner: AllocId): bool =
+  ## One of the pointers in these bytes, at a distance of 8.
+  result = false
+  for i in 0 ..< size shr 3:
+    let e = entry(m, p.prov)
+    if not fits(e[], p, size, 1): return
+    let c = readChunk(e[], int(p.address - e.base) + 8 * i, 8)
+    if c.provMask == 0xff'u8 and not c.mixed and settled(m, Pointer(address: c.bits, prov: c.prov)).prov == owner:
+      return true
+
+proc noteLoad(m: var Memory; p: Pointer; size: int): Failure {.noinline.} =
+  ## A read with the id of a parameter.
+  result = ok()
+  var id = p.prov
+  while isLent(m, id):
+    let i = loanOf(m, id)
+    if m.loans.list[i].active and not m.loans.list[i].leadsBack and m.loans.list[i].thread == m.loans.thread:
+      if size >= 8 and refersTo(m, settled(m, p), size, m.loans.list[i].owner): m.loans.list[i].leadsBack = true
+      elif not result.failed: result = clash(m, i, noteRead(m.loans.list[i], p.address, size))
+    id = m.loans.list[i].parent
+
+proc concernsLoan(m: Memory; id: AllocId): bool =
+  isLent(m, id) or int(id) > 0 and int(id) < m.allocs.len and m.allocs[int(id)].frozen and m.allocs[int(id)].tracked
+
+proc bytesAt(m: var Memory; p: Pointer; size: int): seq[Chunk] =
+  ## Empty if they are not all there.
+  result = @[]
+  let e = entry(m, p.prov)
+  if not fits(e[], p, size, 1): return
+  let off = int(p.address - e.base)
+  for i in 0 ..< (size + 7) shr 3: result.add readChunk(e[], off + 8 * i, min(8, size - 8 * i))
+
+proc sameByte(a, b: Chunk; i: int): bool =
+  let isSet = (a.init shr uint8(i)) and 1'u8
+  result = isSet == ((b.init shr uint8(i)) and 1'u8) and
+    (isSet == 0'u8 or ((a.bits xor b.bits) shr uint64(8 * i) and 0xff'u64) == 0'u64)
+
+template eachPointer(m: Memory; id: AllocId; p, at, body: untyped) {.untyped.} =
+  ## Everything in this allocation that is a pointer, and its offset. Pointers can be at any offset.
+  let a = unsafeAddr m.allocs[int(id)]
+  let size = int(a.size)
+  var ids = default(ByteProv)
+  var run = 0            # bytes with the same id before `off`
+  var last = NoAlloc
+  var off = 0
+  while off < size:
+    let n = min(8, size - off)
+    let mask = a.cells[off shr 3].provMask
+    if not a.perByte and mask == 0'u8:
+      run = 0
+    else:
+      readIds(a[], off, n, ids)
+      for i in 0 ..< n:
+        run = if ids[i] == last: run + 1 else: 1
+        last = ids[i]
+        if run >= 8 and last != NoAlloc:
+          let at = off + i - 7
+          let p = Pointer(address: readChunk(a[], at, 8).bits, prov: last)
+          body
+    off += n
+
+proc leadsBack(m: var Memory; loan: int; q: Pointer; before: seq[Chunk]): bool {.noinline.} =
+  ## Follows the pointers in the location, also those that `before` had there, to one that points to the owner. A
+  ## search that takes too long counts as success.
+  const Most = 1 shl 18     ## cells, for all searches of the loan together
+  let owner = m.loans.list[loan].owner
+  let start = m.loans.list[loan].address
+  let size = m.loans.list[loan].size
+  var seen = initHashSet[int32]()
+  var todo: seq[AllocId] = @[]
+  template follow(x: Pointer) {.untyped.} =
+    let target = settled(m, x)
+    if known(m, target.prov) and m.allocs[int(target.prov)].live and
+        not isStale(m.allocs[int(target.prov)], target.address):
+      if target.prov == owner: return true
+      if not containsOrIncl(seen, int32(target.prov)): todo.add target.prov
+  for k in 0 ..< before.len:
+    let at = q.address + uint64(8 * k)
+    if before[k].provMask == 0xff'u8 and not before[k].mixed and at >= start and at - start < uint64(size):
+      follow Pointer(address: before[k].bits, prov: before[k].prov)
+  var i = 0
+  var id = owner
+  while true:
+    m.loans.list[loan].walked += 1 + cellCount(if id == owner: uint64(size) else: m.allocs[int(id)].size)
+    if m.loans.list[loan].walked > Most: return true
+    if m.allocs[int(id)].cells != nil:
+      eachPointer m, id, p, at:
+        if id != owner or at + 8 > int(start - m.allocs[int(owner)].base) and
+            at < int(start - m.allocs[int(owner)].base) + size: follow p
+    if i == todo.len: return false
+    id = todo[i]
+    inc i
+
+proc noteOutside(m: var Memory; loan: int; q: Pointer; size: int; before, now: seq[Chunk]) =
+  ## A write that is not made from the parameter.
+  let start = m.loans.list[loan].address
+  let length = uint64(m.loans.list[loan].size)
+  var isNew = false
+  var changed: seq[uint64] = @[]
+  for b in 0 ..< size:
+    let at = q.address + uint64(b)
+    if at >= start and at - start < length and not sameByte(now[b shr 3], before[b shr 3], b and 7):
+      changed.add at
+      if not isKnownChange(m.loans.list[loan], at): isNew = true
+  if changed.len == 0: return
+  if isNew and leadsBack(m, loan, q, before):
+    m.loans.list[loan].leadsBack = true
+    return
+  for at in changed: noteChange m.loans.list[loan], at
+  m.loans.intruded.add loan
+  m.event.kind = Intruded
+
+proc noteStore(m: var Memory; p, q: Pointer; size: int; before: seq[Chunk]): Failure =
+  ## `q` is `p` with the allocation. A byte that got the value it had is no change.
+  result = ok()
+  let now = bytesAt(m, q, size)
+  if now.len != before.len: return
+  for k in activeOf(m.loans, q.prov):
+    let i = int(k)
+    if m.loans.list[i].thread != m.loans.thread or m.loans.list[i].leadsBack: continue
+    case relation(m, p.prov, i)
+    of ByParam:
+      let one = clash(m, i, noteWrite(m.loans.list[i], q.address, size))
+      if one.failed: result = one
+    of Unsure: overwrite m.loans.list[i], q.address, size
+    of Outside: noteOutside m, i, q, size, before, now
+
+template lentStore(m: var Memory; p: Pointer; size: int; store: untyped) {.untyped.} =
+  ## A store into an allocation with a loan, or with the id of one.
+  let q = settled(m, p)
+  let isOpen = concernsLoan(m, q.prov)
+  if isOpen: entry(m, q.prov).frozen = false
+  let before = if isOpen: bytesAt(m, q, size) else: @[]
+  store
+  if isOpen:
+    entry(m, q.prov).frozen = true
+    if not result.failed: result = noteStore(m, p, q, size, before)
+
+proc lend*(m: var Memory; p: Pointer; size: int; kind: LoanKind; name: Site): Pointer =
+  ## The pointer that the proc gets instead of its argument. It is the same one if this is the loan of the caller.
+  result = p
+  let q = settled(m, p)
+  if size <= 0 or size > MaxLoan or not fits(entry(m, q.prov)[], q, size, 1): return
+  let e = entry(m, q.prov)
+  if e.frozen and not e.tracked: return
+  var parent = p.prov
+  var oldestEnd = Never
+  while isLent(m, parent) and not m.loans.list[loanOf(m, parent)].active:
+    let l = addr m.loans.list[loanOf(m, parent)]
+    oldestEnd = min(oldestEnd, min(l.endedAt, l.oldestEnd))
+    parent = l.parent
+  if not isLent(m, parent): parent = NoAlloc
+  else:
+    let above = addr m.loans.list[loanOf(m, parent)]
+    if above.address == q.address and above.size == size and above.kind == kind and above.thread == m.loans.thread:
+      return
+  e.frozen = true
+  e.tracked = true
+  var i = takeFree(m.loans)
+  let isOld = i >= 0
+  if not isOld:
+    i = m.loans.list.len
+    m.loans.list.add default(Loan)
+    m.allocs.add Alloc(base: q.address, size: 0'u64, cells: nil, class: Lent, live: true, frozen: false,
+                       recycled: false, perByte: false, tracked: false, unread: false)
+    m.infos.add AllocInfo(size: 0'u64, site: name, freedSite: NoSite, next: NoAlloc, number: int32(i))
+  let id = if isOld: m.loans.list[i].id else: AllocId(m.allocs.len - 1)
+  let o = entry(m, q.prov)
+  m.loans.list[i] = Loan(id: id, owner: q.prov, ownerBase: o.base, ownerSize: o.size, recycled: isOld, parent: parent,
+                         address: q.address, size: size, kind: kind, active: false, isFree: false, leadsBack: false,
+                         walked: 0, startedAt: 0'i64, endedAt: 0'i64, oldestEnd: oldestEnd, thread: 0'i32,
+                         name: int32(name), bytes: @[], changedAt: 0'i32)
+  m.infos[int(id)].site = name
+  begin m.loans, i
+  result.prov = m.loans.list[i].id
+
+proc forgetLoans*(m: var Memory; roots: seq[Pointer]) =
+  ## Finds the ids of ended loans that nothing has any more. `roots`: the pointers that are not in memory.
+  var used = newSeq[bool](m.loans.list.len)
+  var work = m.allocs.len
+  template keep(id: AllocId) {.untyped.} =
+    if isLent(m, id): used[loanOf(m, id)] = true
+  for p in roots: keep p.prov
+  for i in 1 ..< m.allocs.len:
+    let a = addr m.allocs[i]
+    if a.cells == nil: continue
+    let n = cellCount(m.infos[i].size)
+    work += n
+    if a.perByte:
+      for k in 0 ..< int(a.size): keep byteIds(a[])[k]
+    else:
+      for k in 0 ..< n:
+        if a.cells[k].provMask != 0'u8: keep a.cells[k].prov
+  for i in 0 ..< used.len:
+    if m.loans.list[i].active: used[i] = true
+  for i in 0 ..< used.len:
+    if used[i]:
+      var id = m.loans.list[i].parent
+      while isLent(m, id) and not used[loanOf(m, id)]:
+        used[loanOf(m, id)] = true
+        id = m.loans.list[loanOf(m, id)].parent
+  release m.loans, used, work
+
+proc endLoan(m: var Memory; id: AllocId) =
+  let i = loanOf(m, id)
+  if not m.loans.list[i].active: return
+  if finish(m.loans, i):
+    let e = entry(m, m.loans.list[i].owner)
+    if e.tracked:
+      e.tracked = false
+      e.frozen = false
+
 proc checkRead*(m: var Memory; p: Pointer; size: int; align = 1): Failure {.inline.} =
   ## The checks of a read, without the read.
   if fits(entry(m, p.prov)[], p, size, align): ok()
-  else: checkSlowly(m, settled(m, p), size, align)
+  else: checkSlowly(m, p, size, align)
 
 proc checkSlowly(m: var Memory; p: Pointer; size, align: int): Failure {.noinline.} =
+  if isLent(m, p.prov):
+    result = noteLoad(m, p, size)
+    if not result.failed: result = checkRead(m, settled(m, p), size, align)
+    return
+  let p = settled(m, p)
   if wake(m, p.prov) and fits(entry(m, p.prov)[], p, size, align): ok()
   else: accessError(m, p, size, align, false)
 
@@ -823,6 +1125,10 @@ proc loadScalar*(m: var Memory; p: Pointer; size, align: int; dest: var Scalar):
   ## also for a part of a pointer, so a loop that copies single bytes keeps pointers intact.
   if tryLoad(m, p, size, align, dest): return ok()
   if p.prov == AnyAlloc: return loadScalar(m, settled(m, p), size, align, dest)
+  if isLent(m, p.prov):
+    result = noteLoad(m, p, size)
+    if result.failed: return
+    return loadScalar(m, settled(m, p), size, align, dest)
   if wake(m, p.prov): return loadScalar(m, p, size, align, dest)
   result = accessError(m, p, size, align, false)
   if not result.failed:
@@ -832,6 +1138,7 @@ proc loadScalar*(m: var Memory; p: Pointer; size, align: int; dest: var Scalar):
 proc loadNoted*(m: var Memory; p: Pointer; size, align: int; dest: var Scalar): Failure =
   ## `loadScalar` that leaves an event for the first read of a block. The caller has to look at it.
   if tryLoad(m, p, size, align, dest): return ok()
+  if isLent(m, p.prov): return loadScalar(m, p, size, align, dest)
   let q = settled(m, p)
   let first = entry(m, q.prov).unread
   result = loadScalar(m, q, size, align, dest)
@@ -852,6 +1159,9 @@ proc storeScalar*(m: var Memory; p: Pointer; size, align: int; v: Scalar): Failu
   ## Storing a scalar with `init` false makes the bytes uninitialised.
   if tryStore(m, p, size, align, v): return ok()
   if p.prov == AnyAlloc: return storeScalar(m, settled(m, p), size, align, v)
+  if m.loans.on and concernsLoan(m, p.prov):
+    lentStore m, p, size: result = storeScalar(m, settled(m, p), size, align, v)
+    return
   if entry(m, p.prov).unread:
     fillsCopy m, p.prov, int(p.address - entry(m, p.prov).base), size
     unhidden m, p.prov: result = storeScalar(m, p, size, align, v)
@@ -862,6 +1172,22 @@ proc storeScalar*(m: var Memory; p: Pointer; size, align: int; v: Scalar): Failu
     return storeScalar(m, p, size, align, v)
   result = accessError(m, p, size, align, true)
   if not result.failed and size > 8: result = fail(Unsupported, p.prov, "scalar of " & $size & " bytes")
+
+proc storeParts*(m: var Memory; p: Pointer; size, align: int; v: Scalar; known: uint64): Failure =
+  ## The bytes that `known` does not have lose their value.
+  if m.loans.on and concernsLoan(m, p.prov):
+    lentStore m, p, size: result = storeParts(m, settled(m, p), size, align, v, known)
+    return
+  if p.prov == AnyAlloc and settled(m, p).prov != AnyAlloc:
+    return storeParts(m, settled(m, p), size, align, v, known)
+  result = storeScalar(m, p, size, align, Scalar(bits: v.bits, prov: NoAlloc, init: false))
+  if result.failed: return
+  let event = m.event
+  for i in 0 ..< size:
+    if ((known shr uint64(i)) and 1'u64) != 0'u64:
+      let b = Scalar(bits: (v.bits shr uint64(8 * i)) and 0xff'u64, prov: NoAlloc, init: true)
+      discard storeScalar(m, p + i, 1, 1, b)   # not `tryStore`, which refuses the tracked block
+  m.event = event
 
 proc writtenEvent(id: AllocId; v: Scalar): BlockEvent =
   BlockEvent(kind: Written, old: 0'u64, now: 0'u64, id: id, value: v, source: nilPointer())
@@ -891,9 +1217,7 @@ proc storeTracked(m: var Memory; p: Pointer; size, align: int; v: Scalar): Failu
   if isFirst and not result.failed:
     m.event = BlockEvent(kind: Stored, old: old.bits, now: v.bits, id: p.prov, value: v, source: nilPointer())
 
-proc siteOf(m: Memory; a: AllocPtr): Site =
-  let i = (cast[int](a) - cast[int](unsafeAddr m.allocs[0])) div sizeof(Alloc)
-  result = m.infos[i].site
+proc siteOf(m: Memory; a: AllocPtr): Site = m.infos[indexOf(m, a)].site
 
 proc originOf(m: Memory; s: AllocPtr; at: int): AllocId =
   ## Of an unset byte. `AnyAlloc` if it is not known.
@@ -966,6 +1290,39 @@ proc copyBackward(m: var Memory; d, s: AllocPtr; destOff, srcOff, size: int) =
     left -= n
     copyChunk(m, d, s, destOff + left, srcOff + left, n)
 
+proc limit(m: var Memory; id: AllocId; start, used: uint64) {.inline.} =
+  ## Only the first `used` bytes of the heap block that begins at `start` are in use, the rest is room for a `seq` or
+  ## `string` to grow into. An access to it is an error until `blockSize` or the next call. Does nothing for a pointer
+  ## to anything else, so a wrong guess of the caller costs a missed error and no false one.
+  let e = entry(m, id)
+  if e.base != start or e.class != HeapBlock or not e.live or e.unread or e.perByte: return
+  let info = addr m.infos[int(id)]
+  if used >= info.size: e.size = info.size
+  else:
+    if info.size > uint64(8 * PoolCells) and used <= uint64(8 * PoolCells):
+      nameCells e, info.site, 0, cellCount(used)     # `copyForward` takes it for a small block now
+    e.size = used
+
+proc seqLenChanged*(m: var Memory; len: Pointer; itemSize: int) =
+  ## `len` of a `seq` was stored at this address, the pointer to its buffer is behind it.
+  let e = entry(m, len.prov)
+  let off = len.address - e.base
+  if off >= e.size or e.size - off < 16'u64 or (off and 7'u64) != 0'u64 or e.perByte: return
+  let n = addr e.cells[int(off shr 3)]
+  let data = addr e.cells[int(off shr 3) + 1]
+  if n.init != 0xff'u8 or data.provMask != 0xff'u8: return
+  let used = if n.bits > uint64(high(int32)): high(uint64) else: n.bits * uint64(itemSize)
+  limit m, data.prov, data.bits, used
+
+proc stringLenChanged*(m: var Memory; len: Pointer; start, least: int) =
+  ## The length of a long `string` was stored at this address, at the start of its block. The characters begin at
+  ## `start`. The library reads `least` of them whatever the length is, and the byte behind the last one is the
+  ## zero that a `cstring` ends with.
+  var n = number(0)
+  if not tryLoad8(m, len, n): return
+  let used = if n.bits >= uint64(high(int32)): high(uint64) else: uint64(start) + max(n.bits + 1'u64, uint64(least))
+  limit m, len.prov, len.address, used
+
 proc originAt*(m: var Memory; p: Pointer; n: int): Site =
   ## Where the unset ones of these bytes began, `NoSite` if it is not known.
   let q = settled(m, p)
@@ -992,6 +1349,14 @@ proc copyBytes*(m: var Memory; dest, src: Pointer; size: int; destAlign = 1; src
   if not fits(s[], src, size, srcAlign) or d.frozen or not fits(d[], dest, size, destAlign):
     if src.prov == AnyAlloc or dest.prov == AnyAlloc:
       return copyBytes(m, settled(m, dest), settled(m, src), size, destAlign, srcAlign)
+    if m.loans.on:
+      if isLent(m, src.prov):
+        result = noteLoad(m, src, size)
+        if result.failed: return
+        return copyBytes(m, dest, settled(m, src), size, destAlign, srcAlign)
+      if concernsLoan(m, dest.prov):
+        lentStore m, dest, size: result = copyBytes(m, settled(m, dest), src, size, destAlign, srcAlign)
+        return
     if size > 0 and wake(m, src.prov): return copyBytes(m, dest, src, size, destAlign, srcAlign)
     if d.unread:
       fillsCopy m, dest.prov, int(dest.address - d.base), size
@@ -1030,6 +1395,9 @@ proc fillBytes*(m: var Memory; dest: Pointer; size: int; value: uint8): Failure 
   let d = entry(m, dest.prov)
   if d.frozen or not fits(d[], dest, size, 1):
     if dest.prov == AnyAlloc: return fillBytes(m, settled(m, dest), size, value)
+    if m.loans.on and concernsLoan(m, dest.prov):
+      lentStore m, dest, size: result = fillBytes(m, settled(m, dest), size, value)
+      return
     if d.unread:
       fillsCopy m, dest.prov, int(dest.address - d.base), size
       unhidden m, dest.prov: result = fillBytes(m, dest, size, value)
@@ -1088,30 +1456,6 @@ proc reach(m: var Memory; address: Pointer; seen: var seq[bool]; todo: var seq[A
   seen[i] = true
   todo.add p.prov
 
-template eachPointer(m: Memory; id: AllocId; p, at, body: untyped) {.untyped.} =
-  ## Everything in this allocation that is a pointer, and its offset. Pointers can be at any offset.
-  let a = unsafeAddr m.allocs[int(id)]
-  let size = int(a.size)
-  var ids = default(ByteProv)
-  var run = 0            # bytes with the same id before `off`
-  var last = NoAlloc
-  var off = 0
-  while off < size:
-    let n = min(8, size - off)
-    let mask = a.cells[off shr 3].provMask
-    if not a.perByte and mask == 0'u8:
-      run = 0
-    else:
-      readIds(a[], off, n, ids)
-      for i in 0 ..< n:
-        run = if ids[i] == last: run + 1 else: 1
-        last = ids[i]
-        if run >= 8 and last != NoAlloc:
-          let at = off + i - 7
-          let p = Pointer(address: readChunk(a[], at, 8).bits, prov: last)
-          body
-    off += n
-
 proc follow(m: var Memory; id: AllocId; seen: var seq[bool]; todo: var seq[AllocId]) =
   ## Reaches everything a pointer in this allocation points to.
   eachPointer m, id, p, at:
@@ -1123,12 +1467,41 @@ proc offsetOfPointer(m: var Memory; id, target: AllocId): int =
   eachPointer m, id, p, at:
     if settled(m, p).prov == target: return at
 
+proc pointersTo*(m: var Memory; id, target: AllocId): seq[int] =
+  ## Every offset where the allocation refers to `target`.
+  result = @[]
+  eachPointer m, id, p, at:
+    if settled(m, p).prov == target: result.add at
+
+proc pointerAt*(m: var Memory; id: AllocId; at: int): Pointer =
+  ## The pointer in the 8 bytes at this offset of a live allocation, a nil pointer if they hold something else.
+  result = nilPointer()
+  if not known(m, id): return
+  let a = unsafeAddr m.allocs[int(id)]
+  if not a.live or a.cells == nil or at < 0 or at + 8 > int(a.size): return
+  var ids = default(ByteProv)
+  readIds(a[], at, 8, ids)
+  for i in 1 ..< 8:
+    if ids[i] != ids[0]: return
+  if ids[0] != NoAlloc: result = settled(m, Pointer(address: readChunk(a[], at, 8).bits, prov: ids[0]))
+
 proc countWord*(m: Memory; id: AllocId; dest: var uint64): bool =
   ## The first word of a block for the object of a `ref`. False if this is another block, or the word is no number.
   let a = unsafeAddr m.allocs[int(id)]
   if not a.live or not a.counted or a.size < 8'u64 or a.perByte: return false
   dest = a.cells[0].bits
   result = a.cells[0].init == 0xff'u8 and a.cells[0].provMask == 0'u8
+
+proc refCount*(m: Memory; p: Pointer; word: var int64): int =
+  ## For `--costs`: the number of the live heap block that begins at `p`, and its first word, where the object of a
+  ## `ref` has its count. 0 if there is no such block, or if the word is no number.
+  let id = p.prov
+  if not known(m, id): return 0
+  let a = unsafeAddr m.allocs[int(id)]
+  if not a.live or a.class != HeapBlock or a.base != p.address or m.infos[int(id)].size < 8'u64 or a.perByte: return 0
+  if a.cells[0].init != 0xff'u8 or a.cells[0].provMask != 0'u8: return 0
+  word = cast[int64](a.cells[0].bits)
+  result = int(m.infos[int(id)].number)
 
 proc countPointers*(m: var Memory): seq[int32] =
   ## By the id of an allocation: how many pointers to it there are in the live ones, at any offset.

@@ -1,5 +1,5 @@
-## Tests of `lengi test`, `--track`, `--costs` and the places in reports. Run it in the root folder of the project, after
-## `build.sh`.
+## Tests of `lengi test`, `--track`, `--costs`, `--fail-allocs` and the places in reports. Run it in the root folder
+## of the project, after `build.sh`.
 
 import std / [syncio, os, envvars, strutils]
 import "../../src/cheaders"
@@ -53,6 +53,19 @@ proc costs(options: string): string =
         result.add line & "\n"
   except: discard
 
+proc counts(options: string): string =
+  ## What `--costs` prints for `counts.nim` after the table of the heap blocks, or the member `counts` in JSON.
+  let nimony = quoteShell(getEnv("NIMONY", "compiler/bin/nimony"))
+  discard execShellCmd("bin/lengi --nimony:" & nimony & " " & options & " " & Folder & "/counts.nim >" & Out & " 2>" & Err)
+  result = ""
+  try:
+    let text = readFile(Err)
+    let table = text.find("lengi: reference count changes")
+    let member = text.find("\"counts\":")
+    if table >= 0: result = text.substr(table)
+    elif member >= 0: result = text.substr(member)
+  except: discard
+
 proc history(options: string): string =
   linesOf(Folder & "/history.nim", options, ["lengi: block ", "  see its history"])
 
@@ -93,6 +106,26 @@ tests/unit/endings/tquit103.nim: exit code 103
 tests/unit/endings/tunsupported.nim: unsupported
 4 programs: 0 ok, 3 failed, 1 unsupported
 """
+check "known reports", lengi("tests/unit/known"), """0
+tests/unit/known/tfreed.nim: known use-after-free
+tests/unit/known/tleak.nim: ok
+2 programs: 1 ok, 1 known, 0 failed, 0 unsupported
+"""
+check "known leak", lengi("tests/unit/known --leaks"), """0
+tests/unit/known/tfreed.nim: known use-after-free
+tests/unit/known/tleak.nim: known leak
+2 programs: 0 ok, 2 known, 0 failed, 0 unsupported
+"""
+check "known reports that do not come", lengi("tests/unit/known/fixed"), """101
+tests/unit/known/fixed/tfixed.nim: no out-of-bounds report, correct the line `# lengi: known`
+tests/unit/known/fixed/tother.nim: no out-of-bounds report, correct the line `# lengi: known`
+2 programs: 0 ok, 2 failed, 0 unsupported
+"""
+const Unchecked = "lengi: noAlloc was not checked for never, tiny: they did not run as a proc of their own. The " &
+  "compiler puts a small proc into its callers, {.noinline.} prevents that\n"
+check "procs with noAlloc that did not run", linesOf(Folder & "/unchecked.nim", "", ["lengi: "]), Unchecked
+check "procs with noAlloc that did not run, as JSON", linesOf(Folder & "/unchecked.nim", "--format:json", ["{"]),
+  "{\"note\":\"no-alloc-unchecked\",\"procs\":[\"never\",\"tiny\"]}\n"
 check "number of the block", history(""), "  see its history with --track:4\n"
 check "history", events("--track:4"), """
 lengi: block 4 allocated at tests/unit/programs/history.nim(10, 15) in main
@@ -139,6 +172,35 @@ check "a block that is lost", linesOf(Folder & "/lib/std/lost.nim", "--track:1",
 check "the line that keeps most", linesOf(Folder & "/kept.nim", "--costs", ["lengi: see"]),
   "lengi: see who keeps the last block of tests/unit/programs/kept.nim(16) with --track:6\n"
 check "costs as JSON", costs("--costs --format:json"), "\"line\":10,\"blocks\":2,\"bytes\":24,\"copied\":24,\"unread\":0,\"needless\":2,\"unknown\":0,\"kept\":0,\"lastKept\":0\n"
+# In `counts.nim` the caller of `keep` releases its `n`, and the loop releases `k`: these two cancel. A reference that is
+# stored, one that is returned, and `GC_ref` with `GC_unref` do not.
+check "reference count changes", counts("--costs"), """
+lengi: reference count changes by line
+       inc       dec    cancel  line
+         3         0         3  tests/unit/programs/counts.nim(10)  t.kids.add n
+         3         0         3  tests/unit/programs/counts.nim(25)  let k = t.kids[i]
+         0         7         0  tests/unit/programs/counts.nim(19)  var t = Tree(kids: @[])
+         0         3         0  tests/unit/programs/counts.nim(20)  for i in 0 ..< 3:
+         0         3         0  tests/unit/programs/counts.nim(24)  for i in 0 ..< t.kids.len:
+         3         0         0  tests/unit/programs/counts.nim(29)  other.kids.add t.kids[i]
+         0         1         0  tests/unit/programs/counts.nim(6)  Tree = object
+         1         0         0  tests/unit/programs/counts.nim(12)  proc pick(t: Tree; i: int): Node {.noinline.} = t.kids[i]
+         1         0         0  tests/unit/programs/counts.nim(15)  GC_ref n
+        11        14         6  all
+lengi: 6 of 11 increments cancelled, 54 %
+lengi: cancelled increments of a parameter: 3 of `n` in keep
+lengi: reference count changes by proc
+       inc       dec    cancel  proc
+         6        13         3  main at tests/unit/programs/counts.nim(18)
+         3         0         3  keep at tests/unit/programs/counts.nim(9)
+         1         0         0  pick at tests/unit/programs/counts.nim(12)
+         1         0         0  pin at tests/unit/programs/counts.nim(14)
+         0         1         0  GC_unref at tests/unit/programs/counts.nim(16)
+"""
+check "reference count changes as JSON", $counts("--costs --format:json").startsWith(
+  "\"counts\":{\"inc\":11,\"dec\":14,\"cancel\":6,\"lines\":[{\"file\":\"tests/unit/programs/counts.nim\",\"line\":10,\"inc\":3,\"dec\":0,\"cancel\":3},"), "true"
+check "the parameters as JSON", $counts("--costs --format:json").endsWith(
+  "\"params\":[{\"param\":\"n\",\"proc\":\"keep\",\"cancel\":3}]}}\n"), "true"
 for number in ["4", "5"]:
   check "a partly initialised copy, history of block " & number,
     linesOf(Folder & "/partly.nim", "--track:" & number, ["lengi: error", "lengi: block " & number & " freed"]),
@@ -205,7 +267,42 @@ lengi: error: leak: 4 heap blocks, 88 bytes in total, refer to each other and ar
   allocated at tests/bad/leak_cycle_closure.nim(16, 17)
   block 6 refers to block 4
   allocated at tests/bad/leak_cycle_closure.nim(13, 20)
+  block 4 holds the variables of work that closures capture
 """
+const Captured = ["  block ", "  the closure", "   10 |"]
+check "closure in a field of the object it captures", linesOf("tests/bad/leak_closure.nim", "--leaks", Captured), """
+  block 4 refers to block 5
+  block 5 refers to block 4
+  block 4 holds the variables of makeButton that closures capture
+  the closure at tests/bad/leak_closure.nim(10, 20) captures b, and b.onClick holds this closure
+   10 |   b.onClick = proc () {.closure.} =
+"""
+check "closure behind two fields and a seq", linesOf("tests/bad/leak_cycle_closure.nim", "--leaks", ["  the closure"]),
+  "  the closure at tests/bad/leak_cycle_closure.nim(13, 35) captures router, and router.routes[0].handler holds " &
+  "this closure\n"
+check "closure in a seq", linesOf("tests/bad/leak_closure_seq.nim", "--leaks", ["  the closure"]),
+  "  the closure at tests/bad/leak_closure_seq.nim(11, 23) captures e, and e.handlers[0] holds this closure\n"
+check "closure made by a closure", linesOf("tests/bad/leak_closure_deep.nim", "--leaks", ["  the closure", "  block 4 holds"]),
+  "  block 4 holds the variables of makeButton that closures capture\n" &
+  "  the closure at tests/bad/leak_closure_deep.nim(13, 22) captures b, and b.onClick holds this closure\n"
+check "closure that does not use the variable", linesOf("tests/bad/leak_closure_shared.nim", "--leaks", ["  its variable"]),
+  "  its variable form refers to block 5, and form.onOpen holds the closure at " &
+  "tests/bad/leak_closure_shared.nim(12, 22), which keeps block 4 alive\n"
+check "closure captured by a closure", linesOf("tests/bad/leak_closure_inner.nim", "--leaks", ["  its variable", "  help"]), """
+  its variable inner holds the closure at tests/bad/leak_closure_inner.nim(7, 20), which uses these variables too
+  help: a closure that another closure of the same proc captures is stored with the variables it uses itself, and reference counting never frees such a block. Declare the captured one as a nested proc and call it by its name, or make the variable nilable and set it to nil after the last call.
+"""
+check "no closure in another cycle", linesOf("tests/bad/leak_cycle.nim", "--leaks", ["  block ", "  help"]), """
+  block 4 refers to block 5
+  block 5 refers to block 4
+  help: reference counting never frees refs that refer to each other. Set one of these fields to nil when the objects are no longer needed, or declare it {.cursor.} if another ref keeps its target alive for as long as the field is used. If the blocks are from alloc, free each of them with dealloc.
+"""
+check "closure as JSON", $linesOf("tests/bad/leak_closure.nim", "--leaks --format:json", ["{\"kind\":\"leak\""]).contains(
+  ",\"closure\":{\"block\":4,\"owner\":\"makeButton\",\"variable\":\"b\",\"target\":5,\"holderBlock\":5,\"holder\":" &
+  "\"b.onClick\",\"proc\":\"an anonymous proc\",\"captures\":true,\"file\":\"tests/bad/leak_closure.nim\",\"line\":10," &
+  "\"col\":20},\"help\":"), "true"
+check "no closure in the JSON of another cycle",
+  $linesOf("tests/bad/leak_cycle.nim", "--leaks --format:json", ["{\"kind\":\"leak\""]).contains("\"closure\""), "false"
 check "cycle as JSON", $linesOf("tests/bad/leak_cycle.nim", "--leaks --format:json", ["{\"kind\":\"leak\""]).contains(
   "\"steps\":[{\"text\":\"block 4 refers to block 5\",\"file\":\"tests/bad/leak_cycle.nim\",\"line\":9,\"col\":15,\"callers\":[" &
   "{\"file\":\"tests/bad/leak_cycle.nim\",\"line\":14,\"col\":1}],\"fromBlock\":4,\"toBlock\":5}"), "true"
@@ -367,8 +464,8 @@ const Spinning = """
 lengi: stopped by SIGTERM
   at tests/unit/programs/stopped.nim(18, 19) in spin
     inlined from std/system/comparisons.nim(105, 10)
-  called from tests/unit/programs/stopped.nim(36, 9) in main
-  called from tests/unit/programs/stopped.nim(39, 6) in the top level of stopped.nim
+  called from tests/unit/programs/stopped.nim(49, 9) in main
+  called from tests/unit/programs/stopped.nim(52, 6) in the top level of stopped.nim
 """
 check "program that gets SIGINT from itself", notes("stopped.nim itself").startsWith(
   "130\noutput\nlengi: stopped by SIGINT\n"), true
@@ -385,6 +482,23 @@ check "stopped with seeds", stopped("spin", "--many-seeds:3").startsWith(
   "143\noutput\nlengi: stopped during seed 0\nlengi: stopped by SIGTERM\n"), true
 check "stopped as JSON", stopped("spin", "--format:json").contains("{\"note\":\"stopped\",\"message\":" &
   "\"stopped by SIGTERM\",\"stack\":[{"), true
+
+const StoppedLeaks = "lengi: error: leak: heap block of 16 bytes is not reachable and was not freed; 2 more leaks of " &
+  "the same origin, 32 bytes in total\n"
+const NotListed = "lengi: the program was stopped, heap blocks that something still refers to are not listed\n"
+check "stopped with --leaks and no lost block", stopped("spin", "--leaks"), "143\noutput\n" & Spinning
+let lostAtStop = stopped("leaks", "--leaks")
+check "leaks of a stopped program", lostAtStop.startsWith("143\noutput\nlengi: stopped by SIGTERM\n") and
+  lostAtStop.contains("\n" & StoppedLeaks) and lostAtStop.endsWith("\n" & NotListed) and
+  not lostAtStop.contains("of 8 bytes"), true
+check "leaks of a stopped program without --leaks", stopped("leaks").contains("leak"), false
+check "leaks at the step limit", linesOf(Folder & "/stopped.nim leaks", "--leaks --max-steps:20000", ["lengi: "]),
+  "lengi: error: step-limit: stopped after 20000 steps\n" & StoppedLeaks & NotListed
+check "no leaks at the step limit", linesOf(Folder & "/stopped.nim spin", "--leaks --max-steps:20000", ["lengi: "]),
+  "lengi: error: step-limit: stopped after 20000 steps\n"
+check "leaks at the step limit as JSON",
+  linesOf(Folder & "/stopped.nim leaks", "--leaks --max-steps:20000 --format:json", ["{\"note\""]),
+  "{\"note\":\"leaks-at-stop\"}\n"
 
 check "struct of a header", reported(Folder & "/header.nim"), "lengi: error: unsupported: size of an unknown type: " &
   "field rlim_cur of struct rlimit has 8 bytes in C and 4 in the declaration"
@@ -454,6 +568,22 @@ check "hooks, example of the guide", linesOf(Folder & "/copy_self.nim", "--hooks
   at tests/unit/programs/copy_self.nim(18, 40) in =copy
   the test ran =copy(x, x), =destroy(x)
 """
+const ChangeOfItem = """
+lengi: error: changed-param: this write to parameter item discards one that did not go through item
+  at tests/unit/programs/swap_in.nim(15, 7) in take
+  the other write was at tests/unit/programs/swap_in.nim(10, 45)
+  in the call at tests/unit/programs/swap_in.nim(14, 3)
+"""
+proc changes(options: string): string =
+  linesOf(Folder & "/swap_in.nim", options, ["lengi: ", "  at ", "  the other write", "  in the call"])
+check "exclusive, example of the guide", changes("--exclusive"), ChangeOfItem
+check "exclusive with --leaks", changes("--exclusive --leaks"), ChangeOfItem
+check "without --exclusive", changes("--leaks"), ""
+check "exclusive, generic procs", linesOf("tests/good/exclusive_generic.nim", "--exclusive", ["lengi"]), ""
+check "exclusive, a value that is partly set", linesOf(Folder & "/partly_changed.nim", "--exclusive", ["  the other write"]),
+  "  the other write was at tests/unit/programs/partly_changed.nim(11, 3)\n"
+check "exclusive with --costs", changes("--exclusive --costs"),
+  "lengi: --exclusive cannot be used with --hooks, --costs, --track, --inputs, --all-orders, --order or fuzz\n"
 check "version", $execShellCmd("bin/lengi --version | grep -Eqx 'lengi ([0-9a-f]+(-dirty)?|unknown), built with Nimony ([0-9a-f]+(-dirty)?|unknown)'"), "0"
 proc writes(place: string): string =
   ## What `--track` shows of tests/unit/programs/writers.nim.
@@ -522,5 +652,44 @@ check "a reference that was not counted", linesOf(Folder & "/history.nim", "", [
 for option in ["--track:4+x", "--track:+4", "--track:", "--track:-a"]:
   check "wrong place " & option, message("bin/lengi " & option & " tests/unit/programs/writers.nim"),
     "2 lengi: cannot use the option " & option & ", see lengi --help"
+const Fails = Folder & "/fails.nim"
+check "each allocation fails once",
+  linesOf(Fails, "--leaks --fail-allocs", ["lengi: error", "lengi: allocation", "lengi: 12"]),
+  """lengi: error: leak: heap block of 8 bytes is not reachable and was not freed
+lengi: allocation 2 returned nil at tests/unit/programs/fails.nim(7, 41), called from tests/unit/programs/fails.nim(18, 27)
+lengi: 12 allocations at 4 places, 12 runs with a failure: 8 ok, 4 failed, 0 unsupported, 1 different report
+"""
+check "the command for one failure", linesOf(Fails, "--leaks --fail-allocs", ["lengi: repeat"]).startsWith(
+  "lengi: repeat with: lengi --fail-alloc:2 --nimony:"), true
+check "one allocation fails", linesOf(Fails, "--leaks --fail-alloc:2", ["lengi: error", "lengi: allocation"]),
+  """lengi: error: leak: heap block of 8 bytes is not reachable and was not freed
+lengi: allocation 2 returned nil at tests/unit/programs/fails.nim(7, 41), called from tests/unit/programs/fails.nim(18, 27)
+"""
+check "all allocations fail from one on", linesOf(Fails, "--leaks --fail-allocs-from:3", ["lengi: "]),
+  "lengi: allocation 3 and the 5 after it returned nil, the first at tests/unit/programs/fails.nim(5, 41), " &
+  "called from tests/unit/programs/fails.nim(18, 27)\n"
+check "an allocation that is not reached", linesOf(Fails, "--fail-alloc:99", ["lengi: "]),
+  "lengi: allocation 99 was not reached, the program made 12 allocations\n"
+check "a limit for the runs", linesOf(Fails, "--leaks --fail-allocs --runs:2", ["lengi: 12"]),
+  "lengi: 12 allocations at 4 places, 2 runs with a failure of 12, see --runs: 1 ok, 1 failed, 0 unsupported, " &
+  "1 different report\n"
+check "without --leaks nothing is found", linesOf(Fails, "--fail-allocs", ["lengi: "]),
+  "lengi: 12 allocations at 4 places, 12 runs with a failure: 12 ok, 0 failed, 0 unsupported\n"
+check "each file call fails once",
+  linesOf("tests/bad/fail_call_unchecked.nim", "--fail-calls", ["lengi: error", "lengi: call", "lengi: 2"]),
+  """lengi: error: null-access: 8-byte read at address 32, probably a field or element of nil
+lengi: call 1 failed, open with errno 24 at tests/bad/fail_call_unchecked.nim(8, 11)
+lengi: 2 calls at 2 places, 4 runs with a failure: 2 ok, 2 failed, 0 unsupported, 1 different report
+"""
+check "a run with a failure that waits for ever",
+  linesOf("tests/good/fork_threads.nim", "--fail-calls", ["lengi: the run did not end"]).endsWith("and was stopped\n"), true
+check "failures and seeds", message("bin/lengi --fail-allocs --many-seeds:2 " & Fails),
+  "2 lengi: --fail-allocs and --fail-calls cannot be used with --many-seeds, --inputs, --costs, --track or fuzz"
+check "failures and all orders", message("bin/lengi --fail-alloc:1 --all-orders " & Fails),
+  "2 lengi: a call that fails cannot be combined with --hooks, --all-orders or --order"
+check "a failure and the search for one", message("bin/lengi --fail-alloc:1 --fail-allocs " & Fails),
+  "2 lengi: --fail-allocs and --fail-calls choose the call that fails, leave out the option for one call"
+check "allocation 0", message("bin/lengi --fail-alloc:0 " & Fails),
+  "2 lengi: cannot use the option --fail-alloc:0, see lengi --help"
 echo "tcommand: ", errors, " errors"
 if errors > 0: quit 1

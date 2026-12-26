@@ -41,6 +41,7 @@ proc testKinds() =
     if start < 0: continue
     let program = content(if kind == Panic: "tests/unit/programs/first_char.nim"   # only with `lengi fuzz` or --inputs
                           elif kind == BrokenHook: "tests/unit/programs/copy_self.nim"   # only if lengi compiles it
+                          elif kind == ChangedParam: "tests/unit/programs/swap_in.nim"
                           else: "tests/bad/readme_" & name.replace("-", "_") & ".nim")
     if kind == Unreachable: continue   # no Nim program is known that ends like this
     check program.len > 0, name & " has no example"
@@ -117,6 +118,40 @@ proc testHistory() =
   same eventLine("block 3 freed", places), "lengi: block 3 freed at a.nim(9, 1)\n  called from a.nim(10, 3) in walk\n" &
     "  called from a.nim(11, 3) in walk\n  called from a.nim(12, 3) in walk\n"
 
+proc testCapture() =
+  proc lines(c: CaptureNote): string =
+    let r = Report(kind: Leak, msg: "cycle", stack: @[], omitted: 0, forkedAt: noPos(), origins: @[], capture: c)
+    let all = text(r, false)
+    result = all.substr(all.find('\n') + 1, all.find("  help: ") - 1)
+  var c = CaptureNote(heapBlock: 4, owner: "make", variable: "", target: 0, holder: "", holderBlock: 0, procName: "",
+                      pos: noPos(), captures: false, sameBlock: false)
+  let first = "  block 4 holds the variables of make that closures capture\n"
+  same lines(c), first
+  check json(Report(kind: Leak, msg: "cycle", capture: c)).find(",\"closure\":{\"block\":4,\"owner\":\"make\"}") > 0,
+    "environment alone in JSON"
+  c.variable = "b"
+  c.target = 5
+  same lines(c), first & "  its variable b refers to block 5\n"
+  c.holderBlock = 7
+  c.procName = "`anonproc"
+  c.pos = SrcPos(file: "no.nim", line: 9'i32, col: 15'i32)
+  c.sameBlock = true
+  same lines(c), first & "  its variable b refers to block 5, and block 7 holds the closure at no.nim(9, 15), " &
+    "which keeps block 4 alive\n"
+  c.holder = "b.onClick"
+  c.captures = true
+  same lines(c), first & "  the closure at no.nim(9, 15) captures b, and b.onClick holds this closure\n"
+  check json(Report(kind: Leak, msg: "cycle", capture: c)).find(",\"variable\":\"b\",\"target\":5,\"holderBlock\":7," &
+    "\"holder\":\"b.onClick\",\"proc\":\"an anonymous proc\",\"captures\":true,\"file\":\"no.nim\",\"line\":9,\"col\":15}") > 0,
+    "closure in JSON"
+  c.procName = "clicked"
+  c.owner = "`tlstmt"
+  c.holderBlock = 4
+  same lines(c), "  block 4 holds the variables of the top level that closures capture\n" &
+    "  its variable b holds the closure clicked at no.nim(9, 15), which uses these variables too\n"
+  check text(Report(kind: Leak, msg: "cycle"), false).find("closure") < 0, "no line without such a block"
+  check json(Report(kind: Leak, msg: "cycle")).find("closure") < 0, "no field without such a block"
+
 proc testMarks() =
   let text = "a = b()  # lengi: intended leak\n" &              # 1
              "  ## lengi: intended leak, for the cache\n" &      # 2 and 3
@@ -145,6 +180,7 @@ testKinds()
 testNames()
 testPrintable()
 testMarks()
+testCapture()
 testText()
 testCallers()
 testHistory()

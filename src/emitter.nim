@@ -23,6 +23,9 @@ type
     ty*: Ty
     pos, width: int32
 
+  LengthKind* = enum
+    NoLength, SeqLength, StringLength   ## see `lengthStored` in lower.nim
+
   Label = object
     pc, blk: int32
 
@@ -54,6 +57,9 @@ type
     usesOvf*: bool
     inlined*: int32               ## see `Position`
     isFirst*: bool                ## the statement is the first one of its block
+    length*: LengthKind           ## of the field that `field` saw last, with the type of its object in `lengthOf`
+    lengthOf*: Cursor
+    lengths*: Table[SymId, (LengthKind, Cursor)]   ## pointers to such a field: `inc s.len` goes through one
 
 const
   Anywhere* = -1'i32
@@ -380,7 +386,8 @@ proc newLower*(m: Machine; p: Proc; node: Cursor): Lower =
         types: initTable[SymId, Cursor](), taken: initHashSet[SymId](),
         vflags: initHashSet[SymId](), labels: @[], named: initTable[SymId, int32](), blocks: @[], blk: -1'i32,
         breaks: @[], varCount: 0'i32, tempCount: 0'i32, triesLock: false, usesOvf: false,
-        inlined: -1'i32, isFirst: false)
+        inlined: -1'i32, isFirst: false, length: NoLength, lengthOf: default(Cursor),
+        lengths: initTable[SymId, (LengthKind, Cursor)]())
 
 proc layoutFrame*(c: var Lower; params: int) =
   ## parameters, address of the result, overflow flag, variables in memory, temporaries, other registers

@@ -101,17 +101,8 @@ proc partlyLoaded*(m: Machine; address: Pointer; size: int; dest: var Scalar) {.
 
 proc partlyStored*(m: Machine; address: Pointer; size, align: int; v: Scalar): Failure {.noinline.} =
   ## The store of something that is not fully initialised.
-  let p = settled(m.mem, address)
-  result = storeScalar(m.mem, p, size, align, Scalar(bits: v.bits, prov: NoAlloc, init: false))
-  if result.failed: return
-  let known = knownBytes(v)
-  let event = m.mem.event
-  for i in 0 ..< size:
-    if ((known shr uint64(i)) and 1'u64) != 0'u64:
-      let b = Scalar(bits: (v.bits shr uint64(8 * i)) and 0xff'u64, prov: NoAlloc, init: true)
-      discard storeScalar(m.mem, p + i, 1, 1, b)   # not `tryStore`, which refuses the tracked block
-  m.mem.event = event
-  nameOrigin m.mem, p, size, originOf(v)
+  result = storeParts(m.mem, address, size, align, v, knownBytes(v))
+  if not result.failed: nameOrigin m.mem, address, size, originOf(v)
 
 proc loadBits*(m: Machine; p: Pointer; first, width: int; signed: bool; dest: var Scalar): Failure {.noinline.} =
   ## A bit field, byte by byte, because in a packed object it can lie across the units of its type.

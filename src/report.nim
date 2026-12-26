@@ -23,6 +23,19 @@ type
     callers*: seq[SrcPos]   ## of an allocation
     fromBlock*, toBlock*: int   ## in a cycle of `leak`: the numbers for `--track`
 
+  CaptureNote* = object
+    ## In a cycle of `leak`: a block that holds the variables which closures of a proc captured.
+    heapBlock*: int        ## its number, 0 if the cycle has no such block
+    owner*: string         ## the proc that declares the variables, as in the Leng file
+    variable*: string      ## the one that leads around the cycle, "" if it is not known
+    target*: int           ## the block that this variable refers to
+    holder*: string        ## what has the closure, `b.onClick`, "" if it is not known
+    holderBlock*: int      ## the block with the closure, 0 if no closure was found
+    procName*: string      ## the closure, as in the Leng file
+    pos*: SrcPos           ## where it is written
+    captures*: bool        ## the code of the closure uses the variable
+    sameBlock*: bool       ## the closure has `heapBlock` as its own environment
+
   Report* = object
     kind*: ErrorKind
     note*: string          ## not "": no error of the program that lengi found, but something it tells. `kind` is unused
@@ -39,6 +52,7 @@ type
     otherPos*: SrcPos
     steps*: seq[Step]       ## the ways to the locks of `lock-order`, the blocks of a cycle of `leak`
     omittedSteps*: int
+    capture*: CaptureNote   ## of a cycle of `leak`
     count*: int            ## leaks of the same origin that this report stands for, or 0
     hookOrder*: string     ## for `broken-hook`: the calls that show it, or ""
     valuePos*: SrcPos      ## and where the program destroys `x`
@@ -63,7 +77,8 @@ type
 
 const
   CountHelp* = "a reference was released that was not counted, for example by `GC_unref`, a wrong hook or a copy of the " &
-    "bits. The history shows each change of the count."
+    "bits, or a {.cursor.} field or variable was used after the last counted reference was gone. The history shows " &
+    "each change of the count."
   Help*: array[ErrorKind, string] = [
     NullAccess: "the pointer is nil. Was it ever set, or did a call that returns nil on failure go unchecked?",
     InvalidPointer: "no data has this address. Perhaps it was computed, cast from a number, or it is the " &
@@ -109,12 +124,28 @@ const
       "hook own it.",
     BrokenHook: "after =wasMoved(x), =destroy(x) must do nothing, and all other hooks must still work with x. A value and " &
       "its copy must be independent: each is destroyed once, in any order. =copy(x, x) must keep the value.",
+    ChangedParam: "a `var` parameter needs its location for itself until the call ends, and any other parameter keeps " &
+      "its value. Copy the value to a variable and pass that, or make the change through the parameter.",
+    Allocates: "a proc with the pragma noAlloc and the procs it calls must not take memory from the heap. Reserve it " &
+      "before the call, or use a buffer of a fixed size.",
     Unsupported: "this is a limit of lengi and says nothing about your program. Other code for lengi can be " &
       "chosen with `when defined(lengi)`. See the limits in doc/guide.md."]
+
+  CapacityHelp* = "the seq or string became shorter after the pointer was taken, or the pointer goes beyond its " &
+    "length. Only the elements below `len` exist. The room behind them is kept for elements that are added later."
 
   CycleHelp* = "reference counting never frees refs that refer to each other. Set one of these fields to nil when " &
     "the objects are no longer needed, or declare it {.cursor.} if another ref keeps its target alive for as long " &
     "as the field is used. If the blocks are from alloc, free each of them with dealloc."
+
+  ClosureHelp* = "a closure keeps the variables that it captures alive, and here one of them leads back to the " &
+    "closure. Set the place that holds the closure to nil when the object is no longer needed, let the closure " &
+    "capture a {.cursor.} copy of the variable if the object lives longer than the closure, or pass the object to " &
+    "the closure as a parameter."
+
+  OwnClosureHelp* = "a closure that another closure of the same proc captures is stored with the variables it uses " &
+    "itself, and reference counting never frees such a block. Declare the captured one as a nested proc and call " &
+    "it by its name, or make the variable nilable and set it to nil after the last call."
 
   LostRefHelp* = "A ref was overwritten or freed without =destroy, for example by zeroMem, copyMem or dealloc, or " &
     "`GC_unref` was not called after `GC_ref`."
@@ -398,6 +429,30 @@ proc addCycle(s: var string; p: Paint; blocks: seq[Step]) =
     titles.add b.text
   addOrigins s, p, @[], origins, titles
 
+proc ownerText(c: CaptureNote): string =
+  if c.owner == "`tlstmt": "the top level" else: prettyName(c.owner, c.pos.file)
+
+proc closureText(c: CaptureNote): string =
+  (if c.procName.startsWith("`"): "the closure" else: "the closure " & quoted(c.procName)) & " at " & show(c.pos)
+
+proc addCapture(s: var string; p: Paint; c: CaptureNote) =
+  if c.heapBlock == 0: return
+  s.add "  block " & $c.heapBlock & " holds the variables of " & ownerText(c) & " that closures capture\n"
+  let variable = if c.variable.len > 0: "its variable " & c.variable else: "it"
+  let refers = variable & " refers to block " & $c.target
+  if c.holderBlock == 0 or c.procName.len == 0:
+    if c.variable.len > 0: s.add "  " & refers & "\n"
+    return
+  let holder = if c.holder.len > 0: c.holder else: "block " & $c.holderBlock
+  if c.holderBlock == c.heapBlock:
+    s.add "  " & variable & " holds " & closureText(c) &
+      (if c.sameBlock: ", which uses these variables too\n" else: "\n")
+  elif c.captures: s.add "  " & closureText(c) & " captures " & c.variable & ", and " & holder & " holds this closure\n"
+  else:
+    s.add "  " & refers & ", and " & holder & " holds " & closureText(c) &
+      (if c.sameBlock: ", which keeps block " & $c.heapBlock & " alive\n" else: "\n")
+  addSnippet s, p, c.pos
+
 proc helpOf(r: Report): string = (if r.help.len > 0: r.help else: Help[r.kind])
 
 proc isTemporary(name: string): bool = name == "temporary" or name.find('`') >= 0
@@ -430,6 +485,7 @@ proc text*(r: Report; color: bool): string =
       result.add "  " & step.text & " at " & show(step.pos) & "\n"
       addSnippet result, p, step.pos
   if r.omittedSteps > 0: result.add "  ... and " & plural(r.omittedSteps, "more block") & "\n"
+  addCapture result, p, r.capture
   if r.hookOrder.len > 0:
     result.add "  the test ran " & r.hookOrder & "\n"
     result.add "  x is the value that the program destroys at " & show(r.valuePos) & "\n"
@@ -512,6 +568,23 @@ proc addConflict(s: var string; r: Report) =
   addPos s, r.otherPos
   s.add '}'
 
+proc addCaptureJson(s: var string; c: CaptureNote) =
+  if c.heapBlock == 0: return
+  s.add ",\"closure\":{\"block\":" & $c.heapBlock & ",\"owner\":"
+  addJson s, ownerText(c)
+  if c.variable.len > 0:
+    s.add ",\"variable\":"
+    addJson s, c.variable
+    s.add ",\"target\":" & $c.target
+  if c.holderBlock > 0 and c.procName.len > 0:
+    s.add ",\"holderBlock\":" & $c.holderBlock & ",\"holder\":"
+    addJson s, c.holder
+    s.add ",\"proc\":"
+    addJson s, prettyName(c.procName, c.pos.file)
+    s.add ",\"captures\":" & (if c.captures: "true," else: "false,")
+    addPos s, c.pos
+  s.add '}'
+
 proc addSteps(s: var string; r: Report) =
   if r.steps.len > 0:
     s.add ",\"steps\":["
@@ -526,6 +599,7 @@ proc addSteps(s: var string; r: Report) =
       s.add '}'
     s.add ']'
   if r.omittedSteps > 0: s.add ",\"omittedSteps\":" & $r.omittedSteps
+  addCaptureJson s, r.capture
   if r.count > 1: s.add ",\"count\":" & $r.count
 
 proc addThreads(s: var string; r: Report) =
@@ -620,6 +694,24 @@ proc printIntended*(blocks, bytes: int; style: Style) =
   else:
     writeMessage "lengi: " & plural(blocks, "lost heap block") & " with " & plural(bytes, "byte") &
       (if blocks == 1: " is" else: " in total are") & " marked as intended\n"
+
+proc printStopped*(style: Style) =
+  ## Behind the leaks of a program that did not come to its end.
+  if style.json: writeMessage "{\"note\":\"leaks-at-stop\"}\n"
+  else:
+    writeMessage "lengi: the program was stopped, heap blocks that something still refers to are not listed\n"
+
+proc printNoAllocUnchecked*(names: seq[string]; style: Style) =
+  if style.json:
+    var list = ""
+    for name in names:
+      if list.len > 0: list.add ','
+      addJson list, name
+    writeMessage "{\"note\":\"no-alloc-unchecked\",\"procs\":[" & list & "]}\n"
+  else:
+    writeMessage "lengi: noAlloc was not checked for " & names.join(", ") & ": " &
+      (if names.len == 1: "it" else: "they") & " did not run as a proc of " & (if names.len == 1: "its" else: "their") &
+      " own. The compiler puts a small proc into its callers, {.noinline.} prevents that\n"
 
 proc print*(r: Report; style: Style) =
   if afterHalfLine() or not style.json and messagesOnTerminal(): writeMessage "\n"

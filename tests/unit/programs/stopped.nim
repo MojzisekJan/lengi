@@ -17,6 +17,18 @@ proc onSignal(sig: cint) {.cdecl.} =
 proc spin() {.noinline.} =
   while number != 0: number = number xor 2
 
+proc drop(i: int): int {.noinline.} =
+  let lost = cast[ptr int](alloc(16))
+  lost[] = i
+  result = lost[]
+
+proc lose() {.noinline.} =
+  ## Three blocks are lost, one stays in a variable.
+  let kept = cast[ptr int](alloc(8))
+  kept[] = 0
+  for i in 0 ..< 3: kept[] += drop(i)
+  while kept[] != 0: number = number xor 2
+
 proc work(arg: pointer) {.nimcall.} =
   var own = 1
   while own != 0: own = own xor 2
@@ -33,6 +45,7 @@ proc main {.raises.} =
   of "itself": discard raiseSignal(cint(2))
   of "input": echo stdin.readLine()
   of "threads": join worker
+  of "leaks": lose()
   else: spin()
   echo "not reached"
 
