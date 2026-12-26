@@ -111,7 +111,7 @@ tests/tparser.nim: ok
 
 ## Limits
 
-- Only code that runs is checked, so the result depends on the tests.
+- Only code that runs is checked, so the result depends on the tests. `--coverage` prints the lines that did not run.
 - Programs run much slower, a simple loop about 20 times and code with strings or tables 50 to 90 times. Before each run the
   program is compiled, the first time this takes several seconds.
 - Only common C functions are supported. C files of the project are checked too, with [some exceptions](doc/guide.md#c-files).

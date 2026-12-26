@@ -57,6 +57,7 @@ type
     breaks*: seq[int32]           ## the label behind each open loop and case, the innermost last
     varCount*, tempCount*: int32  ## what needs memory at most, see `survey`
     triesLock*: bool         ## the proc is `tryAcquireSys`
+    start*: NifLineInfo      ## for `--coverage`, see `startOfBody`
     isC*: bool               ## the proc is a function of a C file
     usesOvf*: bool
     inlined*: int32               ## see `Position`
@@ -76,6 +77,40 @@ proc isLibFile*(m: Machine; f: FileId): bool =
   if m.fromLib[i] == 0'i8:
     m.fromLib[i] = if libraryPart(m.prog.pool.filenames[f]) >= 0: 1'i8 else: 2'i8
   result = m.fromLib[i] == 1'i8
+
+proc isOwn(m: Machine; n: Cursor): bool =
+  let info = rawLineInfo(n)
+  result = info.isValid and not isLibFile(m, info.file)
+
+proc firstOwn(m: Machine; n: Cursor; dest: var Cursor): bool =
+  if isOwn(m, n):
+    dest = n
+    return true
+  result = false
+  if n.kind == TagLit:
+    var k = sub(n)
+    while k.hasMore:
+      if firstOwn(m, k, dest): return true
+      skip k
+
+proc startOfBody*(m: Machine; body: Cursor): NifLineInfo =
+  ## The first place of a proc in a file of the program, not valid for a proc of the library.
+  var place = body
+  result = if not cursorIsNil(body) and firstOwn(m, body, place): rawLineInfo(place) else: default(NifLineInfo)
+
+proc placeOfStatement*(m: Machine; n: Cursor; start: NifLineInfo; place: var Cursor): bool =
+  ## For `--coverage`: the node with the place of a statement in a file of the program. A template of the library such
+  ## as `echo` may leave only the arguments with a place there, or the list around its statements. A hook that was
+  ## inlined has the places of the fields of its type, which are not behind `start`.
+  if n.kind != TagLit or n.stmtKind in {NoStmt, LabS, MflagS, VflagS}: false
+  elif isOwn(m, n):
+    place = n
+    true
+  elif n.stmtKind in {StmtsS, ScopeS, AlwaysS}: false
+  elif firstOwn(m, n, place):
+    let info = rawLineInfo(place)
+    info.file == start.file and info.line >= start.line
+  else: false
 
 proc at*(c: var Lower; n: Cursor) =
   ## The next instructions belong to this node, if it has a position.
@@ -389,7 +424,7 @@ proc newLower*(m: Machine; p: Proc; node: Cursor): Lower =
         ovfReg: 0'i32, retReg: 0'i32, arrayNode: 0, arrayLevels: 0, isEnd: false, locals: initTable[SymId, Val](),
         types: initTable[SymId, Cursor](), taken: initHashSet[SymId](),
         vflags: initHashSet[SymId](), labels: @[], named: initTable[SymId, int32](), blocks: @[], blk: -1'i32,
-        breaks: @[], varCount: 0'i32, tempCount: 0'i32, triesLock: false, usesOvf: false,
+        breaks: @[], varCount: 0'i32, tempCount: 0'i32, triesLock: false, start: default(NifLineInfo), usesOvf: false,
         inlined: -1'i32, isFirst: false, length: NoLength, lengthOf: default(Cursor),
         lengths: initTable[SymId, (LengthKind, Cursor)]())
 

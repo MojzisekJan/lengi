@@ -10,12 +10,16 @@ import "../compiler/src/lib" / intrinsics
 import values, memory, modules, code, symbols, expressions, lower, arithmetic, partial, builtins
 import cnames, transfer, externs, stdio, sockets, descriptors, threads, races, lockorder, processes, signals
 import leaks, marks, messages, report, capture, orders, points, closures
-import peephole, backwards, inputs, trace, hooks, costs, hookcheck, exclusive, varparams, noalloc, refcosts, faults
+import peephole, backwards, inputs, trace, hooks, costs, hookcheck, exclusive, varparams, noalloc, refcosts, faults, coverage
 import laws, lawcheck, keeplaws, snapshots
 from stores import Kept
 from parts import start, wantsFree
 
 type
+  Coverage* = enum
+    ## Whether a run notes the lines that ran, and which lines there are.
+    NoLines, RanLines, AllLines
+
   Track* = object
     ## What `--track` names.
     heapBlock*: int      ## its number, or 0
@@ -27,6 +31,7 @@ type
     track*: Track
     costs*: bool         ## print what the heap blocks of each source line cost
     hooks*: bool         ## test the hooks of the program with the values that it destroys
+    coverage*: Coverage
     laws*: bool          ## test `==`, `hash`, `<` and the like with the values that the program compares
     exclusive*: bool     ## find changes of `var` parameters from outside
     arrayBounds*: bool   ## find accesses that leave an array but not its object
@@ -2052,6 +2057,7 @@ proc exec(vm: var Vm): Outcome =
         goOnAt vm, pc + 1
         let tested = testHooks(vm, int(i.imm), r[0])
         if tested != Done: return tested
+      of OpSeen: vm.m.seen[int(i.imm)].ran = true
       of OpTestLaws:
         goOnAt vm, pc + 1
         let tested = testLaws(vm, int(i.imm))
@@ -3025,6 +3031,7 @@ proc newVm(prog: Program; opts: Options; regs: Regs): Vm =
   result.m.clearsAll = opts.leaks or opts.exclusive or opts.arrayBounds or tracks(opts.track)
   result.m.noAllocs = noAllocProcs(prog.dir & "/../..")
   result.m.countsRefs = opts.costs
+  result.m.notesLines = opts.coverage != NoLines
   result.m.hookChecks.on = opts.hooks
   if opts.laws:
     result.m.laws.on = true
@@ -3209,6 +3216,7 @@ proc run*(prog: Program; args: seq[string]; opts: Options): Ending =
   if opts.laws and last in {Done, Exited} and not vm.family.isChild: printLaws vm.m.laws, opts.style
   if opts.costs and not vm.family.isChild:
     printCosts costs(vm.m.mem), refLines(vm), refParams(vm), vm.refCosts, opts.style
+  if opts.coverage != NoLines: noteLines vm.m, withAll = opts.coverage == AllLines and not vm.family.isChild, opts.restart.dir & "/../.."
   if last == Stopped:
     flushPrinted vm.host
     flushFiles()

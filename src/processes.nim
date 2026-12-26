@@ -8,7 +8,7 @@
 
 import std / os
 from std / posix / posix import CCharArray
-import platform, values, memory, code, cnames, transfer, externs, threads, signals, spawn
+import platform, messages, values, memory, code, cnames, transfer, externs, threads, signals, spawn
 
 type
   Shell = object
@@ -200,6 +200,8 @@ proc withLengi(args: seq[Buffer]; again: Restart): seq[Buffer] =
   ## For the program its own file is lengi. Its arguments come after those that start lengi.
   result = @[cString("lengi"), cString("--again")]
   for option in again.options: result.add cString(option)
+  let lines = passLines()
+  if lines >= 0'i32: result.add cString("--coverage-file:" & $lines)
   result.add cString(again.dir)
   for i in 1 ..< args.len: result.add args[i]
 

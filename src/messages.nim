@@ -13,10 +13,12 @@ const
 
 var messageFile = 2'i32
 var resultFile = -1'i32
+var linesFile = -1'i32
 
 proc hostFcntl(fd, command, least: int32): int32 {.importc: "fcntl", header: "<fcntl.h>".}
 proc hostWrite(fd: int32; data: pointer; n: int): int {.importc: "write", header: "<unistd.h>".}
 proc hostPwrite(fd: int32; data: pointer; n, at: int): int {.importc: "pwrite", header: "<unistd.h>".}
+proc hostPread(fd: int32; data: pointer; n, at: int): int {.importc: "pread", header: "<unistd.h>".}
 proc hostClose(fd: int32): int32 {.importc: "close", header: "<unistd.h>".}
 proc hostFstat(fd: int32; buf: pointer): int32 {.importc: "fstat", header: "<sys/stat.h>".}
 proc hostIsatty(fd: int32): int32 {.importc: "isatty", header: "<unistd.h>".}
@@ -52,6 +54,30 @@ proc writeResult*(finding: uint8): bool =
   var value = finding
   result = resultFile < 0'i32 or hostPwrite(resultFile, addr value, 1, 0) == 1
 
+proc keepLines*(fd: int32) =
+  ## The file for the lines that ran, see coverage.nim. All processes share its end, so nobody writes over another one.
+  let copy = duplicate(fd)
+  linesFile = if copy >= 0'i32: copy else: fd
+  if copy >= 0'i32: discard hostClose(fd)
+
+proc passLines*(): int32 =
+  ## As `passResult`.
+  if linesFile >= 0'i32: discard hostFcntl(linesFile, SetFlags, 0'i32)
+  result = linesFile
+
+proc addLines*(text: string): bool =
+  var text = text
+  result = text.len == 0 or linesFile >= 0'i32 and
+    hostWrite(linesFile, cast[pointer](text.toCString), text.len) == text.len
+
+proc keptLines*(): string =
+  result = ""
+  var part = newString(65536)
+  while true:
+    let n = hostPread(linesFile, cast[pointer](part.toCString), part.len, result.len)
+    if n <= 0: return
+    result.add part.substr(0, n - 1)
+
 proc renewStderr*() =
   ## Descriptor 2 is another file now, and lengi has changed it, not the program.
   if messageFile > 2'i32: discard hostClose(messageFile)
@@ -59,13 +85,14 @@ proc renewStderr*() =
 
 proc visible*(fd: int32): int32 {.inline.} =
   ## The descriptor for a call of the program, -1 instead of one that belongs to lengi.
-  if fd > 2'i32 and (fd == messageFile or fd == resultFile): -1'i32 else: fd
+  if fd > 2'i32 and (fd == messageFile or fd == resultFile or fd == linesFile): -1'i32 else: fd
 
 proc makeRoom*(fd: int32) =
   ## The program is about to use this number for a descriptor of its own, by `dup2`.
   if visible(fd) == fd: return
   if fd == messageFile: keepMessages fd
-  else: resultFile = duplicate(fd)
+  elif fd == resultFile: resultFile = duplicate(fd)
+  else: linesFile = duplicate(fd)
 
 var startFolder = ""
 var halfLines: array[2, bool]      ## of stdout and stderr, after the last write of the program

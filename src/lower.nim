@@ -482,6 +482,11 @@ proc stmt(c: var Lower; n: Cursor) =
   if n.kind == DotToken: return
   let user = c.user
   at c, n
+  if c.start.isValid:
+    var place = n
+    if placeOfStatement(c.m, n, c.start, place):
+      emit c, OpSeen, 0'i32, 0'i32, 0'i32, int64(c.m.seen.len)
+      c.m.seen.add SeenStatement(node: place, ran: false)
   case n.stmtKind
   of StmtsS, AlwaysS: stmts c, n
   of ScopeS:
@@ -604,6 +609,7 @@ proc prepare*(m: Machine; id: int32) =
   let start = home(m, p.decl, d.body)
   var c = newLower(m, p, start)
   c.isC = isC
+  if m.notesLines: c.start = startOfBody(m, d.body)
   c.varCount = int32(p.sig.params.len)
   if m.mem.loans.on: c.varCount += c.varCount
   survey c, d.body

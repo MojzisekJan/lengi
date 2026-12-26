@@ -13,7 +13,7 @@ const
 proc changes(i: Instr; r: int32): bool =
   ## The register may have another value after the instruction.
   case i.op
-  of OpNop, OpStore, OpStoreI, OpStoreBits, OpCopy, OpZero, OpBound, OpSwitch, OpLock, OpTrack, OpCount, OpRet,
+  of OpNop, OpStore, OpStoreI, OpStoreBits, OpCopy, OpZero, OpBound, OpSwitch, OpLock, OpTrack, OpCount, OpSeen, OpRet,
      OpRetAgg, OpNoReturn, OpStop, OpUnsupported, OpLenStored: false
   of OpCall, OpCallReady, OpCallPtr, OpExtern, OpIntrinsic: i.c == r or r >= i.b
   of OpOvf: i.a == r or i.imm == int64(r)

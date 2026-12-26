@@ -56,6 +56,8 @@ if getEnv("NIM", "").len > 0:
     "0\n5 4328536765788902069 -8347672646840470193 -3187588326247851814 3\n"
   check "programs that osproc starts", lengi("nim --leaks --mm:orc " & Folder & "/nim2/processes.nim"),
     "0\n(output: \"out\\nerr\\n\", exitCode: 3)\nthrough a pipe\n0\nvalue\n/\n"
+  check "lines of Nim 2 that did not run", lengi("nim --coverage " & Folder & "/nim2/lines.nim"),
+    "0\nFEW\nlengi: 8 of 9 lines ran, these did not:\n  " & Folder & "/nim2/lines.nim(10)  echo \"nine\"\n"
   check "a data race in Nim 2", lengi("nim " & Folder & "/nim2/race.nim", 1),
     "101\nlengi: error: data-race: read of 8 bytes of global total of 8 bytes races with the write by thread 1\n"
   check "an option that nobody knows", lengi("nim --leakz " & Folder & "/nim2/race.nim", 0), "2\n"

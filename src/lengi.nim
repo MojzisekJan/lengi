@@ -21,7 +21,8 @@
 ## - `threads.nim` decides which thread runs, `races.nim` and `stores.nim` what the threads see of each other.
 ##   `orders.nim` tries all orders, `points.nim` says which operations matter for that.
 ## - `leaks.nim` groups the blocks that are lost at the end. `report.nim` prints what was found, `costs.nim` the table
-##   of `--costs`, with the changes of reference counts from `refcosts.nim`. `sandbox.nim` protects the files of the
+##   of `--costs`, with the changes of reference counts from `refcosts.nim`. `coverage.nim` lists the lines that did not
+##   run. `sandbox.nim` protects the files of the
 ##   user.
 ## - `keephooks.nim`, `hookcheck.nim` and `hookruns.nim` are for `--hooks`: they keep the hooks of the program through the
 ##   compiler, decide what to test, and run the tests.
@@ -40,7 +41,7 @@
 
 import std / [syncio, algorithm, cmdline, strutils, os, osproc, dirs, files, paths, envvars, monotimes]
 import platform, values, modules, cfiles, layout, symbols, eval, messages, capture, orders, report, processes, sandbox
-import signals, inputs, trace, fuzz, keephooks, varparams, keeplaws, faults, cprogram, sourcefiles
+import signals, inputs, trace, fuzz, keephooks, varparams, keeplaws, faults, cprogram, sourcefiles, coverage
 
 const
   # the commits, set by build.sh
@@ -85,6 +86,8 @@ lengi fuzz [options] prog.nim [args]
                  their bytes, the bytes copied, the blocks that were never read, the
                  copies that were not needed, and the blocks that were not freed.
                  Then the changes of the reference counts of ref objects by line
+  --coverage     print which lines of the program did not run. With --many-seeds and
+                 test, the lines that did not run in any run
   --hooks        test the hooks =destroy, =wasMoved, =dup, =copy and =sink that the
                  program defines, with values that it destroys. Compiles it into a
                  folder of its own, where no hook is inlined or left out
@@ -307,6 +310,7 @@ proc runSeeds(p: Program; args: seq[string]; opts: Options; seeds: int): Ending 
     if stop != 0'i32: endBy stop
     if isLast: return
     inc mine.seed
+    if mine.coverage == AllLines: mine.coverage = RanLines
 
 type
   Settings = object
@@ -320,6 +324,7 @@ type
     sandbox: bool
     writable: string        ## the folder that a sandboxed program may change, or ""
     name: string            ## `paramStr(0)` of the program if it is not the target
+    linesElsewhere: bool    ## another process of lengi prints which lines ran
     passed: seq[string]     ## the options for lengi in the sandbox
     inputs: string          ## the folder with inputs, or ""
     limits: Limits          ## of fuzz, -1 seconds: not set
@@ -366,6 +371,7 @@ proc parseOption(a: string; s: var Settings): bool =
   elif a.startsWith("--c-file:"): s.cFiles.add a.substr("--c-file:".len)
   elif a.startsWith("--c-option:"): s.cOptions.add a.substr("--c-option:".len)
   elif a == "--costs": s.opts.costs = true
+  elif a == "--coverage": s.opts.coverage = AllLines
   elif a == "--hooks": s.opts.hooks = true
   elif a == "--laws": s.opts.laws = true
   elif a == "--exclusive": s.opts.exclusive = true
@@ -414,6 +420,12 @@ proc parseOption(a: string; s: var Settings): bool =
     var file = 0
     result = parseNumber(a, 0, file)
     s.answer = int32(file)
+  elif a.startsWith("--coverage-file:"):
+    var file = 0
+    result = parseNumber(a, 3, file)
+    s.linesElsewhere = result
+    if result: keepLines int32(file)
+    if s.opts.coverage == NoLines: s.opts.coverage = RanLines
   elif a.startsWith("--verdict:"):
     var file = 0
     result = parseNumber(a, 3, file)
@@ -455,6 +467,7 @@ proc enterSandbox(target, dir: string; args: seq[string]; s: Settings): string =
   command.add "--program-name:" & args[0]
   let file = passResult()
   if file >= 0'i32: command.add "--verdict:" & $file
+  if s.linesElsewhere: command.add "--coverage-file:" & $passLines()
   if s.answer >= 0'i32: command.add "--answer:" & $s.answer
   if s.repeat.len > 0: command.add "--repeat:" & s.repeat
   command.add whole
@@ -800,6 +813,7 @@ proc runTests(folder: string; settings: Settings): int =
   var s = settings
   if s.opts.style.color == AutoColor: s.opts.style.color = if useColor(AutoColor): AlwaysColor else: NoColor
   openNull 0'i32, 0'i32
+  s.linesElsewhere = s.opts.coverage != NoLines
   var failed, unsupported, known = 0
   for file in files:
     stdout.write printable(file) & ": "
@@ -842,12 +856,12 @@ proc runTests(folder: string; settings: Settings): int =
 proc isForWholeRun(option: string): bool =
   ## Not for a program that the tested one starts.
   result = false
-  for name in ["--many-seeds:", "--sandbox", "--verdict:", "--inputs:", "--time:", "--runs:", "--repeat:", "--answer:",
+  for name in ["--many-seeds:", "--coverage", "--sandbox", "--verdict:", "--inputs:", "--time:", "--runs:", "--repeat:", "--answer:",
                "--again", "--program-name:", "--c-file:", "--c-option:", "--all-orders", "--max-switches:", "--outcomes", "--order:", "--fail-"]:
     if option.startsWith(name): return true
 
 proc main(): int =
-  var s = Settings(opts: Options(leaks: false, track: Track(heapBlock: 0, name: "", offset: -1), costs: false,
+  var s = Settings(opts: Options(leaks: false, track: Track(heapBlock: 0, name: "", offset: -1), costs: false, coverage: NoLines,
                                  hooks: false, laws: false, exclusive: false, arrayBounds: false, maxSteps: 0'i64, seed: 0, maxHeap: 0,
                                  faults: noFaults(),
                                  style: Style(json: false, color: AutoColor),
@@ -856,7 +870,7 @@ proc main(): int =
                    seeds: 0, compiler: getEnv("NIMONY", "nimony"), compileOptions: "", cFiles: @[], cOptions: @[],
                    isNim: false, nim: getEnv("NIM", "nim"),
                    sandbox: false,
-                   writable: "", name: "", passed: @[], inputs: "",
+                   writable: "", name: "", linesElsewhere: false, passed: @[], inputs: "",
                    limits: Limits(seconds: -1, runs: 0), fuzzing: false, failAllocs: false, failCalls: false,
                    answer: -1'i32, repeat: "",
                    help: false, version: false)
@@ -885,6 +899,14 @@ proc main(): int =
   if testing and (s.fuzzing or s.inputs.len > 0) or s.seeds > 0 and (s.fuzzing or s.inputs.len > 0):
     return complain("--inputs and fuzz cannot be used with test or --many-seeds")
   if s.opts.costs and (s.fuzzing or s.inputs.len > 0): return complain("--costs cannot be used with --inputs or fuzz")
+  if s.opts.coverage == AllLines:
+    if s.fuzzing or s.inputs.len > 0 or s.failAllocs or s.failCalls or s.opts.hooks or s.opts.orders.mode != Off:
+      return complain("--coverage cannot be used with --inputs, --fail-allocs, --fail-calls, --hooks, --all-orders, " &
+        "--order or fuzz")
+    if not s.linesElsewhere:
+      let file = hostMemoryFile()
+      if file < 0'i32: return complain("cannot keep the lines that ran")
+      keepLines file
   if not (s.fuzzing or s.failAllocs or s.failCalls) and (s.limits.seconds >= 0 or s.limits.runs > 0):
     return complain("--time and --runs are for fuzz, --fail-allocs and --fail-calls")
   if s.fuzzing and not s.sandbox and s.answer < 0'i32:
@@ -922,8 +944,13 @@ proc main(): int =
     return complain("--costs cannot be used with --all-orders, use it with --order for one of them")
   let target = targets[0]
   if s.name.len > 0: targets[0] = s.name
-  if testing: return runTests(target, s)
+  let prints = s.opts.coverage == AllLines and not s.linesElsewhere
+  if testing:
+    result = runTests(target, s)
+    if prints: printCoverage s.opts.style
+    return
   let ending = runTarget(target, targets, s)
+  if prints: printCoverage s.opts.style
   writeVerdict ending
   result = ending.code
 

@@ -92,6 +92,7 @@ with `--leaks`, `known broken-hook` only with `--hooks` and `known broken-law` o
 | `--track:N` | print the [history](#history-of-a-block) of heap block N |
 | `--track:N+OFFSET`, `--track:NAME` | print [who wrote](#who-wrote-a-value) these bytes of heap block N, or this variable, last |
 | `--costs` | print the [costs of the heap blocks](#costs-of-heap-blocks) by source line at the end |
+| `--coverage` | print [which lines did not run](#lines-that-did-not-run) |
 | `--hooks` | [test the lifetime hooks](#lifetime-hooks) that the program defines |
 | `--laws` | [test the comparisons](#comparisons) that the program defines: `==`, `hash`, `<`, `<=` and the procs given to a sort |
 | `--exclusive` | report changes of the [location of a parameter](#parameters-with-a-second-name) that are not made through it |
@@ -1599,6 +1600,43 @@ counted for all calls of its proc together. A thread variable is shown for each 
 can be passed by address. Its fields are then in the variable of the caller. The report does not name a place if the program
 computed the value, or if it could come from two places.
 
+## Lines that did not run
+
+lengi can only find errors in code that runs. `--coverage` prints at the end which lines of the program did not:
+
+```nim
+import std/syncio
+
+proc half(n: int): int =
+  if n mod 2 != 0:
+    echo "odd"
+    return -1
+  result = n div 2
+
+proc double(n: int): int =
+  result = 2 * n
+
+echo half(8)
+```
+
+```
+$ lengi --coverage half.nim
+4
+lengi: 3 of 6 lines ran, these did not:
+  half.nim(5-6)  echo "odd"
+  half.nim(10)   double was not called
+```
+
+`lengi test --coverage tests` prints one list after all programs, with the lines that did not run in any of them. In the same way
+`--many-seeds` puts all its runs together, and processes that the program makes with `fork` or by a new start of itself are part of
+the run. With `--format:json` the list is one object of the kind `coverage`.
+
+- A line is one that has the start of a statement. It counts as run as soon as one statement on it has run, also in only one
+  instance of a generic proc. So `if n > 9: stop()` in one line counts as run when only the condition has run.
+- The standard library is left out, and so are templates and macros that are not used. In Nim 2 the compiler also leaves out procs
+  that are not used, in Nimony and C they are listed.
+- `--coverage` cannot be used with `--inputs`, `--fail-allocs`, `--fail-calls`, `--hooks`, `--all-orders`, `--order` or `lengi fuzz`.
+
 ## Costs of heap blocks
 
 `--costs` prints a table at the end of the run. A block belongs to the innermost line outside of the standard library. The lines
@@ -1791,7 +1829,7 @@ The compiler inlines small hooks and removes those that the program never calls.
 up to three times, in a folder of its own, and lengi changes its files in between so that all hooks are kept. If a folder with Leng files is
 given instead of a `.nim` file, lengi tests only what is left there.
 
-`--hooks` cannot be used with `--costs`, `--track`, `--inputs`, `--all-orders`, `--order` or `lengi fuzz`.
+`--hooks` cannot be used with `--costs`, `--coverage`, `--track`, `--inputs`, `--all-orders`, `--order` or `lengi fuzz`.
 
 ## Comparisons
 
@@ -2374,7 +2412,7 @@ reports use the names and lines of the Nim source, and a run with threads can be
 
 ## Limits
 
-- Only code that runs is checked.
+- Only code that runs is checked, see [Lines that did not run](#lines-that-did-not-run).
 - Programs run much slower. A loop with 20 million multiplications takes 0.46 seconds in lengi and 0.02 seconds as a
   compiled program.
 - `emit` inside of a proc, assembler and `dlopen` are not supported. [C files](#c-files) of the program are, with the exceptions named
@@ -2445,6 +2483,7 @@ nimony c -d:useMimalloc -r tests/unit/tmemory.nim
 nimony c -d:useMimalloc -r tests/unit/treport.nim
 nimony c -d:useMimalloc -r tests/unit/tcommand.nim
 nimony c -d:useMimalloc -r tests/unit/tcache.nim
+nimony c -d:useMimalloc -r tests/unit/tcoverage.nim
 nimony c -d:useMimalloc -r tests/unit/tcprogram.nim
 nimony c -d:useMimalloc -r tests/unit/torders.nim
 nimony c -d:useMimalloc -r tests/unit/tsandbox.nim

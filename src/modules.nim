@@ -120,6 +120,12 @@ proc hookSyms*(p: Program): seq[SymId] =
     if not cursorIsNil(p.decls[i]) and p.decls[i].stmtKind == ProcS:
       if p.pool.symString(SymId(i)).startsWith("="): result.add SymId(i)
 
+proc procSyms*(p: Program): seq[SymId] =
+  ## The procs that are parsed, see `parseAll`.
+  result = @[]
+  for i in 0 ..< p.decls.len:
+    if not cursorIsNil(p.decls[i]) and p.decls[i].stmtKind == ProcS: result.add SymId(i)
+
 proc findExport*(p: Program; cname: string): SymId =
   ## The symbol a module exports under the C name, or `NoSymId`.
   p.exports.getOrDefault(cname, NoSymId)
@@ -392,6 +398,14 @@ proc loadModule(p: Program; file: string): string =
     p.roots.add root
     result = registerToplevel(p, addChunk(p, ensureMove(b)))
   if result.len > 0: result = file & ": " & result
+
+proc parseSource*(p: Program; file: string): Cursor =
+  ## The tree of a checked module, a file `*.s.nif`.
+  var r = nifreader.open(file)
+  skipDirectives r
+  var b = createTokenBuf(1024, p.pool, p.tags)
+  parse r, b, default(NifLineInfo)
+  result = addChunk(p, ensureMove(b))
 
 proc isLiteral(n: Cursor): bool =
   ## `isLiteral` of codegen.nim: the values C puts into the initializer of the global itself.
