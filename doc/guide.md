@@ -50,11 +50,11 @@ lengi fuzz [options] prog.nim [args]
 ```
 
 A `.nim` file is compiled first. The compiled files are written to `nimcache/lengi/` in the current folder. `DIR` is a folder with the `*.c.nif`
-files of a program that is already compiled. The default allocator is not supported, so such a program must be
-compiled with `-d:useMimalloc`. The name [`lengi`](#unsupported) is defined as in the first case:
+files of a program that is already compiled, with the default allocator or with `-d:useMimalloc`. lengi does not run the code of
+the allocator, each request becomes a block of its own. The name [`lengi`](#unsupported) is defined as in the first case:
 
 ```
-nimony c -d:useMimalloc -d:lengi --nimcache:nimcache scores.nim
+nimony c -d:lengi --nimcache:nimcache scores.nim
 lengi nimcache/c/scoif5d3u        # the folder of the main module
 ```
 
@@ -95,6 +95,7 @@ with `--leaks`, `known broken-hook` only with `--hooks` and `known broken-law` o
 | `--hooks` | [test the lifetime hooks](#lifetime-hooks) that the program defines |
 | `--laws` | [test the comparisons](#comparisons) that the program defines: `==`, `hash`, `<`, `<=` and the procs given to a sort |
 | `--exclusive` | report changes of the [location of a parameter](#parameters-with-a-second-name) that are not made through it |
+| `--array-bounds` | report an access that goes beyond an [array in an object](#arrays-in-objects) but stays in the same block |
 | `--seed:N` | use another order of the threads and other addresses, default 0 |
 | `--many-seeds:N` | try the seeds 0 to N - 1, then show the first run that fails, or the last one. `--seed` is ignored |
 | `--all-orders`, `--all-orders:SECONDS` | try every order of the threads that can make a difference, see [All orders](#all-orders). Default limit: 60 seconds, 0: no limit |
@@ -1247,6 +1248,56 @@ What is different in C code:
 - A few rules differ between C compilers. lengi follows GCC: the values of `s.bits++` and `({ s.bits; })` with a narrow bit field `bits` are of
   type `int`. With Clang they keep the type of the field.
 
+### Programs in C
+
+`lengi prog.c` runs a program that is written only in C. `--c-file:FILE` adds another C file, `--c-option:OPTION` passes an option such
+as `-DNAME` or `-IDIR` to the preprocessor, and the variable `CC` names the C compiler, default `cc`:
+
+```
+lengi --leaks --c-file:list.c --c-option:-Iinclude main.c input.txt
+```
+
+What the list above says about C code holds here too. `--hooks`, `--laws` and `--exclusive` are for Nimony only.
+
+### Programs in Nim 2
+
+`lengi nim prog.nim` checks a program in Nim 2. The Nim compiler writes C, and lengi runs that. A report shows the lines of the Nim files:
+
+```nim
+type Buf = object
+  data: ptr UncheckedArray[int]
+proc fill(b: Buf; n: int) =
+  for i in 0 .. n:
+    b.data[i] = i
+proc main =
+  let b = Buf(data: cast[ptr UncheckedArray[int]](alloc(4 * sizeof(int))))
+  fill(b, 4)
+  dealloc(b.data)
+main()
+```
+
+```
+$ lengi nim bad.nim
+lengi: error: out-of-bounds: 8-byte write at offset 32 of heap block of 32 bytes
+  at bad.nim(5) in fill
+    5 |     b.data[i] = i
+  called from bad.nim(8) in main
+  called from bad.nim(10) in the top level of bad.nim
+  allocated at bad.nim(7)
+    7 |   let b = Buf(data: cast[ptr UncheckedArray[int]](alloc(4 * sizeof(int))))
+  see its history with --track:1
+  help: check the index and the size that was allocated. Raw pointers and slices of them have no bounds checks.
+```
+
+The compiler is the one that `--nim:FILE` or the variable `NIM` names, or `nim` in `PATH`. lengi passes options that it does not know to it,
+so `lengi nim --leaks --mm:orc -d:release --path:src prog.nim` works. A `config.nims` of the project is read as usual.
+
+- lengi adds `-d:useMalloc`, so that every block is an allocation of its own, and `-d:lengi`, for `when defined(lengi)`.
+- There are no columns, because the C code only has the lines of the Nim files.
+- C libraries that are linked to the program are not part of it. A call of one is reported as `unsupported`. C files that the program
+  adds with `{.compile.}` are checked.
+- `lengi test`, `--hooks`, `--laws` and `--exclusive` are for Nimony only.
+
 ## Failed checks
 
 A failed `assert`, an index out of range or a division by zero that the program checks itself ends the compiled program
@@ -1829,6 +1880,55 @@ inlined there are missed. If the compiler fails on the changed files, lengi comp
 
 `--exclusive` cannot be used with `--hooks`, `--laws`, `--costs`, `--track`, `--inputs`, `--all-orders`, `--order` or `lengi fuzz`.
 
+## Arrays in objects
+
+A wrong index can lead from an array to the next field of the same object. The access stays in the block, so lengi does not
+report it by default. `--array-bounds` finds it:
+
+```nim
+import std/syncio
+type Settings = object
+  name: array[4, char]
+  level: int32
+var s = Settings(name: ['a', 'b', 'c', 'd'], level: 1)
+let p = cast[ptr UncheckedArray[char]](addr s.name[0])
+p[4] = 'e'
+echo s.level
+```
+
+```
+$ lengi --array-bounds next_field.nim
+lengi: error: out-of-bounds: 1-byte write at offset 4 of array name of 4 bytes in global s of 8 bytes
+  at next_field.nim(7, 3) in the top level of next_field.nim
+    7 | p[4] = 'e'
+      |   ^
+    inlined from std/system.nim(43, 4)
+  allocated at next_field.nim(5, 5)
+    5 | var s = Settings(name: ['a', 'b', 'c', 'd'], level: 1)
+      |     ^
+```
+
+A pointer that the program makes from an array in an object, or from an element of it, remembers where the array begins and ends.
+In a [C file](#c-files) this is also the pointer that the name of such an array turns into. The pointer keeps these bounds when it
+is stored, passed to a proc or cast to an integer. It may point anywhere, only an access outside of the array is an error.
+
+These accesses are allowed, because correct programs make them:
+
+- after a cast to a pointer to an object that does not fit into the array from there. This is how a program gets from a field to
+  the object around it
+- a load or store of any size at the start of the array
+- a copy, fill or comparison that begins at the start of the array and ends with the object or the block, such as
+  `zeroMem(addr x.a, sizeof(x))`
+- an array of at most one element at the end of an object, and an array at the end of a heap block that is larger than the object.
+  Both stand for an array whose length is not known to the compiler
+- a union: a pointer to an array in it may use all of its fields that share memory
+
+An array of arrays counts as one array. The end of a row is not checked, because much code walks through all rows with one
+pointer. A pointer to a field that is not an array has no bounds, and a difference of two pointers loses them.
+
+The option works together with all others. Most programs take up to a fifth more time with it, a loop that does nothing but use
+such pointers three times as much.
+
 ## Threads
 
 The threads of a program run one at a time. A switch can happen at locks, at atomic operations, and occasionally at jumps and
@@ -2253,7 +2353,7 @@ UndefinedBehaviorSanitizer and ThreadSanitizer.
 | access shortly behind a heap block | yes | no | yes | no | yes |
 | access behind an array on the stack or a global array | no | no | yes | no | yes |
 | wrong offset that hits another live block | no | no | no | no | yes |
-| wrong offset that stays inside the same block | no | no | no | no | no |
+| wrong offset that stays inside the same block | no | no | no | no | with `--array-bounds`, if it leaves an array |
 | use of an uninitialised value | yes | no | no | no | yes |
 | misaligned access, invalid shift, invalid `bool` | no | no | yes | no | yes |
 | data race | no | yes | no | yes | yes |
@@ -2299,6 +2399,7 @@ reports use the names and lines of the Nim source, and a run with threads can be
   may behave differently in the compiled program.
 - A pointer computed from the addresses of two blocks, such as a relative pointer, may access any live block. A wrong
   address is reported only if it does not belong to any block.
+- An access that leaves an array but stays in the same block is reported only with `--array-bounds`.
 - Rules about pointers that must not refer to the same memory are not checked, apart from [parameters](#parameters-with-a-second-name).
 - Only Linux on x86-64 and macOS on ARM64 are supported. On macOS `kevent` works for reading, writing and events of the program,
   but not for timers, processes, signals and changes of files.
@@ -2335,7 +2436,10 @@ compiler in the variable `NIMONY`:
 nimony c -d:useMimalloc -r tests/unit/tmemory.nim
 nimony c -d:useMimalloc -r tests/unit/treport.nim
 nimony c -d:useMimalloc -r tests/unit/tcommand.nim
+nimony c -d:useMimalloc -r tests/unit/tcprogram.nim
 nimony c -d:useMimalloc -r tests/unit/torders.nim
 nimony c -d:useMimalloc -r tests/unit/tsandbox.nim
 nimony c -d:useMimalloc -r tests/unit/tinputs.nim
 ```
+
+`tcprogram.nim` tests programs in C, and programs in Nim 2 if the variable `NIM` has the path of its compiler.

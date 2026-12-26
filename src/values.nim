@@ -90,6 +90,7 @@ proc noPos*(): SrcPos = SrcPos(file: "", line: 0'i32, col: 0'i32)
 
 var libraryFolder = ""       ## the last one that was looked up
 var otherFolder = ""
+var nimFolder* = ""          ## the library of Nim 2, for a program in this language
 
 proc isLibraryFolder(file: string; size: int): bool =
   ## Not every folder `lib/std` belongs to Nimony. A file that cannot be found counts as one of the library, because
@@ -101,10 +102,17 @@ proc isLibraryFolder(file: string; size: int): bool =
   if result: libraryFolder = folder
   else: otherFolder = folder
 
+proc isMadeByNim*(file: string): bool =
+  ## A C file of the compiler of Nim 2.
+  nimFolder.len > 0 and file.endsWith(".nim.c")
+
 proc libraryPart*(file: string): int =
   ## Where `std/...` starts in the path of a file of the standard library, -1 for any other file. A few modules of
   ## `std` use one from `src/lib` of Nimony, which counts too: `lib/nifcore.nim`.
   const Tools = "/src/lib/"
+  if nimFolder.len > 0:
+    if file.startsWith(nimFolder): return nimFolder.len
+    if isMadeByNim(file): return file.rfind('/') + 1
   let at = file.find("/lib/std/")
   if at >= 0: return if isLibraryFolder(file, at + "/lib/std/".len): at + "/lib/".len else: -1
   let tool = file.find(Tools)

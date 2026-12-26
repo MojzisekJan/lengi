@@ -549,6 +549,30 @@ proc arrayLen*(l: var Layout; typ: Cursor): int =
     skip n
     result = lengthOf(n)
 
+proc arrayBounds*(l: var Layout; objType: Cursor; depth: int; f: FieldInfo; first, last: var int;
+                  isLast: var bool): bool =
+  ## The bytes of the object that a pointer to the array `f` may use. Fields that share memory with it belong to them.
+  ## False for no array, and for one of at most one element at the end, which stands for an array of unknown length.
+  let len = arrayLen(l, f.typ)
+  if len <= 0: return false
+  let fields = objectFields(l, baseType(l, objType, depth))
+  first = f.offset
+  last = f.offset + typeInfo(l, f.typ).size
+  var old = -1
+  while last - first != old:
+    old = last - first
+    for g in fields:
+      let start = g.offset + g.bitPos div 8
+      let past = if g.bitWidth > 0: start + (g.bitPos mod 8 + g.bitWidth + 7) div 8
+                 else: start + typeInfo(l, g.typ).size
+      if start < last and past > first:
+        first = min(first, start)
+        last = max(last, past)
+  isLast = depth == 0
+  for g in fields:
+    if g.offset >= last: isLast = false
+  result = len > 1 or not isLast
+
 proc flexCount(value: Cursor): int =
   ## The number of elements an initial value gives to a flexarray.
   result = 0

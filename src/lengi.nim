@@ -1,4 +1,5 @@
 ## lengi: runs a Nimony program from its Leng files and reports undefined behaviour. This is the command line.
+## `cprogram.nim` prepares programs in C and in Nim 2, whose compiler writes C.
 ##
 ## Leng is what the compiler makes of a program before it writes C: destructors, moves and generics are worked out.
 ## `nimony c -d:useMimalloc --nimcache:DIR prog.nim` writes a file `DIR/c/<main>/<module>.c.nif` for each module. The way
@@ -28,6 +29,7 @@
 ##   compiler, decide what to test, and run the tests with the values that `snapshots.nim` has copied.
 ## - `varparams.nim` and `exclusive.nim` are for `--exclusive`: which parameters are `var`, and what happened to the
 ##   location of each of them since the call.
+## - `parts.nim` is for `--array-bounds`: the arrays in objects that pointers were made from.
 ## - `inputs.nim` runs a program once for each input, `fuzz.nim` makes up inputs with what `trace.nim` has noted.
 ## - `marks.nim` reads the comments for lengi in the source, `noalloc.nim` finds the procs with the pragma `noAlloc`.
 ##
@@ -38,7 +40,7 @@
 
 import std / [syncio, algorithm, cmdline, strutils, os, osproc, dirs, files, paths, envvars, monotimes]
 import platform, values, modules, cfiles, layout, symbols, eval, messages, capture, orders, report, processes, sandbox
-import signals, inputs, trace, fuzz, keephooks, varparams, keeplaws, faults
+import signals, inputs, trace, fuzz, keephooks, varparams, keeplaws, faults, cprogram
 
 const
   # the commits, set by build.sh
@@ -46,14 +48,17 @@ const
   nimonyCommit {.strdefine.} = "unknown"
 
   Usage = """lengi [options] prog.nim [args]
+lengi [options] prog.c [args]
+lengi nim [options] prog.nim [args]
 lengi [options] DIR [args]
 lengi test [options] FOLDER
 lengi fuzz [options] prog.nim [args]
-  Runs a Nimony program in an interpreter and stops at the first error: use after
+  Runs a program in Nimony or C, or with nim one in Nim 2, in an interpreter and stops
+  at the first error: use after
   free, access out of bounds, uninitialised or invalid values, misaligned access,
   data races, deadlocks, locks taken in different orders, and others.
   Only code that runs is checked. A normal run without an error adds no output.
-  DIR is a folder with *.c.nif files, made by `nimony c -d:useMimalloc -d:lengi`.
+  DIR is a folder with *.c.nif files, made by `nimony c -d:lengi`.
   test runs every program FOLDER/t*.nim and shows the output of those that fail.
   fuzz makes up inputs for the program, as stdin or as a file in place of the argument
   @@, until one leads to an error. It saves this input in the current folder. The program
@@ -65,6 +70,11 @@ lengi fuzz [options] prog.nim [args]
   -d:NAME, --define:NAME, --path:DIR
                  passed to the compiler
   --nimony:FILE  the compiler, default: the variable NIMONY, then `nimony` in PATH
+  --nim:FILE     the compiler for lengi nim, default: the variable NIM, then `nim` in PATH.
+                 After the word nim, options that lengi does not know go to it
+  --c-file:FILE  for prog.c: another C file of the program, for each file once
+  --c-option:OPTION
+                 for prog.c: an option for the C preprocessor, such as -DNAME or -IDIR
   --leaks        report heap blocks that are not reachable at the end. The comment
                  `# lengi: intended leak` where a block is allocated allows it
   --track:N      show the history of heap block N, and at the end what
@@ -85,6 +95,8 @@ lengi fuzz [options] prog.nim [args]
   --exclusive    report a change of the location of a `var` parameter that is not made
                  through the parameter while the call runs. Compiles the program
                  into a folder of its own, where no such call is inlined
+  --array-bounds report an access that goes beyond an array but stays in the same
+                 object, when it is made with a pointer to the array or an element
   --seed:N       another order of the threads and other addresses, default 0
   --many-seeds:N try the seeds 0 to N - 1, N is at least 1. Show only the first
                  run that fails, or the last one. --seed is ignored
@@ -169,7 +181,7 @@ proc compile(source, compiler, options: string; hooks, laws, exclusive: bool; di
   try: createDir(paths.path(cache))
   except: return "cannot create the folder " & cache & " here, start lengi in a folder with write permission"
   let log = cache & "/compile.log"
-  # The allocator of the default build is not known to lengi. This one calls plain C functions.
+  # lengi replaces the procs of either allocator. This one has fewer of them.
   let cmd = quoteShell(compiler) & " c -d:useMimalloc -d:lengi" & options & " --nimcache:" & quoteShell(cache) & " " &
             quoteShell(source) & " > " & quoteShell(log) & " 2>&1"
   var code = execShellCmd(cmd)
@@ -300,6 +312,9 @@ type
     seeds: int              ## 0: one run with `opts.seed`
     compiler: string
     compileOptions: string  ## quoted for the shell
+    cFiles, cOptions: seq[string]   ## for a program in C
+    isNim: bool             ## the program is written in Nim 2
+    nim: string             ## its compiler
     sandbox: bool
     writable: string        ## the folder that a sandboxed program may change, or ""
     name: string            ## `paramStr(0)` of the program if it is not the target
@@ -343,10 +358,16 @@ proc parseOption(a: string; s: var Settings): bool =
   elif a == "--version": s.version = true
   elif a == "--leaks": s.opts.leaks = true
   elif a.startsWith("--track:"): result = parseTrack(a, s.opts.track)
+  elif a.startsWith("--nim:"):
+    s.nim = a.substr("--nim:".len)
+    result = s.nim.len > 0
+  elif a.startsWith("--c-file:"): s.cFiles.add a.substr("--c-file:".len)
+  elif a.startsWith("--c-option:"): s.cOptions.add a.substr("--c-option:".len)
   elif a == "--costs": s.opts.costs = true
   elif a == "--hooks": s.opts.hooks = true
   elif a == "--laws": s.opts.laws = true
   elif a == "--exclusive": s.opts.exclusive = true
+  elif a == "--array-bounds": s.opts.arrayBounds = true
   elif a.startsWith("--seed:"): result = parseNumber(a, 0, s.opts.seed)
   elif a.startsWith("--many-seeds:"): result = parseNumber(a, 1, s.seeds)
   elif a == "--all-orders" or a.startsWith("--all-orders:"):
@@ -400,6 +421,7 @@ proc parseOption(a: string; s: var Settings): bool =
     s.compileOptions.add " " & quoteShell(a)
     for name in ["-d:nimMaxHeap=", "--define:nimMaxHeap="]:
       if a.startsWith(name): result = parseNumber(":" & a.substr(name.len), 0, s.opts.maxHeap)
+  elif s.isNim and a.len > 2: s.compileOptions.add " " & quoteShell(a)      # the compiler refuses what it does not know
   else: result = false
 
 proc launcher(target, dir: string; options: seq[string]): string =
@@ -409,7 +431,7 @@ proc launcher(target, dir: string; options: seq[string]): string =
   result = dir & "/start"
   try:
     createDir(paths.path(result))
-    result.add "/" & (if target.endsWith(".nim"): splitFile(target).name else: extractFilename(wholePath(dir)))
+    result.add "/" & (if target.endsWith(".nim") or target.endsWith(".c"): splitFile(target).name else: extractFilename(wholePath(dir)))
     var text = "#!/bin/sh\nexec " & quoteShell(getAppFilename()) & " --again"
     for option in options: text.add " " & quoteShell(option)
     text.add " " & quoteShell("--program-name:" & result) & " " & quoteShell(wholePath(dir)) & " \"$@\"\n"
@@ -654,13 +676,55 @@ proc runFailures(p: Program; args: seq[string]; opts: Options; s: Settings): End
     stderr.write "lengi: " & plural(found.unnoted, "call") & " at more places were left out, there are too many\n"
   if worst != NothingFound: result = endingWith(worst)
 
+proc prepareC(target: string; s: Settings; dir: var string): string =
+  ## Makes the folder of a program in C. Returns "" or the error message.
+  var sources: seq[CFile] = @[]
+  for file in @[target] & s.cFiles:
+    if not fileExists(file): return "no file " & file
+    sources.add CFile(path: wholePath(file), options: s.cOptions)
+  let name = splitFile(target).name
+  let cache = "nimcache/lengi/" & name & "-" & pathKey(target)
+  dir = cache & "/c/" & name
+  result = writeProgram(wholePath(cache), name, getEnv("CC", "cc"), sources)
+
+proc prepareNim(target: string; s: Settings; dir: var string): string =
+  ## Compiles a program in Nim 2 to C and makes the folder for it. Returns "" or the error message.
+  if not fileExists(target): return "no file " & target
+  let name = splitFile(target).name
+  let cache = wholePath("nimcache/lengi/" & name & "-" & pathKey(target) & "-nim")
+  try: createDir(paths.path(cache))
+  except: return "cannot create the folder " & cache & " here, start lengi in a folder with write permission"
+  let log = cache & "/compile.log"
+  # `useMalloc` makes every request a block of its own. Without -f the list of the C files is not complete.
+  let code = execShellCmd(quoteShell(s.nim) & " c -f --compileOnly --cc:gcc --lineDir:on --stackTrace:off --hints:off " &
+    "-d:useMalloc -d:noSignalHandler -d:lengi" & s.compileOptions & " --nimcache:" & quoteShell(cache & "/nim") & " " &
+    quoteShell(target) & " > " & quoteShell(log) & " 2>&1")
+  if code != 0:
+    try: stderr.write readFile(log)
+    except: discard
+    return if code == 126 or code == 127: "cannot run the compiler " & s.nim & ", name it with --nim:/path/to/nim/bin/nim"
+           else: "could not compile " & target
+  let description = try: readFile(cache & "/nim/" & name & ".json") except: ""
+  let sources = nimSources(description)
+  if sources.len == 0: return "the compiler " & s.nim & " made no list of C files for " & target
+  dir = cache & "/c/" & name
+  result = writeProgram(cache, name, getEnv("CC", "cc"), sources, libraryOf(sources))
+
 proc runTarget(target: string; args: seq[string]; settings: Settings): Ending =
   var s = settings
   var dir = target
-  if target.endsWith(".nim"):
+  if s.isNim and target.endsWith(".nim"):
+    let problem = prepareNim(target, s, dir)
+    if problem.len > 0: return refuse(problem)
+  elif target.endsWith(".nim"):
     if not fileExists(target): return refuse("no file " & target)
     let problem = compile(target, s.compiler, s.compileOptions, s.opts.hooks, s.opts.laws, s.opts.exclusive, dir)
     if problem.len > 0: return refuse(problem)
+  elif target.endsWith(".c"):
+    let problem = prepareC(target, s, dir)
+    if problem.len > 0: return refuse(problem)
+  if isCProgram(dir) and (s.opts.hooks or s.opts.exclusive or s.opts.laws):
+    return refuse("--hooks, --laws and --exclusive are for programs in Nimony")
   if (s.opts.exclusive or s.opts.laws) and not hasSources(dir & "/../.."):
     let option = if s.opts.laws: "--laws" else: "--exclusive"
     return refuse(option & " needs the files *.s.nif of the compiler two folders above " & dir)
@@ -678,11 +742,12 @@ proc runTarget(target: string; args: seq[string]; settings: Settings): Ending =
     if start.len > 0: named[0] = start
   if s.sandbox: return refuse(enterSandbox(target, dir, named, s))
   let p = newProgram()
-  let problem = loadProgram(p, dir)
+  let isC = isCProgram(dir)
+  let problem = if isC: loadCProgram(p, dir) else: loadProgram(p, dir)
   if problem.len > 0:
     if fileExists(target & ".nim"): return refuse("no folder " & target & ", for the program use " & target & ".nim")
     return refuse(problem)
-  loadCFiles p, dir
+  if not isC: loadCFiles p, dir
   let early = constructorOf(p)
   if early.len > 0: return refuse("unsupported: the C function " & early & " that runs before the program starts")
   askHeaders p, dir, isKnownConstant
@@ -776,17 +841,19 @@ proc isForWholeRun(option: string): bool =
   ## Not for a program that the tested one starts.
   result = false
   for name in ["--many-seeds:", "--sandbox", "--verdict:", "--inputs:", "--time:", "--runs:", "--repeat:", "--answer:",
-               "--again", "--program-name:", "--all-orders", "--max-switches:", "--outcomes", "--order:", "--fail-"]:
+               "--again", "--program-name:", "--c-file:", "--c-option:", "--all-orders", "--max-switches:", "--outcomes", "--order:", "--fail-"]:
     if option.startsWith(name): return true
 
 proc main(): int =
   var s = Settings(opts: Options(leaks: false, track: Track(heapBlock: 0, name: "", offset: -1), costs: false,
-                                 hooks: false, laws: false, exclusive: false, maxSteps: 0'i64, seed: 0, maxHeap: 0,
+                                 hooks: false, laws: false, exclusive: false, arrayBounds: false, maxSteps: 0'i64, seed: 0, maxHeap: 0,
                                  faults: noFaults(),
                                  style: Style(json: false, color: AutoColor),
                                  restart: Restart(options: @[], dir: "", isAgain: false),
                                  orders: OrderSettings(mode: Off, seconds: 60, bound: -1, outcomes: false, plan: "")),
-                   seeds: 0, compiler: getEnv("NIMONY", "nimony"), compileOptions: "", sandbox: false,
+                   seeds: 0, compiler: getEnv("NIMONY", "nimony"), compileOptions: "", cFiles: @[], cOptions: @[],
+                   isNim: false, nim: getEnv("NIM", "nim"),
+                   sandbox: false,
                    writable: "", name: "", passed: @[], inputs: "",
                    limits: Limits(seconds: -1, runs: 0), fuzzing: false, failAllocs: false, failCalls: false,
                    answer: -1'i32, repeat: "",
@@ -799,6 +866,7 @@ proc main(): int =
       if not parseOption(a, s): return complain("cannot use the option " & a & ", see lengi --help")
       if not isForWholeRun(a): s.opts.restart.options.add a
     elif a == "test" and targets.len == 0 and not (testing or s.fuzzing): testing = true
+    elif a == "nim" and targets.len == 0 and not s.isNim: s.isNim = true
     elif a == "fuzz" and targets.len == 0 and not (testing or s.fuzzing): s.fuzzing = true
     else: targets.add a
   if s.help:

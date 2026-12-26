@@ -244,10 +244,44 @@ proc stateName(owner, part: string): string =
   elif part.len > 1 and part[0] == 's' and part[1] in {'0'..'9'}: owner & " (part " & part.substr(1) & ")"
   else: owner
 
+proc nimName(name: string): string =
+  ## The name in the source for one like `total_u2__module` that the compiler of Nim 2 has made, else "".
+  const Signs = [("backslash", '\\'), ("percent", '%'), ("dollar", '$'), ("emark", '!'), ("qmark", '?'), ("minus", '-'),
+                 ("slash", '/'), ("tilde", '~'), ("colon", ':'), ("roof", '^'), ("star", '*'), ("plus", '+'),
+                 ("amp", '&'), ("dot", '.'), ("bar", '|'), ("eq", '='), ("lt", '<'), ("gt", '>'), ("at", '@')]
+  const Digits = "0123456789ABCDEF"
+  result = ""
+  var i = name.rfind("_u")
+  if i <= 0: return
+  let first = i + 2
+  var stop = first
+  while stop < name.len and name[stop] in {'0'..'9'}: inc stop
+  if stop == first or stop + 2 >= name.len or name[stop] != '_' or name[stop + 1] != '_': return
+  let base = name.substr(0, i - 1)
+  if not base.endsWith("_"): return base
+  i = 0
+  while i < base.len - 1:
+    if base[i] == 'X' and i + 2 < base.len and Digits.find(base[i + 1]) >= 0 and Digits.find(base[i + 2]) >= 0:
+      result.add char(Digits.find(base[i + 1]) * 16 + Digits.find(base[i + 2]))
+      i += 3
+      continue
+    var size = 0
+    for sign in Signs:
+      if size == 0 and base.continuesWith(sign[0], i):
+        result.add sign[1]
+        size = sign[0].len
+    if size == 0:
+      result.add base[i]
+      size = 1
+    i += size
+
 proc prettyName*(name, file: string): string =
   ## A name of the compiler in words. `file` is the one the code is in.
   let hook = name.find('_')
-  if name == "`ini": result = "the top level of " & baseName(file)
+  let source = nimName(name)
+  if source.len > 0: result = quoted(source)
+  elif name == "NimMainModule": result = "the top level of " & baseName(file)
+  elif name == "`ini": result = "the top level of " & baseName(file)
   elif name == "`main": result = "the start of the program"
   elif name.startsWith("`anonproc"): result = "an anonymous proc"
   elif name.startsWith("`cthunk"): result = "a proc made for a closure"
@@ -268,12 +302,15 @@ proc prettyMessage(msg: string): string =
   result = ""
   for word in msg.split(' '):
     if result.len > 0: result.add ' '
-    if word.startsWith("`"): result.add "(made by the compiler)"
+    let source = nimName(word)
+    if source.len > 0: result.add quoted(source)
+    elif word.startsWith("`"): result.add "(made by the compiler)"
     elif word.startsWith("=") and word.find('_') > 0: result.add prettyName(word, "")
     else: result.add word
 
 proc show*(pos: SrcPos): string =
   if pos.file.len == 0: "?"
+  elif pos.col == 0'i32: shortFile(pos.file) & "(" & $pos.line & ")"
   else: shortFile(pos.file) & "(" & $pos.line & ", " & $pos.col & ")"
 
 proc sourceLine*(pos: SrcPos; dest: var string): bool =
@@ -333,7 +370,7 @@ proc addSnippet(s: var string; p: Paint; pos: SrcPos) =
       if i < col - 1 and not isContinuation(c): below.add ' '
   let number = align($pos.line, 5)
   s.add blue(p, number & " |") & " " & printable(shown) & "\n"
-  s.add blue(p, repeat(' ', number.len) & " |") & " " & below & red(p, "^") & "\n"
+  if pos.col > 0'i32: s.add blue(p, repeat(' ', number.len) & " |") & " " & below & red(p, "^") & "\n"
 
 proc sameCall(a, b: Place): bool =
   a.procName == b.procName and a.pos.line == b.pos.line and a.pos.file == b.pos.file

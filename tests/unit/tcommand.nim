@@ -609,6 +609,15 @@ check "exclusive, a value that is partly set", linesOf(Folder & "/partly_changed
   "  the other write was at tests/unit/programs/partly_changed.nim(11, 3)\n"
 check "exclusive with --costs", changes("--exclusive --costs"),
   "lengi: --exclusive cannot be used with --hooks, --laws, --costs, --track, --inputs, --all-orders, --order or fuzz\n"
+const BehindName = """
+lengi: error: out-of-bounds: 1-byte write at offset 4 of array name of 4 bytes in global s of 8 bytes
+  at tests/unit/programs/next_field.nim(7, 3) in the top level of next_field.nim
+"""
+proc bounds(options: string): string = linesOf(Folder & "/next_field.nim", options, ["lengi: ", "  at "])
+check "array-bounds, example of the guide", bounds("--array-bounds"), BehindName
+check "without --array-bounds", bounds("--leaks"), ""
+for other in ["--leaks", "--exclusive", "--costs", "--hooks", "--laws", "--many-seeds:2", "--track:s", "--all-orders"]:
+  check "array-bounds with " & other, $(BehindName in bounds("--array-bounds " & other)), "true"
 check "version", $execShellCmd("bin/lengi --version | grep -Eqx 'lengi ([0-9a-f]+(-dirty)?|unknown), built with Nimony ([0-9a-f]+(-dirty)?|unknown)'"), "0"
 proc writes(place: string): string =
   ## What `--track` shows of tests/unit/programs/writers.nim.

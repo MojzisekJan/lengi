@@ -5,7 +5,7 @@
 ## the id.
 ##
 ## Such a pointer can stay in memory after the call. An id is therefore used again only when no pointer has it and no
-## other loan came from it, see `forgetLoans` in `memory.nim`.
+## other loan came from it, see `forgetIds` in `memory.nim`.
 ##
 ## A correct program can also reach the location by a pointer that lies in it, or in memory that it refers to: a list
 ## whose last node points back to the list. Nothing tells such a write from one that comes from outside. So a loan

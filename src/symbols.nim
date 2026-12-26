@@ -70,19 +70,43 @@ proc checkSignature*(want, have: Sig): string =
     result = "the proc returns " & describe(have.ret) & ", but the call expects " & describe(want.ret)
 
 proc isAllocator(file: string): bool =
-  file.endsWith("/std/system/memory.nim") or file.endsWith("/std/system/mimalloc.nim")
+  file.endsWith("/std/system/memory.nim") or file.endsWith("/std/system/mimalloc.nim") or
+    file.endsWith("/std/system/alloc.nim")
 
 proc heapOpOf(m: Machine; name: string; decl: Cursor; sig: Sig): int32 =
   ## The allocator procs that lengi replaces. The versions with a `MemRegion` have one parameter more.
   result = -1'i32
   case name
-  of "rawAlloc", "alloc": result = int32(ord(HeapAlloc))
+  of "rawAlloc", "alloc", "allocFixed": result = int32(ord(HeapAlloc))
   of "alloc0": result = int32(ord(HeapAlloc0))
   of "realloc": result = int32(ord(HeapRealloc))
-  of "rawDealloc", "dealloc": result = int32(ord(HeapFree))
+  of "rawDealloc", "dealloc", "deallocFixed": result = int32(ord(HeapFree))
   of "allocatedSize", "ptrSize": result = int32(ord(HeapSize))
   else: discard
+  if name == "realloc" and not posOf(m.prog, decl).file.endsWith("/std/system/mimalloc.nim"):
+    result = int32(ord(HeapReallocOrFree))
+  if name == "rawAlloc" and sig.params.len > 2: result = -1'i32      # with an alignment behind the size
   if result >= 0'i32 and (sig.params.len == 0 or not isAllocator(posOf(m.prog, decl).file)): result = -1'i32
+
+proc regionOpOf(name: string): int32 =
+  ## The other procs of `memory.nim` and those of `alloc.nim` that they call: threads and numbers for statistics.
+  case name
+  of "acquireMemRegion", "releaseMemRegion", "drainForeignFrees", "regionSafepoint", "regionOffline", "regionOnline",
+     "regionParticipate", "nimAllocThreadInit", "nimAllocThreadTeardown", "heapSafepoint", "heapOffline", "heapOnline",
+     "heapParticipate": int32(ord(HeapNothing))
+  of "getOccupiedMem", "getTotalMem", "sumRegionOccupied", "collectedOccupiedMem": int32(ord(HeapInUse))
+  of "getFreeMem", "releaseFreePages", "requestCollect", "requestHeapCollect", "releasedMem": int32(ord(HeapZero))
+  of "collectStep", "heapCollectDone": int32(ord(HeapDone))
+  else: -1'i32
+
+proc takeFrameProc(m: Machine; p: Proc) =
+  ## `deallocFrame` of `system.nim`. With the default allocator its body contains the code of `dealloc`.
+  if p.name != "deallocFrame" or p.sig.params.len != 1: return
+  for f in objectFields(m.layout, elemType(m.layout, p.sig.params[0].cur)):
+    if symName(m.prog, f.sym) == "callee":
+      p.kind = HeapProc
+      p.fn = int32(ord(HeapFreeFrame))
+      p.calleeAt = int32(f.offset)
 
 proc libraryName(cname: string; sig: Sig): string =
   ## The function behind a macro of the C library that looks at the type of its argument.
@@ -94,7 +118,7 @@ proc newProc*(s: SymId; name: string; decl: Cursor; sig: Sig): Proc =
   Proc(sym: s, name: name, kind: LengProc, fn: -1'i32, sig: sig, decl: decl, ready: false, code: @[], lines: @[],
        positions: @[], spots: @[], inlinedCalls: @[], aggParams: @[], borrowed: @[], slotLo: 0'i32, slotHi: 0'i32,
        tempLo: 0'i32, tempHi: 0'i32, nregs: 0'i32, clearLo: 0'i32, clearHi: 0'i32, address: nilPointer(),
-       noAlloc: false)
+       noAlloc: false, calleeAt: 0'i32)
 
 proc definition*(m: Machine; s: SymId): SymId =
   ## The symbol behind an `importc` that another module of the program exports, else `s`.
@@ -128,10 +152,14 @@ proc procId*(m: Machine; s: SymId): int32 =
         result = procId(m, inlined)
         m.procIds[s] = result
         return
-  elif posOf(m.prog, decl).file.endsWith("/std/system/alloc.nim"): p.kind = DefaultHeapProc
   else:
     p.fn = heapOpOf(m, p.name, decl, sig)
+    let file = posOf(m.prog, decl).file
+    let isInner = file.endsWith("/std/system/alloc.nim")
+    if p.fn < 0'i32 and (isInner or file.endsWith("/std/system/memory.nim")): p.fn = regionOpOf(p.name)
     if p.fn >= 0'i32: p.kind = HeapProc
+    elif isInner: p.kind = InnerHeapProc
+    elif file.endsWith("/std/system.nim"): takeFrameProc m, p
   result = int32(m.procs.len)
   m.procs.add p
   m.procIds[s] = result
@@ -205,8 +233,10 @@ proc newGlobal*(m: Machine; s: SymId): GlobalVar =
   let size = storageSize(m.layout, t, d.value)
   let isConst = node.stmtKind == ConstS
   let name = symName(m.prog, s)
+  var pos = posOf(m.prog, node)
+  if isMadeByNim(pos.file): pos = noPos()      # Nim 2 writes no line of the source for the declaration of a global
   result.address = allocate(m.mem, size, declAlign(m.layout, d.pragmas, t), (if isConst: ConstData else: Global),
-                            newSite(m.mem, name, posOf(m.prog, node)))
+                            newSite(m.mem, name, pos))
   if size > 0: discard fillBytes(m.mem, result.address, size, 0'u8)
   if not isConst and isTracked(m, name, node): track m.mem, result.address
 

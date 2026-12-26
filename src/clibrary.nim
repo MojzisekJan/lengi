@@ -1,6 +1,9 @@
 ## Functions of the C library that are easier to write in C than to call: they get a function of the program, or they need
 ## no host. A program with C files has this file too. It does not go through the preprocessor, so it has no comments.
-## `qsort` is stable, like the one of glibc.
+## `qsort` is stable, like the one of glibc. `flockfile` has one lock for all files.
+
+const
+  FileLockSign = when defined(macosx): "850045863" else: "0"    ## `PTHREAD_MUTEX_INITIALIZER` begins with it
 
 const LibraryText* = """
 typedef unsigned long size_t;
@@ -10,6 +13,9 @@ void abort(void);
 void *memcpy(void *, const void *, size_t);
 extern struct _IO_FILE *stderr;
 int fprintf(struct _IO_FILE *, const char *, ...);
+unsigned long pthread_self(void);
+int pthread_mutex_lock(void *);
+int pthread_mutex_unlock(void *);
 
 void qsort(void *base, size_t count, size_t size, int (*compare)(const void *, const void *)) {
   char *from = base, *to, *room;
@@ -55,6 +61,41 @@ void *mempcpy(void *dest, const void *source, size_t size) {
 char *stpcpy(char *dest, const char *source) {
   while ((*dest = *source++)) dest++;
   return dest;
+}
+
+int memcmp(const void *, const void *, size_t);
+
+void *memmem(const void *text, size_t size, const void *part, size_t length) {
+  const char *from = text;
+  for (size_t i = 0; length <= size && i <= size - length; i++)
+    if (memcmp(from + i, part, length) == 0) return (void *)(from + i);
+  return 0;
+}
+
+unsigned long multiply_and_fold(unsigned long a, unsigned long b) {
+  unsigned long a1 = a >> 32, a0 = a & 0xFFFFFFFF, b1 = b >> 32, b0 = b & 0xFFFFFFFF;
+  unsigned long middle = a1 * b0 + (a0 * b0 >> 32);
+  unsigned long other = a0 * b1 + (middle & 0xFFFFFFFF);
+  return a1 * b1 + (middle >> 32) + (other >> 32) ^ a * b;
+}
+
+static long file_lock[8] = {""" & FileLockSign & """};
+static unsigned long file_owner;
+static int file_depth;
+
+void flockfile(struct _IO_FILE *file) {
+  if (__atomic_load_n(&file_owner, 5) != pthread_self()) {
+    pthread_mutex_lock(file_lock);
+    __atomic_store_n(&file_owner, pthread_self(), 5);
+  }
+  file_depth++;
+}
+
+void funlockfile(struct _IO_FILE *file) {
+  if (--file_depth == 0) {
+    __atomic_store_n(&file_owner, 0, 5);
+    pthread_mutex_unlock(file_lock);
+  }
 }
 
 double fmax(double a, double b) { return a != a || a < b ? b : a; }

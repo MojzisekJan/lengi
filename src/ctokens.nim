@@ -114,6 +114,7 @@ type
     pos, lineStart: int
     line: int32
     file: int16
+    isNim: bool        ## the lines are those of a file in Nim, one of which gives several lines in C
 
 proc lineEnd(s: string; start: int): int =
   result = start
@@ -138,6 +139,8 @@ proc directive(w: var Words; x: var Lexer; s: string) =
       inc i
     x.file = fileId(w, name)
     x.line = int32(line - 1)        # the next line has this number
+    x.isNim = name.endsWith(".nim")
+    if x.isNim: x.line = int32(line)
   else:
     const Pack = "pragma pack"
     if i + Pack.len <= stop and s.substr(i, i + Pack.len - 1) == Pack:
@@ -204,7 +207,7 @@ proc dropBrackets(w: var Words) =
 
 proc readTokens*(w: var Words; s: string) =
   ## Appends the tokens of the output of `cc -E`, and one `EndToken`.
-  var x = Lexer(pos: 0, lineStart: 0, line: 1'i32, file: fileId(w, "<unknown>"))
+  var x = Lexer(pos: 0, lineStart: 0, line: 1'i32, file: fileId(w, "<unknown>"), isNim: false)
   var isAttribute = false
   while x.pos < s.len:
     let c = s[x.pos]
@@ -212,7 +215,7 @@ proc readTokens*(w: var Words; s: string) =
     var kind = SignToken
     if c == '\n':
       inc x.pos
-      inc x.line
+      if not x.isNim: inc x.line
       x.lineStart = x.pos
       continue
     elif c in {' ', '\t', '\r', '\v', '\f'}:

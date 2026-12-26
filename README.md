@@ -2,7 +2,8 @@
 
 [![tests](https://github.com/MojzisekJan/lengi/actions/workflows/tests.yml/badge.svg)](https://github.com/MojzisekJan/lengi/actions/workflows/tests.yml)
 
-lengi finds memory errors in [Nimony](https://github.com/nim-lang/nimony) programs. It runs the program in an interpreter,
+lengi finds memory errors in [Nimony](https://github.com/nim-lang/nimony) programs, and also in [programs in C](doc/guide.md#programs-in-c)
+and [in Nim 2](doc/guide.md#programs-in-nim-2). It runs the program in an interpreter,
 checks every memory access, and stops at the first error with the source line and the place where the memory was allocated
 and freed.
 
@@ -21,6 +22,7 @@ It is intended for testing code with `ptr`, `addr`, `cast`, `alloc` or custom `=
 - lifetime hooks such as `=destroy` and `=copy` that do not fit together, with `--hooks`
 - `==`, `hash`, `<` and procs for a sort that contradict themselves, with the values that show it, with `--laws`
 - parameters whose location changes in another way while the call runs, with `--exclusive`
+- a wrong index that leads from an array to another field of the same object, with `--array-bounds`
 
 ## Example
 

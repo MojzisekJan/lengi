@@ -49,6 +49,7 @@ type
     exports: Table[string, SymId]  ## C name of an `exportc` symbol
     init: seq[SymId]
     main: SymId
+    hasNim*: bool                  ## C files made from Nim 2, where only the lines of the positions are right
     emits: seq[Cursor]             ## every `emit` outside of a proc
     emitProblem*: string           ## why the program cannot start with them, or ""
     dir*: string                   ## the folder with the Leng files
@@ -72,7 +73,7 @@ proc newProgram*(): Program =
   Program(pool: newPool(), tags: createLengTagPool(), readers: @[], roots: @[], bufs: @[], chunks: @[],
           decls: @[], lazy: initTable[SymId, LazyProc](),
           enumBases: initTable[SymId, Cursor](), exports: initTable[string, SymId](), init: @[],
-          main: NoSymId, emits: @[], emitProblem: "", dir: "", cHeaders: initTable[string, bool](),
+          main: NoSymId, hasNim: false, emits: @[], emitProblem: "", dir: "", cHeaders: initTable[string, bool](),
           answers: initTable[string, Answer](),
           placed: initTable[int, PlacedObject](), cUnits: @[], cBodies: initTable[SymId, CFunction](), cProblems: @[],
           files: @[])
@@ -95,6 +96,7 @@ proc enumBase*(p: Program; efld: SymId): Cursor =
   p.enumBases.getOrDefault(efld, default(Cursor))
 
 proc mainProc*(p: Program): SymId = p.main
+proc setMain*(p: Program; s: SymId) = p.main = s
 
 proc initOrder*(p: Program): seq[SymId] =
   ## Globals and constants with an initial value, in the order they have to be set: constants, globals
@@ -499,3 +501,4 @@ proc posOf*(p: Program; c: Cursor): SrcPos =
   if not info.isValid: info = infoBefore(p.bufs[int(p.chunks[k].buf)], c)
   if info.isValid:
     result = SrcPos(file: fileName(p, info.file), line: info.line, col: info.col + 1'i32)
+    if p.hasNim and result.file.endsWith(".nim"): result.col = 0'i32

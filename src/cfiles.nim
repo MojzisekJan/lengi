@@ -164,6 +164,32 @@ proc headerFunction*(p: Program; name, header: string): SymId =
   result = findExport(p, name)
   if result != NoSymId and not p.cBodies.hasKey(result): result = NoSymId
 
+proc withoutWideProduct(text: string): string =
+  ## The hash of Nim 2 is the only place in its library with integers of 128 bits. A function of `clibrary.nim` does the same.
+  const
+    Start = "__uint128_t r = "
+    Middle = "; r *= "
+    Next = "; "
+    Ending = " = (r >> 64) ^ r;"
+  result = ""
+  var at = 0
+  while at >= 0:
+    let first = text.find(Start, at)
+    if first < 0: break
+    let middle = text.find(Middle, first)
+    let next = if middle < 0: -1 else: text.find(Next, middle + Middle.len)
+    let ending = if next < 0: -1 else: text.find(Ending, next)
+    let line = text.find('\n', first)
+    if ending < 0 or (line >= 0 and line < ending):
+      result.add text.substr(at, first)
+      at = first + 1
+      continue
+    if result.len == 0: result.add "unsigned long multiply_and_fold(unsigned long, unsigned long);\n# 1 \"nim\"\n"
+    result.add text.substr(at, first - 1) & text.substr(next + Next.len, ending - 1) & " = multiply_and_fold(" &
+      text.substr(first + Start.len, middle - 1) & ", " & text.substr(middle + Middle.len, next - 1) & ");"
+    at = ending + Ending.len
+  result.add text.substr(at)
+
 proc loadCFiles*(p: Program; dir: string) =
   ## `dir` is the folder with the Leng files. What cannot be read is kept in `cProblems`, for the message at a call of
   ## a function that is missing then.
@@ -183,7 +209,7 @@ proc loadCFiles*(p: Program; dir: string) =
     var problem = ""
     let text = preprocessed(source, command, root, temporary, problem)
     if problem.len > 0: p.cProblems.add problem
-    else: addUnit p, source.path, text, root
+    else: addUnit p, source.path, (if p.hasNim: withoutWideProduct(text) else: text), root
   addLibrary p
   removeFiles temporary
 

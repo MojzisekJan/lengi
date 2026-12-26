@@ -295,8 +295,11 @@ proc heapFree*(m: Machine; p: Pointer; site: Site): Failure =
   if m.heapRoom >= 0 and not blockSize(m.mem, p, size).failed: m.heapRoom += size
   result = release(m.mem, p, HeapBlock, site)
 
-proc heapRealloc*(m: Machine; p: Pointer; size: int; site: Site; dest: var Scalar): Failure =
-  ## As in mimalloc, 0 bytes give an empty block and not nil.
+proc heapRealloc*(m: Machine; p: Pointer; size: int; site: Site; dest: var Scalar; orFree = false): Failure =
+  ## As in mimalloc, 0 bytes give an empty block and not nil. With `orFree` they release the block and give nil.
+  if orFree and size == 0:
+    dest = number(0)
+    return if p.address == 0'u64: ok() else: heapFree(m, p, site)
   if p.address == 0'u64: return heapAlloc(m, size, false, site, dest)
   var old = 0
   result = blockSize(m.mem, p, old)
@@ -362,6 +365,8 @@ proc compareBytes(m: Machine; p, q: Pointer; n: int; dest: var Scalar): Failure 
   ## As memcmp. All bytes have to be readable, also those behind the first difference.
   result = checkRead(m.mem, p, n)
   if not result.failed: result = checkRead(m.mem, q, n)
+  let p = unbound(m.mem, p)
+  let q = unbound(m.mem, q)
   var x = number(0)
   var y = number(0)
   var done = 0

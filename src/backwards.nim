@@ -101,8 +101,8 @@ proc valueAt*(m: Machine; s: Registers; at: int; r: int32; depth: int; dest: var
   case i.op
   of OpConst: dest = number(int(i.imm))
   of OpAddrConst: dest = toScalar(m.consts[int(i.imm)])
-  of OpMov: return valueAt(m, s, d, i.b, depth + 1, dest)
-  of OpLea:
+  of OpMov, OpObject: return valueAt(m, s, d, i.b, depth + 1, dest)
+  of OpLea, OpArray:
     if not valueAt(m, s, d, i.b, depth + 1, dest): return
     dest = toScalar(toPointer(dest) + int(i.imm))
   of OpIndex:

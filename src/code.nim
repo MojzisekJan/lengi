@@ -74,6 +74,8 @@ type
     OpLend          ## the parameter a gets a loan of imm bytes, `LoanKind` in k, `Site` in c. It ends with slot b
     OpLenStored     ## the length of a `seq` was stored at a + imm, its items have c bytes. With 1 in k: that of a long
                     ## `string`, whose characters begin c bytes behind it. The library always reads x of them
+    OpArray         ## a = b + imm with the bounds of the array arrays[c], for `--array-bounds`
+    OpObject        ## a = b, which was cast to a pointer to an object of imm bytes, for `--array-bounds`
     OpCount         ## for `--costs`, at the start of a proc: its call begins, or it changes the count of the `ref`
                     ## object at b. imm is a `CountOp`
     OpUnsupported   ## messages[imm]
@@ -107,6 +109,13 @@ type
   VarInfo* = object
     site*: Site
     size*, align*: int32
+
+  ArrayField* = object
+    ## The memory that a pointer to an array in an object may use. With a union that is all of the union.
+    before*: int32       ## bytes in front of the array
+    size*, rest*: int32  ## see `Part` in parts.nim
+    isLast*: bool        ## nothing of a larger object follows it
+    site*: Site
 
   Sig* = object
     params*: seq[Ty]
@@ -147,7 +156,7 @@ type
 
   ProcKind* = enum
     LengProc, ExternProc, HeapProc,
-    DefaultHeapProc    ## of the allocator in a build without `-d:useMimalloc`, which lengi cannot replace
+    InnerHeapProc      ## of the default allocator, called only by its other procs, which lengi replaces
 
   ProcObj* = object
     ## What a call and a return read comes first, so that it is in one or two lines of the CPU cache.
@@ -162,6 +171,7 @@ type
     ready*: bool       ## `code` is made
     noAlloc*: bool     ## has the pragma of this name
     lines*: seq[int32]       ## per instruction, index in `positions`
+    calleeAt*: int32         ## for `HeapFreeFrame` the offset of the field
     spots*: seq[Spot]        ## of `positions`
     positions*: seq[Position]
     inlinedCalls*: seq[InlinedCall]
@@ -178,7 +188,10 @@ type
     CallBegins, CountUp, CountDown, CountDownOwned, CountUnknown
 
   HeapOp* = enum
-    HeapAlloc, HeapAlloc0, HeapRealloc, HeapFree, HeapSize
+    HeapAlloc, HeapAlloc0, HeapRealloc, HeapFree, HeapSize,
+    HeapReallocOrFree    ## 0 bytes give nil, as in the default allocator
+    HeapFreeFrame        ## of a coroutine, only if its field `callee` is not nil
+    HeapNothing, HeapInUse, HeapZero, HeapDone     # they return nothing, the bytes in use, 0 and true
 
   GlobalVar* = object
     address*: Pointer
@@ -218,6 +231,7 @@ type
     strings*: Table[string, Pointer]
     consts*: seq[Pointer]
     vars*: seq[VarInfo]
+    arrays*: seq[ArrayField]
     sigs*: seq[Sig]
     tables*: seq[seq[int32]]
     valid*: seq[ValidValues]       ## bool is the first
@@ -281,7 +295,7 @@ proc newMachine*(prog: Program; seed: int): Machine =
           notesTouches: false, touches: @[], trackName: "",
           procOfAlloc: initTable[int32, int32](),
           globals: initTable[SymId, GlobalVar](), threadVars: @[], strings: initTable[string, Pointer](),
-          consts: @[], vars: @[], sigs: @[], tables: @[],
+          consts: @[], vars: @[], arrays: @[], sigs: @[], tables: @[],
           valid: @[ValidValues(lo: 0'i64, hi: 1'i64, list: @[], name: "bool")], validOf: initTable[int, int32](),
           messages: @[], pending: @[], errv: nilPointer(), fromLib: @[], noAllocs: initHashSet[string](),
           noAllocRuns: 0)

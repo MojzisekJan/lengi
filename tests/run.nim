@@ -11,7 +11,8 @@
 ## compiler  The same for the programs of the compiler's own tests that `compiler-tests.txt` names.
 ##
 ## The first two lines of a program in good and bad may also be `# lengi: <options>`, `# compile: <options>` or
-## `# system: <linux or macosx>`, which leaves the program out on all other systems.
+## `# system: <linux or macosx>`, which leaves the program out on all other systems, or `# allocator: default`, else a
+## program is compiled with mimalloc.
 ## The variable NIMONY_DIR is the folder of the compiler, default `compiler`. Compiled programs are kept in
 ## LENGI_TEST_CACHE, default `nimcache/tests`, until the program or the compiler changes.
 ## Exit code 0 when everything passed, 1 otherwise, 2 for a usage error.
@@ -49,6 +50,7 @@ type
     line: int
     file: string                     ## the name of the file with the line
     skipped: bool
+    defaultHeap: bool                ## compiled with the default allocator, the others with mimalloc
 
   Run = object
     output, err: string
@@ -217,11 +219,12 @@ proc readHeader(p: var Program) {.raises.} =
   for i in 0 ..< min(lines.len, 2):
     if lines[i].startsWith("# lengi:"): p.lengiArgs = quotedWords(lines[i].substr("# lengi:".len))
     if lines[i].startsWith("# system:"): p.skipped = lines[i].substr("# system:".len).strip() != System
+    if lines[i] == "# allocator: default": p.defaultHeap = true
     if lines[i].startsWith("# compile:"): p.compileArgs = quotedWords(lines[i].substr("# compile:".len))
 
 proc newProgram(group, name, path: string): Program =
   Program(group: group, name: name, path: path, compileArgs: "", lengiArgs: "", error: "", line: 0,
-          file: extractFilename(path), skipped: false)
+          file: extractFilename(path), skipped: false, defaultHeap: false)
 
 proc entries(folder: string): seq[string] {.raises.} =
   result = @[]
@@ -299,7 +302,8 @@ proc build(r: Runner; p: Program; folder: string): string {.raises.} =
   ## Returns the message if the program does not compile.
   let older = quoteShell(folder.substr(0, folder.len - HashLen - 1)) & repeat("[0-9a-f]", HashLen)
   must "rm -rf " & older & " && mkdir -p " & quoteShell(folder)
-  let run = execute(r, quoteShell(r.compiler & "/bin/nimony") & " c -d:useMimalloc --parallelBuild:1 --nimcache:" &
+  let run = execute(r, quoteShell(r.compiler & "/bin/nimony") & " c --parallelBuild:1" &
+                       (if p.defaultHeap: "" else: " -d:useMimalloc") & " --nimcache:" &
                        quoteShell(folder) & p.compileArgs & " " & quoteShell(p.path), ".", r.compileTimeout)
   if run.timeout: return "the compiler did not finish"
   let exe = findBinary(folder, extractFilename(p.name))

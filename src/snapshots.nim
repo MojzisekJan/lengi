@@ -40,7 +40,7 @@ proc target(s: var Saver; p: Pointer): int32 =
   of HeapBlock: result = saveBlock(s, Pointer(address: base, prov: id), int(size), id, true)
   of ConstData: result = saveBlock(s, Pointer(address: base, prov: id), int(min(size, 4096'u64)), id, false)
   of Global, ProcAddr: result = saveBlock(s, Pointer(address: base, prov: id), 0, id, false)
-  of StackVar, Lent: s.failed = true      # it may be gone before the test
+  of StackVar, Lent, ArrayPart: s.failed = true      # it may be gone before the test
 
 proc saveCell(s: var Saver; at: Pointer; size: int; follow: bool): SavedCell =
   result = SavedCell(bits: 0'u64, target: 0'i32, init: 0'u8)

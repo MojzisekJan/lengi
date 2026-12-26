@@ -54,6 +54,7 @@ proc fetch*(m: Machine; p: Pointer; n: int; dest: var Buffer): Failure =
   dest = @[]
   result = if n != 0: checkRead(m.mem, p, n) else: ok()
   if result.failed: return
+  let p = unbound(m.mem, p)
   dest = newSeqOfCap[uint8](n + 1)
   var s = unset()
   var done = 0
@@ -66,7 +67,9 @@ proc fetch*(m: Machine; p: Pointer; n: int; dest: var Buffer): Failure =
   if n == 0: dest.add 0'u8
 
 proc put*(m: Machine; p: Pointer; data: Buffer; n: int): Failure =
-  result = ok()
+  result = checkText(m.mem, p, n)
+  if result.failed: return
+  let p = unbound(m.mem, p)
   touch m, p, n, true
   var done = 0
   while done < n and not result.failed:

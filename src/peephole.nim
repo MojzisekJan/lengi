@@ -61,7 +61,7 @@ proc invertJumps(m: Machine; p: Proc) =
 proc writesOnlyA(op: Op): bool =
   ## `a` gets a value that depends on `b` and `c` at most.
   op in {OpConst, OpAddrConst, OpUninit, OpMov, OpLoad8, OpLoadU, OpLoadS, OpLoadValid, OpLoadBits, OpLea, OpIndex,
-         OpFloat, OpFloatConv} or
+         OpFloat, OpFloatConv, OpArray, OpObject} or
     (op >= OpSext8 and op <= OpSetLeU)
 
 proc reads(i: Instr; r: int32): bool =
@@ -73,7 +73,7 @@ proc reads(i: Instr; r: int32): bool =
      OpAddI, OpSubI, OpMulI, OpAndI, OpOrI, OpXorI, OpShlI, OpShrSI, OpShrUI, OpDivSI, OpDivUI, OpModSI, OpModUI,
      OpNot, OpNeg, OpNotBool, OpFloatConv, OpJTrue, OpJFalse,
      OpJEqI, OpJNeI, OpJLtSI, OpJLeSI, OpJGtSI, OpJGeSI, OpJLtUI, OpJLeUI, OpJGtUI, OpJGeUI,
-     OpSwitch, OpLoad8, OpLoadU, OpLoadS, OpLoadValid, OpLoadBits, OpLea, OpBound, OpRet, OpCount: i.b == r
+     OpSwitch, OpLoad8, OpLoadU, OpLoadS, OpLoadValid, OpLoadBits, OpLea, OpBound, OpRet, OpCount, OpArray, OpObject: i.b == r
   of OpStoreI, OpZero: i.a == r
   of OpStore, OpStoreBits, OpCopy: i.a == r or i.b == r
   of OpCall, OpCallReady: r >= i.b   # the arguments, above them are the registers of the called proc

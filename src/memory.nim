@@ -35,9 +35,12 @@
 ## The buffer of a `seq` or of a long `string` has room behind its elements. `limit` takes this room away from the
 ## size that the accesses see, so they fail on the fast ways and `accessError` says why. The whole size stays in
 ## `AllocInfo`. `blockSize` gives the room back: the library asks for the size of the buffer before a `seq` grows.
+##
+## With `--array-bounds` a pointer to an array in an object has an id of its own. Its entry has the size 0, so that the fast
+## ways do not reach it. The slow ones compare the access with the array and go on with the id of the object.
 
 import std / [syncio, sets, tables]
-import "values", addresses, copies, exclusive
+import "values", addresses, copies, exclusive, parts
 
 const
   PoolCells = 16
@@ -46,7 +49,8 @@ const
 type
   AllocClass* = enum
     StackVar, Global, ConstData, HeapBlock, ProcAddr,
-    Lent             ## the id of a parameter, see exclusive.nim
+    Lent,            ## the id of a parameter, see exclusive.nim
+    ArrayPart        ## the id of an array in an object, see parts.nim
 
   Site* = distinct int32
     ## A name and a source position, see `newSite`. A number is cheap to keep for each allocation.
@@ -161,6 +165,8 @@ type
     copies: Copies
     loans*: Loans          ## for `--exclusive`
     event*: BlockEvent
+    parts*: Parts          ## for `--array-bounds`
+    hasAliases*: bool      ## one of these two options is on, so an id may stand for another one
 
   Chunk = object
     ## Up to 8 bytes on their way from or to cells.
@@ -220,7 +226,7 @@ proc initMemory*(seed = 0): Memory =
                   byAddress: initAddressIndex(), heapBlocks: 0, notable: high(int), track: 0, trackOffset: -1,
                   trackedVars: @[], trackedSizes: @[], counting: false, marksRefs: false, nextIsRef: false,
                   costs: @[], copies: initCopies(), loans: initLoans(),
-                  event: noEvent())
+                  event: noEvent(), parts: initParts(), hasAliases: false)
   result.allocs.add Alloc(base: 0'u64, size: 0'u64, cells: nil, class: Global, live: false, frozen: false,
                           recycled: false, perByte: false, tracked: false, unread: false)
   result.infos.add AllocInfo(size: 0'u64, site: NoSite, freedSite: NoSite, next: NoAlloc, number: 0'i32)
@@ -277,6 +283,7 @@ proc title*(m: Memory; id: AllocId): string =
   of HeapBlock: result = "heap block"
   of ProcAddr: result = "proc"
   of Lent: result = "parameter"
+  of ArrayPart: result = "array"
   let name = m.sites[int(m.infos[i].site)].name
   if name.len > 0:
     result.add " "
@@ -348,6 +355,14 @@ proc entry(m: var Memory; id: AllocId): AllocPtr {.inline.} =
 proc isLent*(m: Memory; id: AllocId): bool {.inline.} =
   int(id) > 0 and int(id) < m.allocs.len and m.allocs[int(id)].class == Lent
 
+proc isPart(m: Memory; id: AllocId): bool {.inline.} =
+  int(id) > 0 and int(id) < m.allocs.len and m.allocs[int(id)].class == ArrayPart
+
+proc unbound*(m: Memory; p: Pointer): Pointer {.inline.} =
+  ## The same pointer without the bounds of an array.
+  result = p
+  if m.parts.on and isPart(m, p.prov): result.prov = m.parts.list[int(m.infos[int(p.prov)].number)].source
+
 proc ownerOf(m: Memory; p: Pointer): AllocId =
   ## The allocation behind the id of a parameter. `AnyAlloc` for a pointer from an earlier use of the id, which only
   ## lengi itself can still have, for example as the result of a thread. No other allocation has the address behind the
@@ -361,14 +376,19 @@ proc settled*(m: var Memory; p: Pointer): Pointer =
   ## addresses if there is none, or if `add` dropped it.
   result = p
   if p.prov != AnyAlloc:
-    if m.loans.on and isLent(m, p.prov): result.prov = ownerOf(m, p)
+    if m.hasAliases:
+      result = unbound(m, p)
+      if isLent(m, result.prov): result.prov = ownerOf(m, result)
     if result.prov != AnyAlloc: return
   if not m.byAddress.active:
     m.byAddress.start
     for i in 1 ..< m.allocs.len:
-      if m.allocs[i].class != Lent: m.byAddress.add m.allocs[i].base, m.infos[i].size, AllocId(i)
+      if m.allocs[i].class notin {Lent, ArrayPart}: m.byAddress.add m.allocs[i].base, m.infos[i].size, AllocId(i)
     m.byAddress.finish
   result.prov = m.byAddress.find(p.address)
+
+proc realId*(m: var Memory; id: AllocId): AllocId = settled(m, Pointer(address: 0'u64, prov: id)).prov
+  ## The allocation of a pointer with this id, for a report.
 
 proc cellCount(size: uint64): int {.inline.} = int((size shr 3) + uint64((size and 7'u64) != 0'u64))
 
@@ -620,17 +640,19 @@ proc blockError(m: Memory; p: Pointer; class: AllocClass; what: string; freed: E
     return fail(InvalidFree, p.prov, what & " of a pointer to offset " & $off & " of " & name)
   result = ok()
 
+proc releaseSlowly(m: var Memory; p: Pointer; class: AllocClass; site: Site): Failure {.noinline.} =
+  ## The pointer has another id than the allocation, or this is an error.
+  let kind = entry(m, p.prov).class
+  if kind == Lent and class == StackVar:
+    endLoan m, p.prov
+    return ok()
+  if p.prov == AnyAlloc or kind in {ArrayPart, Lent}: return release(m, settled(m, p), class, site)
+  result = blockError(m, p, class, "release", DoubleFree)
+
 proc release*(m: var Memory; p: Pointer; class: AllocClass; site: Site): Failure =
   ## The end of a variable or a heap free. `free(NULL)` is legal in C, the caller must filter it.
   let e = entry(m, p.prov)
-  if not e.live or e.base != p.address or e.class != class:
-    if p.prov == AnyAlloc: return release(m, settled(m, p), class, site)
-    if e.class == Lent:
-      if class == StackVar:
-        endLoan m, p.prov
-        return ok()
-      return release(m, settled(m, p), class, site)
-    return blockError(m, p, class, "release", DoubleFree)
+  if not e.live or e.base != p.address or e.class != class: return releaseSlowly(m, p, class, site)
   dropCells m.pool, e.cells, cellCount(m.infos[int(p.prov)].size), e.perByte
   e.cells = nil
   e.size = 0'u64
@@ -998,7 +1020,9 @@ template lentStore(m: var Memory; p: Pointer; size: int; store: untyped) {.untyp
     if not result.failed: result = noteStore(m, p, q, size, before)
 
 proc lend*(m: var Memory; p: Pointer; size: int; kind: LoanKind; name: Site): Pointer =
-  ## The pointer that the proc gets instead of its argument. It is the same one if this is the loan of the caller.
+  ## The pointer that the proc gets instead of its argument. It is the same one if this is the loan of the caller. It has
+  ## no bounds of an array.
+  let p = unbound(m, p)
   result = p
   let q = settled(m, p)
   if size <= 0 or size > MaxLoan or not fits(entry(m, q.prov)[], q, size, 1): return
@@ -1035,11 +1059,16 @@ proc lend*(m: var Memory; p: Pointer; size: int; kind: LoanKind; name: Site): Po
   begin m.loans, i
   result.prov = m.loans.list[i].id
 
-proc forgetLoans*(m: var Memory; roots: seq[Pointer]) =
-  ## Finds the ids of ended loans that nothing has any more. `roots`: the pointers that are not in memory.
+proc forgetIds*(m: var Memory; roots: seq[Pointer]) =
+  ## Finds the ids of ended loans and of parts that nothing has any more. `roots`: the pointers that are not in memory.
   var used = newSeq[bool](m.loans.list.len)
+  var usedParts = newSeq[bool](m.parts.list.len)
   var work = m.allocs.len
-  template keep(id: AllocId) {.untyped.} =
+  template keep(given: AllocId) {.untyped.} =
+    var id = given
+    if isPart(m, id):
+      usedParts[int(m.infos[int(id)].number)] = true
+      id = m.parts.list[int(m.infos[int(id)].number)].source
     if isLent(m, id): used[loanOf(m, id)] = true
   for p in roots: keep p.prov
   for i in 1 ..< m.allocs.len:
@@ -1060,7 +1089,8 @@ proc forgetLoans*(m: var Memory; roots: seq[Pointer]) =
       while isLent(m, id) and not used[loanOf(m, id)]:
         used[loanOf(m, id)] = true
         id = m.loans.list[loanOf(m, id)].parent
-  release m.loans, used, work
+  if m.loans.on: release m.loans, used, work
+  if m.parts.on: release m.parts, usedParts, work
 
 proc endLoan(m: var Memory; id: AllocId) =
   let i = loanOf(m, id)
@@ -1071,12 +1101,90 @@ proc endLoan(m: var Memory; id: AllocId) =
       e.tracked = false
       e.frozen = false
 
+type
+  PartAccess = enum
+    Value,    ## a load or store. At the start of the array nothing was added to the pointer, so any type is allowed
+    Whole,    ## of a block, which may be all of the object that begins with the array
+    Bytes
+
+proc isRest(m: var Memory; p: Pointer; size: int): bool =
+  ## The bytes begin with the array and end with its object, or with the allocation: `memset(x.a, 0, sizeof x)`.
+  let part = addr m.parts.list[int(m.infos[int(p.prov)].number)]
+  if p.address != part.start: return false
+  let id = settled(m, p).prov
+  result = uint64(size) == part.rest or
+    known(m, id) and p.address + uint64(size) == m.allocs[int(id)].base + m.infos[int(id)].size
+
+proc partError(m: var Memory; p: Pointer; size: int; write: bool; kind: PartAccess): Failure {.noinline.} =
+  ## For an access with the id of an array. Errors of the access itself come first, the caller finds them.
+  result = ok()
+  let part = m.parts.list[int(m.infos[int(p.prov)].number)]
+  let off = p.address - part.start
+  if size <= 0 or off <= part.size and uint64(size) <= part.size - off: return
+  if kind == Value and off == 0'u64 or kind == Whole and isRest(m, p, size): return
+  let q = settled(m, p)
+  if not entry(m, q.prov).unread and accessError(m, q, size, 1, false).failed: return
+  result = fail(OutOfBounds, q.prov, $size & "-byte" & (if write: " write" else: " read") & " at offset " &
+    $cast[int64](off) & " of " & title(m, p.prov) & " in " & title(m, q.prov))
+
+template inPart(m: var Memory; p: Pointer; size: int; write: bool; kind: PartAccess; again: untyped) {.untyped.} =
+  ## The slow way of an access with the id of an array: `again` does it without.
+  if m.parts.on and isPart(m, p.prov):
+    result = partError(m, p, size, write, kind)
+    if not result.failed: result = again
+    return
+
+proc checkText*(m: var Memory; p: Pointer; size: int): Failure =
+  ## For a C function that writes so many bytes. Other errors come with the write.
+  result = if m.parts.on and isPart(m, p.prov): partError(m, p, size, true, Bytes) else: ok()
+
+proc arrayPart*(m: var Memory; p: Pointer; size, rest: int; isLast: bool; name: Site): Pointer {.noinline.} =
+  ## `p` with the bounds of the array that begins there. `rest`: see `Part`. The same pointer if the array is all of its
+  ## allocation, or not in one: a program may allocate less than the whole object. It may also allocate more, then the
+  ## last array of the object goes on until the end of the heap block.
+  result = p
+  let inner = unbound(m, p)
+  let q = settled(m, inner)
+  let e = entry(m, q.prov)
+  if q.prov == NoAlloc or not e.live or e.class == ProcAddr: return
+  let whole = m.infos[int(q.prov)].size
+  let off = q.address - e.base
+  if off > whole or uint64(size) > whole - off or uint64(size) == whole: return
+  if isLast and e.class == HeapBlock and off + uint64(rest) < whole: return
+  var x = Part(id: NoAlloc, source: inner.prov, start: p.address, size: uint64(size), rest: uint64(rest), isFree: false)
+  var i = find(m.parts, x)
+  if i >= 0:
+    result.prov = m.parts.list[i].id
+    return
+  i = takeFree(m.parts)
+  if i >= 0: x.id = m.parts.list[i].id
+  else:
+    i = m.parts.list.len
+    x.id = AllocId(m.allocs.len)
+    m.allocs.add Alloc(base: 0'u64, size: 0'u64, cells: nil, class: ArrayPart, live: true, frozen: false,
+                       recycled: false, perByte: false, tracked: false, unread: false)
+    m.infos.add AllocInfo(size: 0'u64, site: name, freedSite: NoSite, next: NoAlloc, number: int32(i))
+  m.infos[int(x.id)].site = name
+  m.infos[int(x.id)].size = uint64(size)
+  put m.parts, i, x
+  result.prov = x.id
+
+proc asObject*(m: Memory; p: Pointer; size: int): Pointer =
+  ## The result of a cast to a pointer to an object of this size. It keeps the bounds of an array only if the object fits
+  ## in: a cast is the way from a field back to its object.
+  result = p
+  if isPart(m, p.prov):
+    let part = addr m.parts.list[int(m.infos[int(p.prov)].number)]
+    let off = p.address - part.start
+    if off > part.size or uint64(size) > part.size - off: result = unbound(m, p)
+
 proc checkRead*(m: var Memory; p: Pointer; size: int; align = 1): Failure {.inline.} =
   ## The checks of a read, without the read.
   if fits(entry(m, p.prov)[], p, size, align): ok()
   else: checkSlowly(m, p, size, align)
 
 proc checkSlowly(m: var Memory; p: Pointer; size, align: int): Failure {.noinline.} =
+  inPart m, p, size, false, Whole: checkRead(m, unbound(m, p), size, align)
   if isLent(m, p.prov):
     result = noteLoad(m, p, size)
     if not result.failed: result = checkRead(m, settled(m, p), size, align)
@@ -1145,6 +1253,7 @@ proc loadScalar*(m: var Memory; p: Pointer; size, align: int; dest: var Scalar):
   ## `size` is at most 8. Uninitialised bytes only clear `dest.init`. `dest.prov` is set if all bytes have the same id,
   ## also for a part of a pointer, so a loop that copies single bytes keeps pointers intact.
   if tryLoad(m, p, size, align, dest): return ok()
+  inPart m, p, size, false, Value: loadScalar(m, unbound(m, p), size, align, dest)
   if p.prov == AnyAlloc: return loadScalar(m, settled(m, p), size, align, dest)
   if isLent(m, p.prov):
     result = noteLoad(m, p, size)
@@ -1159,6 +1268,7 @@ proc loadScalar*(m: var Memory; p: Pointer; size, align: int; dest: var Scalar):
 proc loadNoted*(m: var Memory; p: Pointer; size, align: int; dest: var Scalar): Failure =
   ## `loadScalar` that leaves an event for the first read of a block. The caller has to look at it.
   if tryLoad(m, p, size, align, dest): return ok()
+  inPart m, p, size, false, Value: loadNoted(m, unbound(m, p), size, align, dest)
   if isLent(m, p.prov): return loadScalar(m, p, size, align, dest)
   let q = settled(m, p)
   let first = entry(m, q.prov).unread
@@ -1179,6 +1289,7 @@ template unhidden(m: var Memory; id: AllocId; store: untyped) {.untyped.} =
 proc storeScalar*(m: var Memory; p: Pointer; size, align: int; v: Scalar): Failure =
   ## Storing a scalar with `init` false makes the bytes uninitialised.
   if tryStore(m, p, size, align, v): return ok()
+  inPart m, p, size, true, Value: storeScalar(m, unbound(m, p), size, align, v)
   if p.prov == AnyAlloc: return storeScalar(m, settled(m, p), size, align, v)
   if m.loans.on and concernsLoan(m, p.prov):
     lentStore m, p, size: result = storeScalar(m, settled(m, p), size, align, v)
@@ -1196,6 +1307,7 @@ proc storeScalar*(m: var Memory; p: Pointer; size, align: int; v: Scalar): Failu
 
 proc storeParts*(m: var Memory; p: Pointer; size, align: int; v: Scalar; known: uint64): Failure =
   ## The bytes that `known` does not have lose their value.
+  inPart m, p, size, true, Value: storeParts(m, unbound(m, p), size, align, v, known)
   if m.loans.on and concernsLoan(m, p.prov):
     lentStore m, p, size: result = storeParts(m, settled(m, p), size, align, v, known)
     return
@@ -1328,7 +1440,9 @@ proc seqLenChanged*(m: var Memory; len: Pointer; itemSize: int) =
   ## `len` of a `seq` was stored at this address, the pointer to its buffer is behind it.
   let e = entry(m, len.prov)
   let off = len.address - e.base
-  if off >= e.size or e.size - off < 16'u64 or (off and 7'u64) != 0'u64 or e.perByte: return
+  if off >= e.size or e.size - off < 16'u64 or (off and 7'u64) != 0'u64 or e.perByte:
+    if e.class == ArrayPart: seqLenChanged m, unbound(m, len), itemSize
+    return
   let n = addr e.cells[int(off shr 3)]
   let data = addr e.cells[int(off shr 3) + 1]
   if n.init != 0xff'u8 or data.provMask != 0xff'u8: return
@@ -1363,37 +1477,43 @@ proc nameOrigin*(m: var Memory; p: Pointer; n: int; site: Site) =
   if originIn(m, e, off, first) != NoAlloc: setOrigin m, e, off, first, origin
   if first < n and originIn(m, e, off + first, n - first) != NoAlloc: setOrigin m, e, off + first, n - first, origin
 
+proc copySlowly(m: var Memory; dest, src: Pointer; size, destAlign, srcAlign: int): Failure {.noinline.} =
+  ## The rare cases of `copyBytes`, and its errors.
+  let d = entry(m, dest.prov)
+  inPart m, src, size, false, Whole: copyBytes(m, dest, unbound(m, src), size, destAlign, srcAlign)
+  inPart m, dest, size, true, Whole: copyBytes(m, unbound(m, dest), src, size, destAlign, srcAlign)
+  if src.prov == AnyAlloc or dest.prov == AnyAlloc:
+    return copyBytes(m, settled(m, dest), settled(m, src), size, destAlign, srcAlign)
+  if m.loans.on:
+    if isLent(m, src.prov):
+      result = noteLoad(m, src, size)
+      if result.failed: return
+      return copyBytes(m, dest, settled(m, src), size, destAlign, srcAlign)
+    if concernsLoan(m, dest.prov):
+      lentStore m, dest, size: result = copyBytes(m, settled(m, dest), src, size, destAlign, srcAlign)
+      return
+  if size > 0 and wake(m, src.prov): return copyBytes(m, dest, src, size, destAlign, srcAlign)
+  if d.unread:
+    fillsCopy m, dest.prov, int(dest.address - d.base), size
+    unhidden m, dest.prov: result = copyBytes(m, dest, src, size, destAlign, srcAlign)
+    return
+  if isTracked(d[]):
+    if m.counting:
+      noteChanged m, dest.prov
+      return copyBytes(m, dest, src, size, destAlign, srcAlign)
+    thawed d: result = copyBytes(m, dest, src, size, destAlign, srcAlign)
+    if not result.failed and hits(m, d, dest, size):
+      m.event = copiedEvent(dest.prov, settled(m, src) + (m.trackOffset - int(dest.address - d.base)))
+    return
+  result = accessError(m, src, size, srcAlign, false)
+  if not result.failed: result = accessError(m, dest, size, destAlign, true)
+
 proc copyBytes*(m: var Memory; dest, src: Pointer; size: int; destAlign = 1; srcAlign = 1): Failure =
   ## memmove semantics. Copies the state of the bytes too.
   let d = entry(m, dest.prov)
   let s = entry(m, src.prov)
   if not fits(s[], src, size, srcAlign) or d.frozen or not fits(d[], dest, size, destAlign):
-    if src.prov == AnyAlloc or dest.prov == AnyAlloc:
-      return copyBytes(m, settled(m, dest), settled(m, src), size, destAlign, srcAlign)
-    if m.loans.on:
-      if isLent(m, src.prov):
-        result = noteLoad(m, src, size)
-        if result.failed: return
-        return copyBytes(m, dest, settled(m, src), size, destAlign, srcAlign)
-      if concernsLoan(m, dest.prov):
-        lentStore m, dest, size: result = copyBytes(m, settled(m, dest), src, size, destAlign, srcAlign)
-        return
-    if size > 0 and wake(m, src.prov): return copyBytes(m, dest, src, size, destAlign, srcAlign)
-    if d.unread:
-      fillsCopy m, dest.prov, int(dest.address - d.base), size
-      unhidden m, dest.prov: result = copyBytes(m, dest, src, size, destAlign, srcAlign)
-      return
-    if isTracked(d[]):
-      if m.counting:
-        noteChanged m, dest.prov
-        return copyBytes(m, dest, src, size, destAlign, srcAlign)
-      thawed d: result = copyBytes(m, dest, src, size, destAlign, srcAlign)
-      if not result.failed and hits(m, d, dest, size):
-        m.event = copiedEvent(dest.prov, settled(m, src) + (m.trackOffset - int(dest.address - d.base)))
-      return
-    result = accessError(m, src, size, srcAlign, false)
-    if not result.failed: result = accessError(m, dest, size, destAlign, true)
-    return
+    return copySlowly(m, dest, src, size, destAlign, srcAlign)
   let destOff = int(dest.address - d.base)
   let srcOff = int(src.address - s.base)
   if dest.address > src.address and dest.address - src.address < uint64(size):
@@ -1415,6 +1535,7 @@ proc allocateCopy*(m: var Memory; src: Pointer; size, align: int; site: Site; de
 proc fillBytes*(m: var Memory; dest: Pointer; size: int; value: uint8): Failure =
   let d = entry(m, dest.prov)
   if d.frozen or not fits(d[], dest, size, 1):
+    inPart m, dest, size, true, Whole: fillBytes(m, unbound(m, dest), size, value)
     if dest.prov == AnyAlloc: return fillBytes(m, settled(m, dest), size, value)
     if m.loans.on and concernsLoan(m, dest.prov):
       lentStore m, dest, size: result = fillBytes(m, settled(m, dest), size, value)

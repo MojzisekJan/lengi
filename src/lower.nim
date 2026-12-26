@@ -129,7 +129,7 @@ proc emptiesMoved(c: Lower; n: Cursor): bool =
   ## owner whose length still holds.
   var k = n
   skip k
-  if k.stmtKind != AsgnS: return false
+  if not k.hasMore or k.stmtKind != AsgnS: return false     # `n` can be the last statement
   let lhs = unpar(sub(k))
   result = lhs.exprKind == DotC and second(lhs).kind == Symbol and
     c.m.prog.pool.symString(symId(second(lhs), c.m.prog.pool)).startsWith("data.")

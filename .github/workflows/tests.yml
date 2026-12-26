@@ -76,6 +76,6 @@ jobs:
       - name: Unit tests
         run: |
           export NIMONY="$PWD/nimony/bin/nimony"
-          for t in tmemory treport tcommand torders tsandbox tinputs tgen; do
+          for t in tmemory treport tcommand tcprogram torders tsandbox tinputs tgen; do
             "$NIMONY" c -d:useMimalloc --nimcache:nimcache/$t -r tests/unit/$t.nim
           done

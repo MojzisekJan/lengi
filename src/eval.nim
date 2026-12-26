@@ -13,6 +13,7 @@ import leaks, marks, messages, report, capture, orders, points, closures
 import peephole, backwards, inputs, trace, hooks, costs, hookcheck, exclusive, varparams, noalloc, refcosts, faults
 import laws, lawcheck, keeplaws, snapshots
 from stores import Kept
+from parts import start, wantsFree
 
 type
   Track* = object
@@ -28,6 +29,7 @@ type
     hooks*: bool         ## test the hooks of the program with the values that it destroys
     laws*: bool          ## test `==`, `hash`, `<` and the like with the values that the program compares
     exclusive*: bool     ## find changes of `var` parameters from outside
+    arrayBounds*: bool   ## find accesses that leave an array but not its object
     maxSteps*: int64     ## 0: no limit. Counted are calls and jumps backwards.
     seed*: int           ## for the order in which threads run
     maxHeap*: int        ## in megabytes, 0: no limit. Above it `malloc` returns nil.
@@ -234,8 +236,13 @@ proc isRepeated(vm: Vm; i: int): bool {.inline.} =
 
 proc allocatesRef(vm: Vm): bool {.noinline.} =
   ## The compiler calls `allocFixed` for the object of a `ref`, and for nothing else.
+  ## With the default allocator lengi replaces `allocFixed` itself, so it has no frame. `heapCall` handles that.
   let p = vm.frames[vm.frames.len-1].p
   result = p.name == "allocFixed" and isLibrary(posOf(vm.m.prog, p.decl))
+
+proc isNimStart(m: Machine; p: ProcPtr): bool =
+  ## What Nim 2 calls before the code of the main module.
+  m.prog.hasNim and p.name in ["NimMainInner", "NimMain", "main"]
 
 proc heapSite(vm: Vm; pc: int): Site =
   ## The same with two callers. The library and the start of the program do not count, nor does
@@ -262,7 +269,7 @@ proc heapSite(vm: Vm; pc: int): Site =
       dec i
       continue
     let at = positionIndex(vm.m, p, (if isInnermost: pc else: callPc(vm.frames[i])))
-    if i == 0 and p.name == "`main": break
+    if i == 0 and p.name == "`main" or isNimStart(vm.m, p): break
     if not p.spots[at].userInLib: take p.spots[at].site
     var k = p.spots[at].inlined
     while k >= 0'i32:
@@ -564,23 +571,44 @@ proc heapCall(vm: var Vm; p: ProcPtr; args: Regs; pc: int; dest: var Scalar): Fa
   let n = p.sig.params.len
   for i in 0 ..< n:
     if not args[i].init: return unsetValue("argument " & $(i + 1) & " of " & p.name, args[i])
+  case HeapOp(p.fn)
+  of HeapNothing: return ok()
+  of HeapInUse, HeapZero, HeapDone:
+    dest = number(case HeapOp(p.fn)
+                  of HeapInUse: heapInUse(vm.m.mem)
+                  of HeapDone: 1
+                  else: 0)
+    return ok()
+  else: discard
   let last = args[n-1]
-  if vm.m.noAllocRuns > 0 and HeapOp(p.fn) in {HeapAlloc, HeapAlloc0, HeapRealloc}:
+  if HeapOp(p.fn) == HeapFreeFrame:
+    var callee = number(0)
+    result = loadScalar(vm.m.mem, toPointer(last) + int(p.calleeAt), 8, 8, callee)
+    if result.failed: return
+    if not callee.init: return unsetValue("the field callee of the frame", callee)
+    if callee.bits == 0'u64: return
+  if vm.m.noAllocRuns > 0 and HeapOp(p.fn) in {HeapAlloc, HeapAlloc0, HeapRealloc, HeapReallocOrFree}:
     result = mayAllocate(vm, "a heap block of " & plural(cast[int](last.bits), "byte") & " is allocated")
     if result.failed: return
-  if vm.m.faults.on and HeapOp(p.fn) in {HeapAlloc, HeapAlloc0, HeapRealloc}: arm vm, pc
+  if vm.m.faults.on and HeapOp(p.fn) in {HeapAlloc, HeapAlloc0, HeapRealloc, HeapReallocOrFree}: arm vm, pc
   if vm.ordered: vm.threads.orders.loops[vm.threads.current].progress = true
-  if vm.watch and HeapOp(p.fn) in {HeapFree, HeapRealloc}:
-    result = noteRelease(vm, toPointer(if HeapOp(p.fn) == HeapFree: last else: args[n-2]))
+  if vm.watch and HeapOp(p.fn) in {HeapFree, HeapFreeFrame, HeapRealloc, HeapReallocOrFree}:
+    result = noteRelease(vm, toPointer(if HeapOp(p.fn) in {HeapFree, HeapFreeFrame}: last else: args[n-2]))
     if result.failed: return
   case HeapOp(p.fn)
-  of HeapAlloc: result = heapAlloc(vm.m, cast[int](last.bits), false, heapSite(vm, pc), dest)
+  of HeapAlloc:
+    let site = heapSite(vm, pc)
+    if vm.m.mem.marksRefs and p.name == "allocFixed": vm.m.mem.nextIsRef = true     # see `allocatesRef`
+    result = heapAlloc(vm.m, cast[int](last.bits), false, site, dest)
   of HeapAlloc0: result = heapAlloc(vm.m, cast[int](last.bits), true, heapSite(vm, pc), dest)
-  of HeapFree: result = heapFree(vm.m, toPointer(last), heapSite(vm, pc))
+  of HeapFree, HeapFreeFrame: result = heapFree(vm.m, toPointer(last), heapSite(vm, pc))
   of HeapSize: result = heapSize(vm.m, toPointer(last), dest)
   of HeapRealloc: result = heapRealloc(vm.m, toPointer(args[n-2]), cast[int](last.bits), heapSite(vm, pc), dest)
+  of HeapReallocOrFree:
+    result = heapRealloc(vm.m, toPointer(args[n-2]), cast[int](last.bits), heapSite(vm, pc), dest, true)
+  of HeapNothing, HeapInUse, HeapZero, HeapDone: result = ok()
   if vm.m.faults.armed: vm.m.faults.armed = false
-  if vm.watch and HeapOp(p.fn) in {HeapAlloc, HeapAlloc0, HeapRealloc} and not result.failed: noteNewBlock vm, pc, dest
+  if vm.watch and HeapOp(p.fn) in {HeapAlloc, HeapAlloc0, HeapRealloc, HeapReallocOrFree} and not result.failed: noteNewBlock vm, pc, dest
 
 proc takeVariable(vm: var Vm; a: AggParam; r: Regs; count: int): Failure =
   ## The arguments from register `a.reg` on go to memory, each into 8 bytes. The register gets the address, the next
@@ -1075,6 +1103,7 @@ proc addState(vm: var Vm; state: var seq[Scalar]; slots: seq[AllocId]; v: Scalar
   ## An address in a variable of the thread counts as number of the variable and offset, because a variable in the body
   ## of a loop has another address each time.
   var v = v
+  v.prov = unbound(vm.m.mem, toPointer(v)).prov
   if v.prov != NoAlloc:
     let i = slots.find(v.prov)
     if i >= 0:
@@ -1409,6 +1438,18 @@ proc noReturn(vm: var Vm; pc: int; message: int64): Outcome {.noinline.} =
 
 proc notSupported(vm: var Vm; pc: int; kind: ErrorKind; message: int64): Outcome {.noinline.} =
   stop(vm, pc, failure(kind, vm.m.messages[int(message)]))
+
+proc arrayStep(vm: var Vm; i: Instr; r: Regs): bool {.noinline.} =
+  ## The instructions for `--array-bounds`. False for the address of an array that was computed from an unset pointer.
+  let v = r[int(i.b)]
+  result = v.init or i.op == OpObject
+  if not v.init: r[int(i.a)] = v
+  elif i.op == OpObject: r[int(i.a)] = toScalar(asObject(vm.m.mem, toPointer(v), int(i.imm)))
+  else:
+    if wantsFree(vm.m.mem.parts): forgetIds vm.m.mem, allRoots(vm, true)
+    let f = vm.m.arrays[int(i.c)]
+    let start = toPointer(v) + int(i.imm) + -int(f.before)
+    r[int(i.a)] = toScalar(arrayPart(vm.m.mem, start, int(f.size), int(f.rest), f.isLast, f.site) + int(f.before))
 
 proc failedConversion(vm: var Vm; pc: int; problem: string): Outcome {.noinline.} =
   stop(vm, pc, failure(BadConversion, problem))
@@ -1922,11 +1963,13 @@ proc exec(vm: var Vm): Outcome =
       of OpLend:
         let v = r[int(i.a)]
         if v.init:
-          if wantsFree(vm.m.mem.loans): forgetLoans vm.m.mem, allRoots(vm, true)
+          if wantsFree(vm.m.mem.loans): forgetIds vm.m.mem, allRoots(vm, true)
           let q = lend(vm.m.mem, toPointer(v), int(i.imm), LoanKind(i.k), Site(i.c))
           if q.prov != v.prov:
             r[int(i.a)] = toScalar(q)
             r[int(i.b)] = toScalar(q)
+      of OpArray, OpObject:
+        if not arrayStep(vm, i[], r): return uninitAddress(vm, pc)
       of OpTemp:
         if r[int(i.a)].prov == NoAlloc: r[int(i.a)] = newVariable(vm, int(i.imm))
       of OpRelease:
@@ -2044,6 +2087,7 @@ proc callStack(m: Machine; frames: Frames; omitted: var int): seq[Place] =
   var i = frames.len - 1
   while i >= 0 and result.len < 50:
     let p = frames[i].p
+    if isNimStart(m, p) and result.len > 0: return
     let at = positionIndex(m, p, callPc(frames[i]))
     var site = Place(pos: p.positions[at].userPos, inlinedFrom: noPos(), procName: p.name)
     if isLibrary(p.positions[at].pos) and not p.spots[at].userInLib: site.inlinedFrom = p.positions[at].pos
@@ -2241,7 +2285,7 @@ proc valueIn(vm: var Vm; p: ProcPtr; pc: int; reg: int32): int32 =
       if int(r) < p.sig.params.len: result = FirstParam - r
       break
     let i = p.code[d]
-    if i.op notin Moves and (i.op != OpLea or i.imm != 0'i64):
+    if i.op notin Moves and i.op != OpObject and (i.op != OpLea or i.imm != 0'i64):
       result = int32(d)
       break
     r = i.b
@@ -2387,8 +2431,8 @@ proc sourceOf(vm: Vm; pc: int; reg: int32; isAddress: bool): Pointer =
       r = call.b + r
       continue
     let i = s.p.code[d]
-    if i.op in Moves: r = i.b
-    elif i.op == OpLea and isAddress:
+    if i.op in Moves or i.op == OpObject: r = i.b
+    elif i.op in {OpLea, OpArray} and isAddress:
       v = toScalar(toPointer(v) + -int(i.imm))
       r = i.b
     elif i.op == OpIndex and not indexed:
@@ -2589,8 +2633,9 @@ proc makeReport(vm: Vm): Report {.noinline.} =
     for i in 0 ..< vm.m.procs.len: untrace vm.m.procs[i]
   let f = vm.failure
   let me = vm.threads.current
-  var r = Report(kind: f.kind, msg: f.msg, stack: @[], omitted: 0, origins: origins(vm.m.mem, f.alloc),
-                 unsetName: "", unset: @[], heapBlock: blockNumber(vm.m.mem, f.alloc),
+  let about = realId(vm.m.mem, f.alloc)
+  var r = Report(kind: f.kind, msg: f.msg, stack: @[], omitted: 0, origins: origins(vm.m.mem, about),
+                 unsetName: "", unset: @[], heapBlock: blockNumber(vm.m.mem, about),
                  place: rejectedPlace(vm), other: "", otherPos: noPos(), steps: @[], threads: @[],
                  thread: me, created: noPos(), forkedAt: vm.forkedAt, seed: vm.opts.seed,
                  threaded: vm.threads.list.len > 1, order: orderText(vm.threads.orders))
@@ -2931,9 +2976,10 @@ proc start(vm: var Vm; args: seq[string]): Outcome =
   result = runPending(vm, 16)
   if result != Done: return
   let argv = cStrings(vm.m, args)
-  vm.regs[0] = number(args.len)
-  vm.regs[1] = toScalar(argv)
-  vm.regs[2] = toScalar(envp)
+  let count = p.sig.params.len        # in C it can have fewer than 3
+  if count > 0: vm.regs[0] = number(args.len)
+  if count > 1: vm.regs[1] = toScalar(argv)
+  if count > 2: vm.regs[2] = toScalar(envp)
   clearVariables addr p[], vm.regs
   vm.frames.add Frame(p: addr p[], base: 0, pc: 0, dest: -1'i32)
   result = exec(vm)
@@ -2961,7 +3007,8 @@ proc newVm(prog: Program; opts: Options; regs: Regs): Vm =
               stoppedBy: 0'i32, refCalls: noCalls(), unrefCalls: noCalls(), unclearCalls: false, releasedLast: false,
               failedCheck: default(Report), divided: false,
               ordered: opts.orders.mode != Off, quiet: 0, quietProc: nil, parked: -1)
-  result.m.clearsAll = opts.leaks or opts.exclusive or tracks(opts.track)   # all of them look for pointers in registers
+  # all of them look for pointers in registers
+  result.m.clearsAll = opts.leaks or opts.exclusive or opts.arrayBounds or tracks(opts.track)
   result.m.noAllocs = noAllocProcs(prog.dir & "/../..")
   result.m.countsRefs = opts.costs
   result.m.hookChecks.on = opts.hooks
@@ -2970,7 +3017,11 @@ proc newVm(prog: Program; opts: Options; regs: Regs): Vm =
     result.m.laws.sources = lawSources(prog.dir & "/../..")
   if opts.exclusive:
     result.m.mem.loans.on = true
+    result.m.mem.hasAliases = true
     result.m.varParams = varParams(prog.dir & "/../..")
+  if opts.arrayBounds:
+    start result.m.mem.parts
+    result.m.mem.hasAliases = true
   if opts.maxHeap > 0: result.m.heapRoom = opts.maxHeap * 1024 * 1024
   result.m.faults = opts.faults
   if opts.faults.on and result.m.heapRoom < 0: result.m.heapRoom = high(int) div 2    # `heapAlloc` asks with a limit

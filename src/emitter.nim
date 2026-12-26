@@ -43,6 +43,9 @@ type
     next*: int32                  ## the next free register
     slot*, temp: int32            ## the register of the next variable and temporary in memory
     ovfReg*, retReg*: int32
+    arrayNode*: int               ## the field that `seekArray` has found, or 0
+    arrayLevels*: int             ## how many times it has to be an array
+    isEnd*: bool                  ## nothing of a larger object follows the last `place`, for `--array-bounds`
     locals*: Table[SymId, Val]
     types*: LocalTypes            ## of `locals`, only with `FusesProducts`
     taken*: HashSet[SymId]        ## variables with a taken address
@@ -382,7 +385,7 @@ proc tempFor*(c: var Lower; ty: Ty): Val =
 
 proc newLower*(m: Machine; p: Proc; node: Cursor): Lower =
   Lower(m: m, p: p, node: node, user: node, nodeIdx: -1'i32, next: 0'i32, slot: 0'i32, temp: 0'i32,
-        ovfReg: 0'i32, retReg: 0'i32, locals: initTable[SymId, Val](),
+        ovfReg: 0'i32, retReg: 0'i32, arrayNode: 0, arrayLevels: 0, isEnd: false, locals: initTable[SymId, Val](),
         types: initTable[SymId, Cursor](), taken: initHashSet[SymId](),
         vflags: initHashSet[SymId](), labels: @[], named: initTable[SymId, int32](), blocks: @[], blk: -1'i32,
         breaks: @[], varCount: 0'i32, tempCount: 0'i32, triesLock: false, usesOvf: false,

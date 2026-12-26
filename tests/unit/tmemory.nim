@@ -3,6 +3,7 @@
 import std/[syncio, strutils, monotimes]
 import "../../src/values"
 import "../../src/memory"
+from "../../src/parts" import start, wantsFree
 
 {.feature: "assumeSync".}
 
@@ -815,7 +816,72 @@ proc testCapacity() =
   fine m.loadScalar(mixed + 4, 8, 1, s), "the pointer"
   check s.prov == text.prov and s.bits == text.address, "the pointer is whole"
 
+proc withParts(): Memory =
+  result = initMemory()
+  start result.parts
+  result.hasAliases = true
+
+proc testParts() =
+  ## The bounds of an array of 16 bytes in an object of 32 bytes.
+  var m = withParts()
+  var s = num(0)
+  let name = m.newSite("list", pos(3))
+  let x = m.block0(32, "x")
+  let p = m.arrayPart(x + 8, 16, 24, false, name)
+  check p.address == x.address + 8'u64 and p.prov != x.prov, "an id of its own"
+  check m.settled(p).prov == x.prov and m.realId(p.prov) == x.prov, "the block behind it"
+  check m.arrayPart(x + 8, 16, 24, false, name) == p, "the same array again"
+  check m.arrayPart(x, 32, 32, false, name) == x, "an array that is the whole block"
+  check m.arrayPart(x + 24, 16, 16, false, name) == x + 24, "an array that is not in the block"
+  check m.arrayPart(x + 8, 8, 16, true, name) == x + 8, "the last array of an object in a larger block"
+  fine m.storeScalar(p, 8, 8, num(1'u64)), "first"
+  fine m.storeScalar(p + 8, 8, 8, num(2'u64)), "last"
+  fails m.storeScalar(p + 16, 8, 8, num(3'u64)), OutOfBounds,
+    "8-byte write at offset 16 of array list of 16 bytes in heap block x of 32 bytes"
+  fails m.loadScalar(p + 12, 8, 4, s), OutOfBounds,
+    "8-byte read at offset 12 of array list of 16 bytes in heap block x of 32 bytes"
+  fails m.loadScalar(p + -8, 8, 8, s), OutOfBounds,
+    "8-byte read at offset -8 of array list of 16 bytes in heap block x of 32 bytes"
+  fails m.loadScalar(p + 24, 8, 8, s), OutOfBounds, "8-byte read at offset 32 of heap block x of 32 bytes"
+  fine m.loadScalar(p + 16 + -8, 8, 8, s), "one past the end and back"
+  check s.bits == 2'u64, "the value"
+  fine m.fillBytes(p, 24, 0'u8), "the rest of the object"
+  fails m.fillBytes(p, 20, 0'u8), OutOfBounds,
+    "20-byte write at offset 0 of array list of 16 bytes in heap block x of 32 bytes"
+  check m.asObject(p, 16).prov == p.prov, "a cast to an object that fits in"
+  check m.asObject(p, 17).prov == x.prov, "a cast to a larger one"
+  fine m.storeScalar(x, 8, 8, toScalar(p)), "store the pointer"
+  fine m.loadScalar(x, 8, 8, s), "load it"
+  check toPointer(s) == p, "the bounds stay in memory"
+  check m.leaks(@[p]).len == 0, "the id of an array keeps the block alive"
+  check m.leaks(@[nilPointer()]) == @[x.prov], "a lost block"
+  fine m.release(m.arrayPart(x, 8, 32, false, name), HeapBlock, pos(4)), "free through its first field"
+  check m.loadScalar(p, 8, 8, s).kind == UseAfterFree, "a released block"
+
+proc testPartIds() =
+  ## An id is used again when no pointer has it, and not before.
+  var m = withParts()
+  var s = num(0)
+  let name = m.newSite("list", pos(3))
+  let keeper = m.block0(8, "keeper")
+  let x = m.block0(1 shl 20, "x")
+  let kept = m.arrayPart(x, 16, 32, false, name)
+  let inRegister = m.arrayPart(x + 32, 16, 32, false, name)
+  fine m.storeScalar(keeper, 8, 8, toScalar(kept)), "store"
+  var highest = 0
+  for i in 2 ..< 30000:
+    if m.parts.wantsFree: m.forgetIds @[inRegister]
+    let p = m.arrayPart(x + 32 * i, 16, 32, false, name)
+    check p.prov != kept.prov and p.prov != inRegister.prov, "an id in use"
+    highest = max(highest, int(p.prov))
+  check highest < 20000, "ids are used again: " & $highest
+  fine m.loadScalar(keeper, 8, 8, s), "load"
+  check m.loadScalar(toPointer(s) + 16, 8, 8, s).kind == OutOfBounds, "the stored pointer has its bounds"
+  check m.loadScalar(inRegister + 16, 8, 8, s).kind == OutOfBounds, "and the other one"
+
 testAccess()
+testParts()
+testPartIds()
 testPlaces()
 testRelease()
 testOldIds()

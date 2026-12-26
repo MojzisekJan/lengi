@@ -101,6 +101,7 @@ proc pointee(c: var Lower; n: Cursor): Val =
   let e = elemTy(c, p.ty)
   if e.kind == TBad: return unknownType(c, "dereference of an unknown type", e)
   result = memVal(inReg(c, p), 0'i64, e, e.align)
+  c.isEnd = true
 
 proc index*(c: var Lower; n: Cursor; onlyAddress: bool): Val =
   ## (at Array I) and (pat Pointer I). The address of the element after the last one is legal.
@@ -114,6 +115,7 @@ proc index*(c: var Lower; n: Cursor; onlyAddress: bool): Val =
   let align = min(e.align, base.align)
   let i = expr(c, second(n))
   at c, n
+  c.isEnd = n.exprKind == PatC
   if isBad(i): return i
   if i.kind == VImm and (len < 0 or (i.imm >= 0'i64 and i.imm < int64(len))):
     return memVal(base.reg, base.imm + i.imm * int64(e.size), e, align)
@@ -161,8 +163,43 @@ proc fieldPlace(obj: Val; t: Ty; offset: int64): Val =
   while offset mod int64(align) != 0'i64: align = align div 2'i32
   result = memVal(obj.reg, obj.imm + offset, t, align)
 
+proc seekArray(c: var Lower; n: Cursor; isDecay: bool) =
+  ## For `--array-bounds`: `n` becomes a pointer, by `addr` or, for an array in C, by a cast. If it is an array in an object
+  ## or an element of one, `field` gives it the bounds. Those of an array of arrays are the outer ones, because programs
+  ## use it as one long array.
+  c.arrayNode = 0
+  if not c.m.mem.parts.on: return
+  var x = unpar(n)
+  c.arrayLevels = 1
+  while x.exprKind == AtC:
+    x = unpar(sub(x))
+    if isDecay: inc c.arrayLevels
+  if x.exprKind == DotC: c.arrayNode = x.toUniqueId
+
+proc isArray(c: var Lower; t: Cursor; levels: int): bool =
+  var t = t
+  for _ in 1 .. levels:
+    if arrayLen(c.m.layout, t) < 0: return false
+    t = elemType(c.m.layout, t)
+  result = true
+
+proc withBounds(c: var Lower; v, obj: Val; depth: int; f: FieldInfo): Val =
+  ## The place `v` of the field with the bounds of its array.
+  result = v
+  var first, last = 0
+  var isLast = false
+  if not arrayBounds(c.m.layout, obj.ty.cur, depth, f, first, last, isLast): return
+  let site = newSite(c.m.mem, symName(c.m.prog, f.sym), noPos())
+  c.m.arrays.add ArrayField(before: int32(f.offset - first), size: int32(last - first),
+                            rest: obj.ty.size - int32(first), isLast: isLast and c.isEnd, site: site)
+  result.reg = tmp(c)
+  result.imm = 0'i64
+  emit c, OpArray, result.reg, v.reg, int32(c.m.arrays.len - 1), v.imm
+
 proc field*(c: var Lower; n: Cursor): Val =
   ## (dot X F depth)
+  let levels = if c.arrayNode != 0 and c.arrayNode == n.toUniqueId: c.arrayLevels else: 0
+  if levels > 0: c.arrayNode = 0
   var k = sub(n)
   let obj = place(c, k)
   if isBad(obj): return obj
@@ -182,6 +219,10 @@ proc field*(c: var Lower; n: Cursor): Val =
   if obj.kind != VMem: return unsupported(c, "field of a value that is not in memory")
   if info.bitWidth > 0: result = bitsVal(obj.reg, obj.imm, t, info)
   else: result = fieldPlace(obj, t, int64(info.offset))
+  if levels > 0 and isArray(c, info.typ, levels): result = withBounds(c, result, obj, depth, info)
+  if c.isEnd and c.m.mem.parts.on:
+    for f in objectFields(c.m.layout, obj.ty.cur):
+      if depth > 0 or f.offset > info.offset: c.isEnd = false
 
 proc place*(c: var Lower; n: Cursor): Val =
   ## Where a value is. For an lvalue its variable, otherwise the value itself.
@@ -203,6 +244,7 @@ proc place*(c: var Lower; n: Cursor): Val =
   else:
     if n.kind == Symbol: result = symbol(c, n)
     else: result = expr(c, n)
+    c.isEnd = true
 
 proc isProcSymbol(c: Lower; n: Cursor): bool =
   result = false
@@ -214,6 +256,7 @@ proc addressOf(c: var Lower; n: Cursor; want: int32): Val =
   let x = unpar(sub(n))
   if isProcSymbol(c, x): return symbol(c, x)
   at c, x
+  seekArray c, x, false
   let v = if x.exprKind in {AtC, PatC}: index(c, x, true) else: place(c, x)
   if isBad(v): return v
   if v.kind != VMem or cursorIsNil(v.ty.cur): return unsupported(c, "address of a value")
@@ -233,6 +276,12 @@ proc floatArith(c: var Lower; n: Cursor; a, b: Val; ct: Ty; want: int32): Val =
   result = regVal(target(c, want), ct)
   emitFloat c, f, result.reg, x, y, ct.size
 
+proc withoutBounds(c: var Lower; r: int32): int32 =
+  ## The pointer for a subtraction: two in one object can have the bounds of different arrays.
+  if not c.m.mem.parts.on: return r
+  result = tmp(c)
+  emit c, OpObject, result, r, 0'i32, high(int64)
+
 proc pointerArith(c: var Lower; n: Cursor; a, b: Val; t: Ty; want: int32): Val =
   ## As in C the number counts elements, not bytes. A `void` has size 1 for GCC.
   let base = if a.ty.kind == TPtr: a else: b
@@ -242,8 +291,8 @@ proc pointerArith(c: var Lower; n: Cursor; a, b: Val; t: Ty; want: int32): Val =
   let size = max(int64(e.size), 1'i64)
   if a.ty.kind == TPtr and b.ty.kind == TPtr:
     if n.exprKind == AddC: return unsupported(c, "sum of two pointers")
-    let x = inReg(c, a)
-    let y = inReg(c, b)
+    let x = withoutBounds(c, inReg(c, a))
+    let y = withoutBounds(c, inReg(c, b))
     result = regVal(tmp(c), plain(TInt, 8))
     emit c, instr(OpSub, result.reg, x, y, 0'i64, 8'u8)
     if size > 1'i64: emit c, instr(OpDivSI, result.reg, result.reg, 0'i32, size, 8'u8)
@@ -619,8 +668,8 @@ proc emitCall(c: var Lower; id, fnReg: int32; sig: Sig; base, res: int32; n: int
     c.m.sigs.add sig
     emit c, instr(OpCallPtr, fnReg, base, res, int64(c.m.sigs.len - 1), 0'u8, int16(n))
     if res >= 0'i32: wrap c, res, sig.ret      # it may be a C function
-  elif c.m.procs[id].kind == DefaultHeapProc:
-    unsupported c, "the default allocator of Nimony, compile the program with -d:useMimalloc"
+  elif c.m.procs[id].kind == InnerHeapProc:
+    unsupported c, "the proc " & c.m.procs[id].name & " inside the default allocator, compile the program with -d:useMimalloc"
   elif c.m.procs[id].kind != ExternProc: emit c, OpCall, id, base, res, int64(n)
   elif c.m.procs[id].fn < 0'i32 or (sig.ret.kind == TAgg) != returnsStruct(c.m.procs[id].fn):
     unsupported c, "C function " & c.m.procs[id].name & whyMissing(c.m.prog, c.m.procs[id].name)
@@ -677,6 +726,7 @@ proc intrinsicOf(c: Lower; s: SymId): IntrinsicOp =
 proc location(c: var Lower; n: Cursor; ty: var Ty): int32 =
   ## The address of an operand of a block operation.
   let x = if n.exprKind in {AddrC, HaddrC}: unpar(sub(n)) else: n
+  seekArray c, x, false
   let v = place(c, x)
   ty = v.ty
   if v.kind == VMem: result = addressReg(c, v)
@@ -905,6 +955,18 @@ proc offsetOf(c: var Lower; n: Cursor): Val =
 proc platformHolds*(n: Cursor): bool =
   platformTestHolds(n, Facts)
 
+proc toObject(c: var Lower; v: Val; old: Ty; want: int32): Val =
+  ## For `--array-bounds`: after a cast to a pointer.
+  result = v
+  if not c.m.mem.parts.on or v.kind != VReg or v.ty.kind != TPtr or cursorIsNil(v.ty.cur): return
+  let e = elemTy(c, v.ty)
+  if e.kind != TAgg: return
+  if old.kind == TPtr and not cursorIsNil(old.cur):
+    let before = resolve(c.m.layout, elemType(c.m.layout, old.cur))
+    if not cursorIsNil(before) and before.toUniqueId == resolve(c.m.layout, e.cur).toUniqueId: return
+  result = regVal(target(c, want), v.ty)
+  emit c, OpObject, result.reg, v.reg, 0'i32, int64(e.size)
+
 proc expr*(c: var Lower; n: Cursor; want = Anywhere): Val =
   ## The value of a scalar is in a register or a constant, that of an aggregate in memory.
   at c, n
@@ -956,9 +1018,11 @@ proc expr*(c: var Lower; n: Cursor; want = Anywhere): Val =
   of CastC, ConvC:
     let t = tyOf(c.m, sub(n))
     if t.kind == TBad: return unknownType(c, "conversion to an unknown type", t)
-    let v = expr(c, pageOperand(c, n), want)
+    let operand = pageOperand(c, n)
+    if t.kind == TPtr: seekArray c, operand, true
+    let v = expr(c, operand, want)
     at c, n
-    result = convert(c, v, t, want)
+    result = toObject(c, convert(c, v, t, want), v.ty, want)
   of CallC: result = call(c, sub(n), none(voidTy()), want)
   of InstrC: result = intrinsic(c, n, want)
 
