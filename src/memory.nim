@@ -36,7 +36,7 @@
 ## size that the accesses see, so they fail on the fast ways and `accessError` says why. The whole size stays in
 ## `AllocInfo`. `blockSize` gives the room back: the library asks for the size of the buffer before a `seq` grows.
 
-import std / [syncio, sets]
+import std / [syncio, sets, tables]
 import "values", addresses, copies, exclusive
 
 const
@@ -138,6 +138,8 @@ type
 
   Memory* = object
     sites: seq[SiteInfo]
+    lines: seq[int32]      ## by site a number for its line, 0 before `lineOf` was asked. May be shorter than `sites`
+    lineNumbers: Table[string, int32]
     chains: Chains
     infos: seq[AllocInfo]
     pool: Pool
@@ -211,6 +213,7 @@ proc noEvent(): BlockEvent =
 proc initMemory*(seed = 0): Memory =
   ## The seed changes the addresses.
   result = Memory(sites: @[SiteInfo(name: "", pos: noPos(), callers: [NoSite, NoSite])],
+                  lines: @[], lineNumbers: initTable[string, int32](),
                   chains: Chains(keys: newSeq[uint64](256), sites: newSeq[Site](256), used: 0),
                   infos: @[], pool: default(Pool), allocs: @[], nextAddr: FirstAddr, oddSeed: (seed and 1) != 0,
                   deadVars: newGraveyard(DeadVars), deadBlocks: newGraveyard(DeadBlocks),
@@ -686,8 +689,24 @@ proc callersOf*(m: Memory; site: Site): seq[SrcPos] =
   for c in m.sites[int(site)].callers:
     if c != NoSite: result.add sitePos(m, c)
 
-proc onSameLine*(m: Memory; a, b: Site): bool =
-  a == b or sitePos(m, a).line == sitePos(m, b).line and sitePos(m, a).file == sitePos(m, b).file
+proc findLine(m: var Memory; site: Site): int32 {.noinline.} =
+  let pos = sitePos(m, site)
+  let key = pos.file & ":" & $pos.line
+  result = m.lineNumbers.getOrDefault(key, 0'i32)
+  if result == 0'i32:
+    result = int32(m.lineNumbers.len + 1)
+    m.lineNumbers[key] = result
+  while m.lines.len < m.sites.len: m.lines.add 0'i32
+  m.lines[int(site)] = result
+
+proc lineOf(m: var Memory; site: Site): int32 {.inline.} =
+  ## The same number for all sites on one line. Every heap call compares some, so it must not compare file names.
+  let i = int(site)
+  result = if i < m.lines.len: m.lines[i] else: 0'i32
+  if result == 0'i32: result = findLine(m, site)
+
+proc onSameLine*(m: var Memory; a, b: Site): bool =
+  a == b or lineOf(m, a) == lineOf(m, b)
 
 proc freeze*(m: var Memory; p: Pointer) =
   ## Constant after it is initialised.

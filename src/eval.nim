@@ -180,17 +180,17 @@ proc fillPosition(m: Machine; p: ProcPtr; i: int) {.noinline.} =
   let user = p.positions[i].user
   p.positions[i].pos = posOf(m.prog, node)
   p.positions[i].userPos = posOf(m.prog, user)
-  p.positions[i].site = newSite(m.mem, "", p.positions[i].userPos)
-  p.positions[i].userInLib = isLibrary(p.positions[i].userPos)
-  p.positions[i].known = true
+  p.spots[i].site = newSite(m.mem, "", p.positions[i].userPos)
+  p.spots[i].userInLib = isLibrary(p.positions[i].userPos)
+  p.spots[i].known = true
 
 proc positionIndex(m: Machine; p: ProcPtr; pc: int): int =
   result = int(p.lines[pc])
-  if not p.positions[result].known: fillPosition(m, p, result)
+  if not p.spots[result].known: fillPosition(m, p, result)
 
 proc userSite(m: Machine; p: ProcPtr; pc: int): Site =
   let i = positionIndex(m, p, pc)
-  result = p.positions[i].site
+  result = p.spots[i].site
 
 proc initSite(vm: Vm; pc: int): Site {.noinline.} =
   ## The innermost position in the code that a module runs at the start.
@@ -206,14 +206,14 @@ proc findSite(vm: Vm; pc: int; frame: var int): Site =
   var p = vm.frames[i].p
   var at = positionIndex(vm.m, p, pc)
   frame = -1
-  while p.positions[at].userInLib:
+  while p.spots[at].userInLib:
     dec i
     if i < 0: return userSite(vm.m, vm.frames[vm.frames.len-1].p, pc)
     p = vm.frames[i].p
     at = positionIndex(vm.m, p, callPc(vm.frames[i]))
-    if not p.positions[at].userInLib and vm.frames[i+1].p.name == ModuleInit: return initSite(vm, pc)
+    if not p.spots[at].userInLib and vm.frames[i+1].p.name == ModuleInit: return initSite(vm, pc)
   frame = i
-  result = p.positions[at].site
+  result = p.spots[at].site
 
 proc blockSite(vm: Vm; pc: int): Site =
   var frame = 0
@@ -263,8 +263,8 @@ proc heapSite(vm: Vm; pc: int): Site =
       continue
     let at = positionIndex(vm.m, p, (if isInnermost: pc else: callPc(vm.frames[i])))
     if i == 0 and p.name == "`main": break
-    if not p.positions[at].userInLib: take p.positions[at].site
-    var k = p.positions[at].inlined
+    if not p.spots[at].userInLib: take p.spots[at].site
+    var k = p.spots[at].inlined
     while k >= 0'i32:
       take inlinedSite(vm.m, p, int(k))
       k = p.inlinedCalls[int(k)].outer
@@ -877,7 +877,7 @@ proc programFrame(vm: Vm): int =
   result = vm.frames.len - 1
   while result > 0:
     let p = vm.frames[result].p
-    if not p.positions[positionIndex(vm.m, p, callPc(vm.frames[result]))].userInLib: return
+    if not p.spots[positionIndex(vm.m, p, callPc(vm.frames[result]))].userInLib: return
     dec result
 
 proc libraryCreates(vm: Vm): bool =
@@ -1386,12 +1386,56 @@ template bitwiseImm(value: untyped) {.untyped.} =
   elif not partlyCombined(i.op, i.k, r[int(i.b)], number(int(i.imm)), r[int(i.a)]):
     return uninit(vm, pc, "arithmetic")
 
+# What rarely happens is in procs of its own that are not inlined. Their code would stand between that of the
+# instructions, and the loop would not fit into the instruction cache.
+
+proc badShift(vm: var Vm; pc, bits: int; by: uint64): Outcome {.noinline.} =
+  stop(vm, pc, failure(BadShift, "shift of a " & $bits & " bit value by " & $cast[int64](by)))
+
+proc badDivision(vm: var Vm; pc: int): Outcome {.noinline.} = stop(vm, pc, failure(DivByZero, "division by zero"))
+
+proc badIndex(vm: var Vm; pc: int; index, bound: int64): Outcome {.noinline.} =
+  stop(vm, pc, failure(OutOfBounds, "index " & $index & " into an array of " & $bound & " elements"))
+
+proc badLength(vm: var Vm; pc: int; length: int64): Outcome {.noinline.} =
+  stop(vm, pc, failure(OutOfBounds, "an array of variable length with " & $length & " bytes"))
+
+proc noFunction(vm: var Vm; pc: int; id: int32): Outcome {.noinline.} =
+  stop(vm, pc, failure(Unsupported, "C function " & vm.m.procs[int(id)].name))
+
+proc noReturn(vm: var Vm; pc: int; message: int64): Outcome {.noinline.} =
+  stop(vm, pc, failure(Unreachable, if message == 0'i64: "the end of a proc that must return a value"
+                                    else: vm.m.messages[int(message) - 1]))
+
+proc notSupported(vm: var Vm; pc: int; kind: ErrorKind; message: int64): Outcome {.noinline.} =
+  stop(vm, pc, failure(kind, vm.m.messages[int(message)]))
+
+proc failedConversion(vm: var Vm; pc: int; problem: string): Outcome {.noinline.} =
+  stop(vm, pc, failure(BadConversion, problem))
+
+proc noRace(vm: var Vm; pc: int): Outcome {.noinline.} =
+  ## The race that was found while variables were released.
+  let found = vm.raced
+  result = stop(vm, pc, found)
+
+proc pause(vm: var Vm; pc, next: int): Outcome {.noinline.} =
+  ## At the step `stopAt`. The frame goes on at `next`, but maybe another thread runs first, so its frame is on top.
+  if vm.fixed == 0 and isStopped(vm):
+    goOnAt vm, pc + 1
+    return Stopped
+  if vm.opts.maxSteps > 0'i64 and vm.steps >= vm.opts.maxSteps:
+    return stop(vm, pc, failure(StepLimit, "stopped after " & plural(int(vm.steps), "step")))
+  goOnAt vm, next
+  if vm.fixed > 0:
+    setStop vm
+    result = Done
+  else: result = schedule(vm)
+
 template noShift() {.untyped.} =
-  if b >= uint64(i.k) * 8'u64:
-    return stop(vm, pc, failure(BadShift, "shift of a " & $(int(i.k) * 8) & " bit value by " & $cast[int64](b)))
+  if b >= uint64(i.k) * 8'u64: return badShift(vm, pc, int(i.k) * 8, b)
 
 template noZero() {.untyped.} =
-  if b == 0'u64: return stop(vm, pc, failure(DivByZero, "division by zero"))
+  if b == 0'u64: return badDivision(vm, pc)
 
 template extension(value: untyped) {.untyped.} =
   let x = addr r[int(i.b)]
@@ -1493,29 +1537,15 @@ template switchThread() {.untyped.} =
   ## Goes on with the thread that the scheduler chooses. The top frame has the `pc` where this one goes on.
   let chosen = schedule(vm)
   if chosen != Done: return chosen
-  reload
-  if vm.threads.list[vm.threads.current].retry:
-    vm.threads.list[vm.threads.current].retry = false
-    i = after(i, -1)
-  continue
+  break
 
 template pauseAt(next: int) {.untyped.} =
-  if vm.fixed == 0 and isStopped(vm):
-    goOnAt vm, pc + 1
-    return Stopped
-  if vm.opts.maxSteps > 0'i64 and vm.steps >= vm.opts.maxSteps:
-    return stop(vm, pc, failure(StepLimit, "stopped after " & plural(int(vm.steps), "step")))
-  goOnAt vm, next
-  if vm.fixed > 0:
-    setStop vm
-    i = instrAt(next)
-    continue
-  switchThread
+  let paused = pause(vm, pc, next)
+  if paused != Done: return paused
+  break
 
 template noRaced() {.untyped.} =
-  if vm.raced.failed:
-    let found = vm.raced
-    return stop(vm, pc, found)
+  if vm.raced.failed: return noRace(vm, pc)
 
 template watched(p: Pointer; size: int; write: bool) {.untyped.} =
   if vm.watch: check noteAccess(vm, pc, p, size, write, false)
@@ -1595,9 +1625,6 @@ template runIntrinsic(op: IntrinsicOp) {.untyped.} =
   noteEvent pc
   if i.c >= 0'i32: r[int(i.c)] = value
 
-proc noReturn(m: Machine; message: int64): string =
-  if message == 0'i64: "the end of a proc that must return a value" else: m.messages[int(message) - 1]
-
 proc holds(op: Op; a, b: uint64): bool =
   case op
   of OpJTrue: a != 0'u64
@@ -1651,7 +1678,7 @@ proc exec(vm: var Vm): Outcome =
   ##
   ## Most instructions reach the last line, which goes on to the next one. A jump sets `i` itself and continues. After a
   ## call, a return or a switch of threads another frame is on top. Then the frame has the `pc` where it goes on, and
-  ## `reload` takes `p`, `code`, `r` and `i` from it. A thread that had to wait does its call again, see `switchThread`.
+  ## `reload` takes `p`, `code`, `r` and `i` from it. A switch of threads ends the inner loop.
   let depth = vm.frames.len - 1
   let owner = if vm.parked < 0: vm.threads.current else: -1
   var p = vm.frames[depth].p
@@ -1659,345 +1686,351 @@ proc exec(vm: var Vm): Outcome =
   var r = offset(vm.regs, vm.frames[depth].base)
   var i = instrAt(vm.frames[depth].pc)
   while true:
-    case i.op
-    of OpNop: discard
-    of OpConst: r[int(i.a)] = Scalar(bits: cast[uint64](i.imm), prov: NoAlloc, init: true)
-    of OpAddrConst: r[int(i.a)] = toScalar(vm.m.consts[int(i.imm)])
-    of OpThreadVar:
-      let index = int(i.imm)
-      if not hasThreadVar(vm, index):
-        goOnAt vm, pc + 1
-        let done = newThreadVar(vm, index)
-        if done != Done: return done
-      r[int(i.a)] = toScalar(vm.threads.list[vm.threads.current].tls[index])
-    of OpUninit: r[int(i.a)] = Scalar(bits: 0'u64, prov: AllocId(int32(i.imm)), init: false)
-    of OpMov: r[int(i.a)] = r[int(i.b)]
-    of OpSext8: extension cast[uint64](int64(cast[int8](a)))
-    of OpSext16: extension cast[uint64](int64(cast[int16](a)))
-    of OpSext32: extension cast[uint64](int64(cast[int32](a)))
-    of OpZext8: extension a and 0xff'u64
-    of OpZext16: extension a and 0xffff'u64
-    of OpZext32: extension a and 0xffffffff'u64
-    of OpToBool: extension uint64(ord(a != 0'u64))
-    of OpAdd: binary a + b
-    of OpSub: binaryOf difference, a - b
-    of OpMul: binary a * b
-    of OpAnd: bitwise a and b
-    of OpOr: bitwise a or b
-    of OpXor: bitwise a xor b
-    of OpShl:
-      bitwise:
-        noShift
-        a shl b
-    of OpShrS:
-      bitwise:
-        noShift
-        cast[uint64](s(a) shr s(b))
-    of OpShrU:
-      bitwise:
-        noShift
-        a shr b
-    of OpDivS:
-      binary:
-        noZero
-        (if b == high(uint64): 0'u64 - a else: cast[uint64](s(a) div s(b)))   # wraps for the smallest integer
-    of OpDivU:
-      binary:
-        noZero
-        a div b
-    of OpModS:
-      binary:
-        noZero
-        (if b == high(uint64): 0'u64 else: cast[uint64](s(a) mod s(b)))
-    of OpModU:
-      binary:
-        noZero
-        a mod b
-    of OpAddI: binaryImm a + b
-    of OpSubI: binaryImm a - b
-    of OpMulI: binaryImm a * b
-    of OpAndI: bitwiseImm a and b
-    of OpOrI: bitwiseImm a or b
-    of OpXorI: bitwiseImm a xor b
-    of OpShlI:
-      bitwiseImm:
-        noShift
-        a shl b
-    of OpShrSI:
-      bitwiseImm:
-        noShift
-        cast[uint64](s(a) shr s(b))
-    of OpShrUI:
-      bitwiseImm:
-        noShift
-        a shr b
-    of OpDivSI:
-      binaryImm:
-        noZero
-        (if b == high(uint64): 0'u64 - a else: cast[uint64](s(a) div s(b)))   # wraps for the smallest integer
-    of OpDivUI:
-      binaryImm:
-        noZero
-        a div b
-    of OpModSI:
-      binaryImm:
-        noZero
-        (if b == high(uint64): 0'u64 else: cast[uint64](s(a) mod s(b)))
-    of OpModUI:
-      binaryImm:
-        noZero
-        a mod b
-    of OpNot, OpNeg, OpNotBool:
-      let x = r[int(i.b)]
-      if x.init:
-        var bits = 0'u64
-        if i.op == OpNot: bits = not x.bits
-        elif i.op == OpNeg: bits = 0'u64 - x.bits
-        else: bits = uint64(ord(x.bits == 0'u64))
-        r[int(i.a)] = Scalar(bits: bits, prov: (if i.op == OpNotBool: NoAlloc else: x.prov), init: true)
-      elif i.op != OpNot or not partlyCombined(OpXorI, i.k, x, number(-1), r[int(i.a)]):
-        return uninit(vm, pc, "arithmetic")
-    of OpSetEq: setIf a == b
-    of OpSetNe: setIf a != b
-    of OpSetLtS: setIf s(a) < s(b)
-    of OpSetLeS: setIf s(a) <= s(b)
-    of OpSetLtU: setIf a < b
-    of OpSetLeU: setIf a <= b
-    of OpFloat:
-      let x = r[int(i.b)]
-      let y = r[int(i.c)]
-      if not (x.init and y.init): return uninit(vm, pc, "arithmetic")
-      r[int(i.a)] = floatOp(FloatOp(i.k), x, y, i.x)
-    of OpFuse:
-      let x = r[int(i.b)]
-      let y = r[int(i.c)]
-      let z = r[int(i.imm)]
-      if not (x.init and y.init and z.init): return uninit(vm, pc, "arithmetic")
-      r[int(i.a)] = fused(x, y, z, i.k, i.x)
-    of OpFloatConv:
-      let x = r[int(i.b)]
-      if not x.init: return uninit(vm, pc, "a conversion")
-      if FloatConv(i.k) == FloatToInt:
-        let problem = conversionProblem(x, i.x, i.imm)
-        if problem.len > 0: return stop(vm, pc, failure(BadConversion, problem))
-      r[int(i.a)] = floatConv(FloatConv(i.k), x, i.x, i.imm)
-    of OpJmp: jumpTo i.a
-    of OpJmpOut:
-      releaseSlots vm, r, i.b, i.c, userSite(vm.m, p, pc)
-      noRaced
-      jumpTo i.a
-    of OpJTrue, OpJFalse:
-      let x = addr r[int(i.b)]
-      if not x.init: return uninit(vm, pc, "a condition")
-      if (x.bits != 0'u64) == (i.op == OpJTrue): jumpTo i.a
-    of OpJEq: jumpIf a == b
-    of OpJNe: jumpIf a != b
-    of OpJLtS: jumpIf s(a) < s(b)
-    of OpJLeS: jumpIf s(a) <= s(b)
-    of OpJLtU: jumpIf a < b
-    of OpJLeU: jumpIf a <= b
-    of OpJEqI: jumpIfImm a == b
-    of OpJNeI: jumpIfImm a != b
-    of OpJLtSI: jumpIfImm s(a) < s(b)
-    of OpJLeSI: jumpIfImm s(a) <= s(b)
-    of OpJGtSI: jumpIfImm s(a) > s(b)
-    of OpJGeSI: jumpIfImm s(a) >= s(b)
-    of OpJLtUI: jumpIfImm a < b
-    of OpJLeUI: jumpIfImm a <= b
-    of OpJGtUI: jumpIfImm a > b
-    of OpJGeUI: jumpIfImm a >= b
-    of OpSwitch:
-      let x = addr r[int(i.b)]
-      if not x.init: return uninit(vm, pc, "a case selector")
-      let at = x.bits - cast[uint64](i.imm)
-      if at < uint64(vm.m.tables[int(i.c)].len): jumpTo vm.m.tables[int(i.c)][int(at)]
-    of OpLoad8:
-      let q = address(i.b, i.imm)
-      if not tryLoad8(vm.m.mem, q, r[int(i.a)]):
-        if loadFailure(vm, pc, q, 8, 8, r[int(i.a)]): return Failed
-        if not r[int(i.a)].init: partlyLoaded vm.m, q, 8, r[int(i.a)]
-      watched q, 8, false
-    of OpLoadU:
-      let q = address(i.b, i.imm)
-      loadWhole q: discard
-      watched q, int(i.k), false
-    of OpLoadS:
-      let q = address(i.b, i.imm)
-      loadWhole q: discard
-      extendSign r[int(i.a)], i.k
-      watched q, int(i.k), false
-    of OpLoadValid:
-      let q = address(i.b, i.imm)
-      loadWhole q:
-        if r[int(i.a)].bits >= uint64(i.c shr 16'i32):
-          check validLoad(vm.m, r[int(i.a)], int(i.k), int(i.c and 0xffff'i32), q)
-      watched q, int(i.k), false
-    of OpStore:
-      let q = address(i.a, i.imm)
-      if r[int(i.b)].init:
-        if not stored(q, r[int(i.b)]):
-          if storeFailure(vm, pc, q, int(i.k), int(i.x), r[int(i.b)]): return Failed
-      else:
-        check partlyStored(vm.m, q, int(i.k), int(i.x), r[int(i.b)])
+    while true:
+      case i.op
+      of OpNop: discard
+      of OpConst: r[int(i.a)] = Scalar(bits: cast[uint64](i.imm), prov: NoAlloc, init: true)
+      of OpAddrConst: r[int(i.a)] = toScalar(vm.m.consts[int(i.imm)])
+      of OpThreadVar:
+        let index = int(i.imm)
+        if not hasThreadVar(vm, index):
+          goOnAt vm, pc + 1
+          let done = newThreadVar(vm, index)
+          if done != Done: return done
+        r[int(i.a)] = toScalar(vm.threads.list[vm.threads.current].tls[index])
+      of OpUninit: r[int(i.a)] = Scalar(bits: 0'u64, prov: AllocId(int32(i.imm)), init: false)
+      of OpMov: r[int(i.a)] = r[int(i.b)]
+      of OpSext8: extension cast[uint64](int64(cast[int8](a)))
+      of OpSext16: extension cast[uint64](int64(cast[int16](a)))
+      of OpSext32: extension cast[uint64](int64(cast[int32](a)))
+      of OpZext8: extension a and 0xff'u64
+      of OpZext16: extension a and 0xffff'u64
+      of OpZext32: extension a and 0xffffffff'u64
+      of OpToBool: extension uint64(ord(a != 0'u64))
+      of OpAdd: binary a + b
+      of OpSub: binaryOf difference, a - b
+      of OpMul: binary a * b
+      of OpAnd: bitwise a and b
+      of OpOr: bitwise a or b
+      of OpXor: bitwise a xor b
+      of OpShl:
+        bitwise:
+          noShift
+          a shl b
+      of OpShrS:
+        bitwise:
+          noShift
+          cast[uint64](s(a) shr s(b))
+      of OpShrU:
+        bitwise:
+          noShift
+          a shr b
+      of OpDivS:
+        binary:
+          noZero
+          (if b == high(uint64): 0'u64 - a else: cast[uint64](s(a) div s(b)))   # wraps for the smallest integer
+      of OpDivU:
+        binary:
+          noZero
+          a div b
+      of OpModS:
+        binary:
+          noZero
+          (if b == high(uint64): 0'u64 else: cast[uint64](s(a) mod s(b)))
+      of OpModU:
+        binary:
+          noZero
+          a mod b
+      of OpAddI: binaryImm a + b
+      of OpSubI: binaryImm a - b
+      of OpMulI: binaryImm a * b
+      of OpAndI: bitwiseImm a and b
+      of OpOrI: bitwiseImm a or b
+      of OpXorI: bitwiseImm a xor b
+      of OpShlI:
+        bitwiseImm:
+          noShift
+          a shl b
+      of OpShrSI:
+        bitwiseImm:
+          noShift
+          cast[uint64](s(a) shr s(b))
+      of OpShrUI:
+        bitwiseImm:
+          noShift
+          a shr b
+      of OpDivSI:
+        binaryImm:
+          noZero
+          (if b == high(uint64): 0'u64 - a else: cast[uint64](s(a) div s(b)))   # wraps for the smallest integer
+      of OpDivUI:
+        binaryImm:
+          noZero
+          a div b
+      of OpModSI:
+        binaryImm:
+          noZero
+          (if b == high(uint64): 0'u64 else: cast[uint64](s(a) mod s(b)))
+      of OpModUI:
+        binaryImm:
+          noZero
+          a mod b
+      of OpNot, OpNeg, OpNotBool:
+        let x = r[int(i.b)]
+        if x.init:
+          var bits = 0'u64
+          if i.op == OpNot: bits = not x.bits
+          elif i.op == OpNeg: bits = 0'u64 - x.bits
+          else: bits = uint64(ord(x.bits == 0'u64))
+          r[int(i.a)] = Scalar(bits: bits, prov: (if i.op == OpNotBool: NoAlloc else: x.prov), init: true)
+        elif i.op != OpNot or not partlyCombined(OpXorI, i.k, x, number(-1), r[int(i.a)]):
+          return uninit(vm, pc, "arithmetic")
+      of OpSetEq: setIf a == b
+      of OpSetNe: setIf a != b
+      of OpSetLtS: setIf s(a) < s(b)
+      of OpSetLeS: setIf s(a) <= s(b)
+      of OpSetLtU: setIf a < b
+      of OpSetLeU: setIf a <= b
+      of OpFloat:
+        let x = r[int(i.b)]
+        let y = r[int(i.c)]
+        if not (x.init and y.init): return uninit(vm, pc, "arithmetic")
+        r[int(i.a)] = floatOp(FloatOp(i.k), x, y, i.x)
+      of OpFuse:
+        let x = r[int(i.b)]
+        let y = r[int(i.c)]
+        let z = r[int(i.imm)]
+        if not (x.init and y.init and z.init): return uninit(vm, pc, "arithmetic")
+        r[int(i.a)] = fused(x, y, z, i.k, i.x)
+      of OpFloatConv:
+        let x = r[int(i.b)]
+        if not x.init: return uninit(vm, pc, "a conversion")
+        if FloatConv(i.k) == FloatToInt:
+          let problem = conversionProblem(x, i.x, i.imm)
+          if problem.len > 0: return failedConversion(vm, pc, problem)
+        r[int(i.a)] = floatConv(FloatConv(i.k), x, i.x, i.imm)
+      of OpJmp: jumpTo i.a
+      of OpJmpOut:
+        releaseSlots vm, r, i.b, i.c, userSite(vm.m, p, pc)
+        noRaced
+        jumpTo i.a
+      of OpJTrue, OpJFalse:
+        let x = addr r[int(i.b)]
+        if not x.init: return uninit(vm, pc, "a condition")
+        if (x.bits != 0'u64) == (i.op == OpJTrue): jumpTo i.a
+      of OpJEq: jumpIf a == b
+      of OpJNe: jumpIf a != b
+      of OpJLtS: jumpIf s(a) < s(b)
+      of OpJLeS: jumpIf s(a) <= s(b)
+      of OpJLtU: jumpIf a < b
+      of OpJLeU: jumpIf a <= b
+      of OpJEqI: jumpIfImm a == b
+      of OpJNeI: jumpIfImm a != b
+      of OpJLtSI: jumpIfImm s(a) < s(b)
+      of OpJLeSI: jumpIfImm s(a) <= s(b)
+      of OpJGtSI: jumpIfImm s(a) > s(b)
+      of OpJGeSI: jumpIfImm s(a) >= s(b)
+      of OpJLtUI: jumpIfImm a < b
+      of OpJLeUI: jumpIfImm a <= b
+      of OpJGtUI: jumpIfImm a > b
+      of OpJGeUI: jumpIfImm a >= b
+      of OpSwitch:
+        let x = addr r[int(i.b)]
+        if not x.init: return uninit(vm, pc, "a case selector")
+        let at = x.bits - cast[uint64](i.imm)
+        if at < uint64(vm.m.tables[int(i.c)].len): jumpTo vm.m.tables[int(i.c)][int(at)]
+      of OpLoad8:
+        let q = address(i.b, i.imm)
+        if not tryLoad8(vm.m.mem, q, r[int(i.a)]):
+          if loadFailure(vm, pc, q, 8, 8, r[int(i.a)]): return Failed
+          if not r[int(i.a)].init: partlyLoaded vm.m, q, 8, r[int(i.a)]
+        watched q, 8, false
+      of OpLoadU:
+        let q = address(i.b, i.imm)
+        loadWhole q: discard
+        watched q, int(i.k), false
+      of OpLoadS:
+        let q = address(i.b, i.imm)
+        loadWhole q: discard
+        extendSign r[int(i.a)], i.k
+        watched q, int(i.k), false
+      of OpLoadValid:
+        let q = address(i.b, i.imm)
+        loadWhole q:
+          if r[int(i.a)].bits >= uint64(i.c shr 16'i32):
+            check validLoad(vm.m, r[int(i.a)], int(i.k), int(i.c and 0xffff'i32), q)
+        watched q, int(i.k), false
+      of OpStore:
+        let q = address(i.a, i.imm)
+        if r[int(i.b)].init:
+          if not stored(q, r[int(i.b)]):
+            if storeFailure(vm, pc, q, int(i.k), int(i.x), r[int(i.b)]): return Failed
+        else:
+          check partlyStored(vm.m, q, int(i.k), int(i.x), r[int(i.b)])
+          noteEvent pc
+        watched q, int(i.k), true
+      of OpLoadBits:
+        let q = address(i.b, i.imm)
+        var value = unset()
+        check loadBits(vm.m, q, int(i.k), int(i.x), i.c != 0'i32, value)
+        r[int(i.a)] = value
+        watched bitBytes(q, i[]), bitByteCount(i[]), false
+      of OpStoreBits:
+        let q = address(i.a, i.imm)
+        check storeBits(vm.m, q, int(i.k), int(i.x), r[int(i.b)])
         noteEvent pc
-      watched q, int(i.k), true
-    of OpLoadBits:
-      let q = address(i.b, i.imm)
-      var value = unset()
-      check loadBits(vm.m, q, int(i.k), int(i.x), i.c != 0'i32, value)
-      r[int(i.a)] = value
-      watched bitBytes(q, i[]), bitByteCount(i[]), false
-    of OpStoreBits:
-      let q = address(i.a, i.imm)
-      check storeBits(vm.m, q, int(i.k), int(i.x), r[int(i.b)])
-      noteEvent pc
-      watched bitBytes(q, i[]), bitByteCount(i[]), true
-    of OpStoreI:
-      let q = address(i.a, i.imm)
-      let v = number(int(i.b))
-      if not stored(q, v):
-        if storeFailure(vm, pc, q, int(i.k), int(i.x), v): return Failed
-      watched q, int(i.k), true
-    of OpLea:
-      let q = address(i.b, i.imm)
-      r[int(i.a)] = toScalar(q)
-    of OpIndex:
-      let y = addr r[int(i.c)]
-      if not y.init: return uninit(vm, pc, "an index")
-      let q = address(i.b, s(y.bits) * i.imm)
-      r[int(i.a)] = toScalar(q)
-    of OpBound:
-      let y = addr r[int(i.b)]
-      if not y.init: return uninit(vm, pc, "an index")
-      if y.bits > cast[uint64](i.imm) or (i.k == 0'u8 and y.bits == cast[uint64](i.imm)):
-        return stop(vm, pc, failure(OutOfBounds, "index " & $s(y.bits) & " into an array of " & $i.imm & " elements"))
-    of OpAlloc:
-      if r[int(i.a)].prov != NoAlloc:
-        releaseSlots vm, r, i.a, i.a + 1'i32, userSite(vm.m, p, pc)
+        watched bitBytes(q, i[]), bitByteCount(i[]), true
+      of OpStoreI:
+        let q = address(i.a, i.imm)
+        let v = number(int(i.b))
+        if not stored(q, v):
+          if storeFailure(vm, pc, q, int(i.k), int(i.x), v): return Failed
+        watched q, int(i.k), true
+      of OpLea:
+        let q = address(i.b, i.imm)
+        r[int(i.a)] = toScalar(q)
+      of OpIndex:
+        let y = addr r[int(i.c)]
+        if not y.init: return uninit(vm, pc, "an index")
+        let q = address(i.b, s(y.bits) * i.imm)
+        r[int(i.a)] = toScalar(q)
+      of OpBound:
+        let y = addr r[int(i.b)]
+        if not y.init: return uninit(vm, pc, "an index")
+        if y.bits > cast[uint64](i.imm) or (i.k == 0'u8 and y.bits == cast[uint64](i.imm)):
+          return badIndex(vm, pc, s(y.bits), i.imm)
+      of OpAlloc:
+        if r[int(i.a)].prov != NoAlloc:
+          releaseSlots vm, r, i.a, i.a + 1'i32, userSite(vm.m, p, pc)
+          noRaced
+        r[int(i.a)] = newVariable(vm, int(i.imm))
+      of OpAllocBytes:
+        let n = r[int(i.b)]
+        if not n.init: return uninit(vm, pc, "the length of an array")
+        if s(n.bits) <= 0'i64 or n.bits > 0x7fffffff'u64:
+          return badLength(vm, pc, s(n.bits))
+        if r[int(i.a)].prov != NoAlloc:
+          releaseSlots vm, r, i.a, i.a + 1'i32, userSite(vm.m, p, pc)
+          noRaced
+        let info = addr vm.m.vars[int(i.imm)]
+        r[int(i.a)] = toScalar(allocate(vm.m.mem, int(n.bits), int(info.align), StackVar, info.site))
+      of OpTrack:
+        let q = toPointer(r[int(i.a)])
+        track vm.m.mem, q
+        if i.k == 1'u8: vm.m.mem.event = copiedEvent(q.prov, nilPointer())
+        noteEvent pc
+      of OpLend:
+        let v = r[int(i.a)]
+        if v.init:
+          if wantsFree(vm.m.mem.loans): forgetLoans vm.m.mem, allRoots(vm, true)
+          let q = lend(vm.m.mem, toPointer(v), int(i.imm), LoanKind(i.k), Site(i.c))
+          if q.prov != v.prov:
+            r[int(i.a)] = toScalar(q)
+            r[int(i.b)] = toScalar(q)
+      of OpTemp:
+        if r[int(i.a)].prov == NoAlloc: r[int(i.a)] = newVariable(vm, int(i.imm))
+      of OpRelease:
+        releaseSlots vm, r, i.b, i.c, userSite(vm.m, p, pc)
         noRaced
-      r[int(i.a)] = newVariable(vm, int(i.imm))
-    of OpAllocBytes:
-      let n = r[int(i.b)]
-      if not n.init: return uninit(vm, pc, "the length of an array")
-      if s(n.bits) <= 0'i64 or n.bits > 0x7fffffff'u64:
-        return stop(vm, pc, failure(OutOfBounds, "an array of variable length with " & $s(n.bits) & " bytes"))
-      if r[int(i.a)].prov != NoAlloc:
-        releaseSlots vm, r, i.a, i.a + 1'i32, userSite(vm.m, p, pc)
-        noRaced
-      let info = addr vm.m.vars[int(i.imm)]
-      r[int(i.a)] = toScalar(allocate(vm.m.mem, int(n.bits), int(info.align), StackVar, info.site))
-    of OpTrack:
-      let q = toPointer(r[int(i.a)])
-      track vm.m.mem, q
-      if i.k == 1'u8: vm.m.mem.event = copiedEvent(q.prov, nilPointer())
-      noteEvent pc
-    of OpLend:
-      let v = r[int(i.a)]
-      if v.init:
-        if wantsFree(vm.m.mem.loans): forgetLoans vm.m.mem, allRoots(vm, true)
-        let q = lend(vm.m.mem, toPointer(v), int(i.imm), LoanKind(i.k), Site(i.c))
-        if q.prov != v.prov:
-          r[int(i.a)] = toScalar(q)
-          r[int(i.b)] = toScalar(q)
-    of OpTemp:
-      if r[int(i.a)].prov == NoAlloc: r[int(i.a)] = newVariable(vm, int(i.imm))
-    of OpRelease:
-      releaseSlots vm, r, i.b, i.c, userSite(vm.m, p, pc)
-      noRaced
-    of OpLenStored:
-      let q = address(i.a, i.imm)
-      if i.k == 0'u8: seqLenChanged vm.m.mem, q, int(i.c)
-      else: stringLenChanged vm.m.mem, q, int(i.c), int(i.x)
-    of OpChunkSize:
-      let q = address(i.b, 0'i64)
-      var n = 0
-      check blockSize(vm.m.mem, q, n)
-      r[int(i.a)] = number(if n <= int(i.c): n else: n + int(i.imm))
-    of OpCopy:
-      let q = address(i.a, 0'i64)
-      let src = address(i.b, 0'i64)
-      if i.imm > 0'i64: check copyBytes(vm.m.mem, q, src, int(i.imm), int(i.x), int(i.k))
-      noteEvent pc
-      watched src, int(i.imm), false
-      watched q, int(i.imm), true
-    of OpZero:
-      let q = address(i.a, 0'i64)
-      if i.imm > 0'i64: check fillBytes(vm.m.mem, q, int(i.imm), 0'u8)
-      noteEvent pc
-      watched q, int(i.imm), true
-    of OpOvf:
-      let x = r[int(i.b)]
-      let y = r[int(i.c)]
-      if not (x.init and y.init): return uninit(vm, pc, "arithmetic")
-      var overflow = false
-      let keep = if OvfOp(i.k) == OvfSub: difference(x.prov, y.prov) else: merged(x.prov, y.prov)
-      r[int(i.a)] = Scalar(bits: checkedOp(OvfOp(i.k), x.bits, y.bits, int(i.x), overflow), prov: keep, init: true)
-      r[int(i.imm)] = number(ord(overflow))
-    of OpCall: callProc i.a, int(i.imm)
-    of OpCallReady:
-      inc vm.steps
-      if vm.steps >= vm.stopAt: pauseAt pc
-      let q = cast[ProcPtr](i.imm)
-      let base = vm.frames[vm.frames.len-1].base + int(i.b)
-      if hasAggregates(q) or not hasRoom(vm, q, base):
-        check enter(vm, q, base, pc, i.c)
-      else: addFrame vm, q, offset(r, int(i.b)), base, pc, i.c
-      r = offset(r, int(i.b))
-      p = q
-      code = cast[Code](addr q.code[0])
-      i = instrAt(0)
-      continue
-    of OpCallPtr:
-      var id = -1'i32
-      check procBehind(vm, r[int(i.a)], vm.m.sigs[int(i.imm)], id)
-      let target = procPtr(vm.m, id)
-      if target.kind in {LengProc, HeapProc}: callProc id, int(i.x)
-      elif target.fn < 0'i32: return stop(vm, pc, failure(Unsupported, "C function " & target.name))
-      else: callExternal target.fn, int(i.x)
-    of OpExtern: callExternal i.a, int(i.imm)
-    of OpLock:
-      if vm.ordered and lockTurn(vm, LockEvent(int(i.imm)), r[int(i.b)]):
-        goOnAt vm, pc
-        switchThread
-      check lockCall(vm, pc, LockEvent(int(i.imm)), r[int(i.b)], r[int(i.a)])
-    of OpIntrinsic: runIntrinsic IntrinsicOp(i.a)
-    of OpCount:
-      countRefs vm, CountOp(int(i.imm)), (if i.b >= 0'i32: r[int(i.b)] else: unset()), pc
-    of OpTestHooks:
-      goOnAt vm, pc + 1
-      let tested = testHooks(vm, int(i.imm), r[0])
-      if tested != Done: return tested
-    of OpTestLaws:
-      goOnAt vm, pc + 1
-      let tested = testLaws(vm, int(i.imm))
-      if tested != Done: return tested
-    of OpRet:
-      finish((if i.b >= 0'i32: r[int(i.b)] else: unset()))
-    of OpRetAgg:
-      let q = address(i.c, 0'i64)
-      let src = address(i.b, 0'i64)
-      if i.imm > 0'i64: check copyBytes(vm.m.mem, q, src, int(i.imm), 1, int(i.k))
-      noteEvent pc
-      watched src, int(i.imm), false
-      watched q, int(i.imm), true
-      finish unset()
-    of OpNoReturn: return stop(vm, pc, failure(Unreachable, noReturn(vm.m, i.imm)))
-    of OpStop: finish unset()
-    of OpTraced:
-      let to = traced(vm, p, i, r, pc)
-      if to == NoValue:
-        return uninit(vm, pc, (case Op(i.k)
-                               of OpSwitch: "a case selector"
-                               of OpJTrue, OpJFalse: "a condition"
-                               else: "a comparison"))
-      if to != NoJump: jumpTo to
-    of OpUnsupported: return stop(vm, pc, failure((if i.a == 0'i32: Unsupported else: BadCall), vm.m.messages[int(i.imm)]))
-    i = after(i, 1)
+      of OpLenStored:
+        let q = address(i.a, i.imm)
+        if i.k == 0'u8: seqLenChanged vm.m.mem, q, int(i.c)
+        else: stringLenChanged vm.m.mem, q, int(i.c), int(i.x)
+      of OpChunkSize:
+        let q = address(i.b, 0'i64)
+        var n = 0
+        check blockSize(vm.m.mem, q, n)
+        r[int(i.a)] = number(if n <= int(i.c): n else: n + int(i.imm))
+      of OpCopy:
+        let q = address(i.a, 0'i64)
+        let src = address(i.b, 0'i64)
+        if i.imm > 0'i64: check copyBytes(vm.m.mem, q, src, int(i.imm), int(i.x), int(i.k))
+        noteEvent pc
+        watched src, int(i.imm), false
+        watched q, int(i.imm), true
+      of OpZero:
+        let q = address(i.a, 0'i64)
+        if i.imm > 0'i64: check fillBytes(vm.m.mem, q, int(i.imm), 0'u8)
+        noteEvent pc
+        watched q, int(i.imm), true
+      of OpOvf:
+        let x = r[int(i.b)]
+        let y = r[int(i.c)]
+        if not (x.init and y.init): return uninit(vm, pc, "arithmetic")
+        var overflow = false
+        let keep = if OvfOp(i.k) == OvfSub: difference(x.prov, y.prov) else: merged(x.prov, y.prov)
+        r[int(i.a)] = Scalar(bits: checkedOp(OvfOp(i.k), x.bits, y.bits, int(i.x), overflow), prov: keep, init: true)
+        r[int(i.imm)] = number(ord(overflow))
+      of OpCall: callProc i.a, int(i.imm)
+      of OpCallReady:
+        inc vm.steps
+        if vm.steps >= vm.stopAt: pauseAt pc
+        let q = cast[ProcPtr](i.imm)
+        let base = vm.frames[vm.frames.len-1].base + int(i.b)
+        if hasAggregates(q) or not hasRoom(vm, q, base):
+          check enter(vm, q, base, pc, i.c)
+        else: addFrame vm, q, offset(r, int(i.b)), base, pc, i.c
+        r = offset(r, int(i.b))
+        p = q
+        code = cast[Code](addr q.code[0])
+        i = instrAt(0)
+        continue
+      of OpCallPtr:
+        var id = -1'i32
+        check procBehind(vm, r[int(i.a)], vm.m.sigs[int(i.imm)], id)
+        let target = procPtr(vm.m, id)
+        if target.kind in {LengProc, HeapProc}: callProc id, int(i.x)
+        elif target.fn < 0'i32: return noFunction(vm, pc, id)
+        else: callExternal target.fn, int(i.x)
+      of OpExtern: callExternal i.a, int(i.imm)
+      of OpLock:
+        if vm.ordered and lockTurn(vm, LockEvent(int(i.imm)), r[int(i.b)]):
+          goOnAt vm, pc
+          switchThread
+        check lockCall(vm, pc, LockEvent(int(i.imm)), r[int(i.b)], r[int(i.a)])
+      of OpIntrinsic: runIntrinsic IntrinsicOp(i.a)
+      of OpCount:
+        countRefs vm, CountOp(int(i.imm)), (if i.b >= 0'i32: r[int(i.b)] else: unset()), pc
+      of OpTestHooks:
+        goOnAt vm, pc + 1
+        let tested = testHooks(vm, int(i.imm), r[0])
+        if tested != Done: return tested
+      of OpTestLaws:
+        goOnAt vm, pc + 1
+        let tested = testLaws(vm, int(i.imm))
+        if tested != Done: return tested
+      of OpRet:
+        finish((if i.b >= 0'i32: r[int(i.b)] else: unset()))
+      of OpRetAgg:
+        let q = address(i.c, 0'i64)
+        let src = address(i.b, 0'i64)
+        if i.imm > 0'i64: check copyBytes(vm.m.mem, q, src, int(i.imm), 1, int(i.k))
+        noteEvent pc
+        watched src, int(i.imm), false
+        watched q, int(i.imm), true
+        finish unset()
+      of OpNoReturn: return noReturn(vm, pc, i.imm)
+      of OpStop: finish unset()
+      of OpTraced:
+        let to = traced(vm, p, i, r, pc)
+        if to == NoValue:
+          return uninit(vm, pc, (case Op(i.k)
+                                 of OpSwitch: "a case selector"
+                                 of OpJTrue, OpJFalse: "a condition"
+                                 else: "a comparison"))
+        if to != NoJump: jumpTo to
+      of OpUnsupported: return notSupported(vm, pc, (if i.a == 0'i32: Unsupported else: BadCall), i.imm)
+      i = after(i, 1)
+    # Another thread may run now. One that had to wait does its call again.
+    reload
+    if vm.threads.list[vm.threads.current].retry:
+      vm.threads.list[vm.threads.current].retry = false
+      i = after(i, -1)
 
 proc addInlined(m: Machine; p: ProcPtr; at: int; stack: var seq[Place]) =
   ## The calls in the program that were replaced by the code around this position. The name of the proc goes to the
   ## last one, because the code does not tell the names of the others.
-  var i = p.positions[at].inlined
+  var i = p.spots[at].inlined
   while i >= 0'i32:
     let pos = posOf(m.prog, p.inlinedCalls[int(i)].call)
     let last = stack.len - 1
@@ -2013,7 +2046,7 @@ proc callStack(m: Machine; frames: Frames; omitted: var int): seq[Place] =
     let p = frames[i].p
     let at = positionIndex(m, p, callPc(frames[i]))
     var site = Place(pos: p.positions[at].userPos, inlinedFrom: noPos(), procName: p.name)
-    if isLibrary(p.positions[at].pos) and not p.positions[at].userInLib: site.inlinedFrom = p.positions[at].pos
+    if isLibrary(p.positions[at].pos) and not p.spots[at].userInLib: site.inlinedFrom = p.positions[at].pos
     result.add site
     addInlined m, p, at, result
     dec i
@@ -2085,7 +2118,7 @@ proc callsOutside(vm: Vm; pc: int; users: var seq[SrcPos]): seq[SrcPos] =
     let p = vm.frames[i].p
     let at = positionIndex(vm.m, p, if i == vm.frames.len - 1: pc else: callPc(vm.frames[i]))
     take p.positions[at].pos, p.positions[at].userPos
-    var k = p.positions[at].inlined
+    var k = p.spots[at].inlined
     while k >= 0'i32 and result.len < 3:
       take posOf(vm.m.prog, p.inlinedCalls[int(k)].place), posOf(vm.m.prog, p.inlinedCalls[int(k)].call)
       k = p.inlinedCalls[int(k)].outer
@@ -2132,7 +2165,7 @@ proc addPlaces(m: Machine; p: ProcPtr; pc: int; places: var seq[Place]) =
   ## Where an instruction is, then the calls that were inlined around it. Only the last place has the name of the proc.
   let at = positionIndex(m, p, pc)
   places.add Place(pos: p.positions[at].userPos, inlinedFrom: noPos(), procName: "")
-  var i = p.positions[at].inlined
+  var i = p.spots[at].inlined
   while i >= 0'i32:
     let pos = posOf(m.prog, p.inlinedCalls[int(i)].call)
     let last = places[places.len - 1].pos
@@ -2150,11 +2183,11 @@ proc hookAround(vm: var Vm; pc: int): Hook =
     let p = vm.frames[i].p
     let at = positionIndex(vm.m, p, if i == vm.frames.len - 1: pc else: max(vm.frames[i].pc - 1, 0))
     result = libraryHook(vm.m, p.positions[at].pos)
-    var k = p.positions[at].inlined
+    var k = p.spots[at].inlined
     while k >= 0'i32 and result == NoHook:
       result = libraryHook(vm.m, posOf(vm.m.prog, p.inlinedCalls[int(k)].place))
       k = p.inlinedCalls[int(k)].outer
-    if result != NoHook or not p.positions[at].userInLib: return
+    if result != NoHook or not p.spots[at].userInLib: return
   result = NoHook
 
 proc userFrame(vm: Vm; pc: int): int =
@@ -2162,7 +2195,7 @@ proc userFrame(vm: Vm; pc: int): int =
   result = vm.frames.len - 1
   while result > 0:
     let p = vm.frames[result].p
-    if not p.positions[positionIndex(vm.m, p, frameLine(vm, result, pc))].userInLib and not p.name.startsWith("="):
+    if not p.spots[positionIndex(vm.m, p, frameLine(vm, result, pc))].userInLib and not p.name.startsWith("="):
       return
     dec result
 
@@ -2178,7 +2211,7 @@ proc isManualCount(vm: var Vm; pc, user: int; site: int32): bool =
     let p = vm.frames[i].p
     let at = positionIndex(vm.m, p, frameLine(vm, i, pc))
     if p.positions[at].pos.file.endsWith(File): return true
-    var k = p.positions[at].inlined
+    var k = p.spots[at].inlined
     while k >= 0'i32:
       if posOf(vm.m.prog, p.inlinedCalls[int(k)].place).file.endsWith(File): return true
       k = p.inlinedCalls[int(k)].outer

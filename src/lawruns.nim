@@ -156,7 +156,7 @@ proc userOfLaw(vm: Vm): Site =
   var i = vm.frames.len - 2
   while i > 0:
     let p = vm.frames[i].p
-    if not p.positions[positionIndex(vm.m, p, callPc(vm.frames[i]))].userInLib: break
+    if not p.spots[positionIndex(vm.m, p, callPc(vm.frames[i]))].userInLib: break
     dec i
   i = max(i, 0)
   result = userSite(vm.m, vm.frames[i].p, callPc(vm.frames[i]))

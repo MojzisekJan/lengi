@@ -123,10 +123,14 @@ type
     ## is not from the library.
     node*, user*: Cursor
     pos*, userPos*: SrcPos      ## filled in when they are needed
+
+  Spot* = object
+    ## What every heap call and the end of a variable need of a `Position`. Apart from it, because only a report reads
+    ## the rest, and that is eight times as large.
     site*: Site                 ## of `userPos`, for `allocate` and `release`
+    inlined*: int32             ## the call that was replaced by this code, index in `inlinedCalls`, or -1
     known*: bool
     userInLib*: bool
-    inlined*: int32             ## the call that was replaced by this code, index in `inlinedCalls`, or -1
 
   InlinedCall* = object
     call*: Cursor
@@ -146,25 +150,27 @@ type
     DefaultHeapProc    ## of the allocator in a build without `-d:useMimalloc`, which lengi cannot replace
 
   ProcObj* = object
-    sym*: SymId
-    name*: string
-    kind*: ProcKind
-    fn*: int32         ## the C function or HeapOp
-    sig*: Sig
-    decl*: Cursor
-    ready*: bool       ## `code` is made
+    ## What a call and a return read comes first, so that it is in one or two lines of the CPU cache.
     code*: seq[Instr]
-    lines*: seq[int32]       ## per instruction, index in `positions`
-    positions*: seq[Position]
-    inlinedCalls*: seq[InlinedCall]
     aggParams*: seq[AggParam]    ## the proc gets its own copy
     borrowed*: seq[AggParam]     ## read in the memory of the caller
     slotLo*, slotHi*: int32  ## registers of variables in memory
     tempLo*, tempHi*: int32
     nregs*: int32
     clearLo*, clearHi*: int32  ## the registers that lose their old value when the proc is called
+    kind*: ProcKind
+    ready*: bool       ## `code` is made
+    noAlloc*: bool     ## has the pragma of this name
+    lines*: seq[int32]       ## per instruction, index in `positions`
+    spots*: seq[Spot]        ## of `positions`
+    positions*: seq[Position]
+    inlinedCalls*: seq[InlinedCall]
+    sym*: SymId
+    fn*: int32         ## the C function or HeapOp
+    name*: string
+    sig*: Sig
+    decl*: Cursor
     address*: Pointer        ## when the address of the proc was taken
-    noAlloc*: bool           ## has the pragma of this name
   Proc* = ref ProcObj
   ProcPtr* = ptr ProcObj     ## of a proc in `procs`, without reference counting
 

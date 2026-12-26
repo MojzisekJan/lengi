@@ -92,7 +92,7 @@ proc libraryName(cname: string; sig: Sig): string =
 
 proc newProc*(s: SymId; name: string; decl: Cursor; sig: Sig): Proc =
   Proc(sym: s, name: name, kind: LengProc, fn: -1'i32, sig: sig, decl: decl, ready: false, code: @[], lines: @[],
-       positions: @[], inlinedCalls: @[], aggParams: @[], borrowed: @[], slotLo: 0'i32, slotHi: 0'i32,
+       positions: @[], spots: @[], inlinedCalls: @[], aggParams: @[], borrowed: @[], slotLo: 0'i32, slotHi: 0'i32,
        tempLo: 0'i32, tempHi: 0'i32, nregs: 0'i32, clearLo: 0'i32, clearHi: 0'i32, address: nilPointer(),
        noAlloc: false)
 

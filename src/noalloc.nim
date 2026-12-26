@@ -62,8 +62,10 @@ proc isGeneric(s: string; name: int): bool =
 proc isMarked(s: string; name: int): bool =
   let first = pragmasOf(s, name)
   if first < 0 or first >= s.len or s[first] != '(': return false
-  let use = s.find(Use, first)
-  result = use >= 0 and use < skipNode(s, first) and s.rfind('(', 0, use) == s.rfind("(pragma", 0, use)
+  let last = skipNode(s, first) - 1      # not the whole file, which would be read again for each proc
+  if last <= first: return false
+  let use = s.find(Use, first, last)
+  result = use >= 0 and s.rfind('(', 0, use) == s.rfind("(pragma", 0, use)
 
 proc addMarked(s, module: string; dest: var HashSet[string]) =
   var at = 0

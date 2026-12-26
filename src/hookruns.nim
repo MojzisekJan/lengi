@@ -248,7 +248,7 @@ proc testHooks(vm: var Vm; index: int; value: Scalar): Outcome {.noinline.} =
 proc isInHook(vm: Vm; i: int): bool =
   ## Or in the library.
   let p = vm.frames[i].p
-  p.name.startsWith("=") or p.positions[positionIndex(vm.m, p, callPc(vm.frames[i]))].userInLib
+  p.name.startsWith("=") or p.spots[positionIndex(vm.m, p, callPc(vm.frames[i]))].userInLib
 
 proc describeTest(vm: Vm; r: var Report) =
   ## The error happened in a test. The calls around the test stay out of the report.
