@@ -92,7 +92,9 @@ proc writeType(o: var Out; typ: TypeId) =
     if u.kindOf(t.elem) == FunctionC: o.writeType t.elem
     else:
       o.open "ptr"
-      if u.kindOf(t.elem) == RecordC and not u.isCompleteType(t.elem): o.writeType cunit.VoidT else: o.writeType t.elem
+      var elem = t.elem
+      while u.isVariableArray(elem): elem = u.elemOf(elem)
+      if u.kindOf(elem) == RecordC and not u.isCompleteType(elem): o.writeType cunit.VoidT else: o.writeType elem
       o.close
   of FunctionC:
     o.open "proctype"
@@ -596,7 +598,10 @@ proc copyOf(u: CUnit; n: NodeId; a, b, c: NodeId): NodeId =
   let x = u.nodes[int(n)]
   u.add(x.kind, x.typ, int(x.token), a, b, c, x.word, x.val)
 
-proc hidden(u: CUnit; typ: TypeId; token: int): NodeId = u.nameNode(u.newLocal(0'i32, "value", u.plain(typ), token), token)
+proc hidden(u: CUnit; typ: TypeId; token: int): NodeId =
+  let n = u.newLocal(0'i32, "value", u.plain(typ), token)
+  u.names[int(n)].isKept = true
+  result = u.nameNode(n, token)
 
 proc declareLocal(o: var Out; name: NameId; value: NodeId) =
   let x = o.u.names[int(name)]
@@ -616,7 +621,7 @@ proc isFixed(u: CUnit; n: NodeId): bool =
   let x = u.nodes[int(n)]
   case x.kind
   of NumberN, RealN, TextN, WideTextN, SizeN: true
-  of NameN: u.names[int(x.val)].word == 0'i32 and not u.names[int(x.val)].isGlobal
+  of NameN: u.names[int(x.val)].isKept
   of AddressN, DecayN: u.nodeKind(x.a) in {NameN, TextN, WideTextN}
   else: false
 
@@ -1008,14 +1013,14 @@ proc variableArray(o: var Out; n: NodeId) =
   let token = int(x.token)
   let name = int32(x.val)
   let size = int32(u.names[int(name)].value)
-  let count = u.convert(u.types[int(u.plain(x.typ))].length, UlongT, token)
-  let bytes = u.binary(Star, count, u.numberNode(int64(u.sizeOf(u.elemOf(x.typ))), UlongT, token), token)
-  o.declareLocal size, o.simplify(bytes)
+  o.declareLocal size, o.simplify(u.sizeNode(x.typ, token))
+  var elem = u.elemOf(x.typ)
+  while u.isVariableArray(elem): elem = u.elemOf(elem)
   o.open "var", token
   o.b.addSymDef u.names[int(name)].sym
   o.dot
   o.open "flexarray"
-  o.writeType u.elemOf(x.typ)
+  o.writeType elem
   o.close
   o.b.addSymUse u.names[int(size)].sym
   o.close
@@ -1025,6 +1030,9 @@ proc variable(o: var Out; n: NodeId; scope: int32) =
   let x = u.nodes[int(n)]
   let name = int32(x.val)
   if u.isVariableArray(x.typ): o.variableArray n
+  elif x.word != 0'i32:       # the value uses the variable itself
+    if not o.early[int(scope)] and o.homeOf(scope) == scope: o.declareLocal name, 0'i32
+    o.assign u.nameNode(name, int(x.token)), o.simplify(x.a), int(x.token)
   else:
     let value = if x.a == 0'i32: 0'i32 else: o.simplify(x.a)
     if not o.early[int(scope)] and o.homeOf(scope) == scope: o.declareLocal name, value

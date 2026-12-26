@@ -211,11 +211,11 @@ proc newGlobal*(m: Machine; s: SymId): GlobalVar =
   if not isConst and isTracked(m, name, node): track m.mem, result.address
 
 proc streamIndex*(name: string): int =
-  ## Of a C variable, -1 for any other.
+  ## Of a C variable, -1 for any other. The second names are those of macOS.
   case name
-  of "stdin": 0
-  of "stdout": 1
-  of "stderr": 2
+  of "stdin", "__stdinp": 0
+  of "stdout", "__stdoutp": 1
+  of "stderr", "__stderrp": 2
   else: -1
 
 proc streamVariable*(m: Machine; index: int): Pointer =

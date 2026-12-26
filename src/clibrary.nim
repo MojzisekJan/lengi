@@ -90,6 +90,7 @@ double frexp(double x, int *power) {
 
 double trunc(double);
 double copysign(double, double);
+float copysignf(float a, float b) { return copysign(a, b); }
 double modf(double x, double *whole) {
   *whole = trunc(x);
   return x - x != 0 && x == x ? copysign(0, x) : copysign(x - *whole, x);

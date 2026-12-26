@@ -16,6 +16,7 @@ type
 
   Specifiers = object
     typ: TypeId
+    isNamed: bool         ## the type is a name from a typedef
     isTypedef, isExtern, isStatic, isInline, isThread, isAuto: bool
     attributes: Attributes
 
@@ -56,6 +57,35 @@ proc expect(u: CUnit; w: Word) =
     u.fail(if u.atEnd: "the end of the file, \"" & $w & "\" is missing"
            else: "\"" & u.text(u.now.word) & "\" where \"" & $w & "\" is expected")
 
+proc setPack(u: CUnit; pragma: string) =
+  ## `(1)`, `()`, `(push, 1)`, `(push)`, `(push, name, 1)`, `(pop)` or `(pop, name)`. GCC ignores what it does not know.
+  var parts: seq[string] = @[]
+  for part in pragma.split({' ', '\t', '(', ')', ','}):
+    if part.len > 0: parts.add part
+  if parts.len == 0:
+    u.pack = 0
+    return
+  var number = -1
+  let last = parts[parts.len - 1]
+  if last in ["0", "1", "2", "4", "8", "16"]: number = (if last == "16": 16 else: ord(last[0]) - ord('0'))
+  if parts[0] == "push":
+    u.packs.add u.pack
+    u.packNames.add(if parts.len > 1 and parts[1][0] notin {'0'..'9'}: parts[1] else: "")
+    if number >= 0: u.pack = number
+  elif parts[0] == "pop":
+    var at = u.packs.len - 1
+    if parts.len > 1:
+      while at >= 0 and u.packNames[at] != parts[1]: dec at
+    if at >= 0:
+      u.pack = u.packs[at]
+      u.packs.shrink at
+      u.packNames.shrink at
+  elif number >= 0 and parts.len == 1: u.pack = number
+
+proc packPragma(u: CUnit) =
+  u.setPack u.text(u.now.word)
+  u.advance
+
 proc skipBalanced(u: CUnit) =
   ## From `(`, `[` or `{` to behind its other half.
   var depth = 0
@@ -71,7 +101,7 @@ proc isTypeName(u: CUnit; t: Token): bool =
   if t.kind != NameToken: return false
   case knownWord(t)
   of CharW, ConstW, DoubleW, EnumW, FloatW, IntW, LongW, RestrictW, ShortW, SignedW, StructW, UnionW, UnsignedW, VoidW,
-     VolatileW, AtomicW, BoolW, ComplexW, TypeofW, AttributeW: result = true
+     VolatileW, AtomicW, BoolW, ComplexW, TypeofW, AttributeW, Int128W: result = true
   of NoWord:
     let n = u.meaningOf(t.word)
     result = n != 0'i32 and u.names[int(n)].kind == TypeName
@@ -84,14 +114,19 @@ proc startsDeclaration(u: CUnit): bool =
   # `T: ...` is a label also if T is a type
   if result and isWord(u.peek(1), Colon) and u.word == NoWord: result = false
 
-proc constant*(u: CUnit): int64 =
-  ## An expression that has to be an integer constant.
+proc constant(u: CUnit; typ: var TypeId): int64 =
+  ## An expression that has to be an integer constant, and its type.
   let at = u.pos
   let n = u.value(u.conditionalExpression)
+  typ = u.typeOf(n)
   result = 0'i64
   if u.isNumber(n): result = u.nodes[int(n)].val
   elif u.nodeKind(n) == OddN: u.fail u.texts[int(u.nodes[int(n)].val)], at
   else: u.fail "a constant that lengi cannot compute", at
+
+proc constant*(u: CUnit): int64 =
+  var typ = NoType
+  result = u.constant(typ)
 
 # Attributes and other things around a declaration
 
@@ -115,6 +150,7 @@ proc attribute(u: CUnit; a: var Attributes) =
       n = int(u.constant)
       if not u.failed: u.pos = stop
     if plain == "aligned": a.align = max(a.align, n) else: a.vector = n
+    if plain == "aligned" and a.align > 1 shl 28: u.fail "this alignment"
   of "mode":
     let wanted = if arg >= 0: u.text(u.w.tokens[arg].word) else: ""
     case wanted
@@ -123,7 +159,7 @@ proc attribute(u: CUnit; a: var Attributes) =
     of "SI", "__SI__": a.mode = 4
     of "DI", "__DI__", "word", "__word__", "pointer", "__pointer__": a.mode = 8
     else: a.odd = "the mode " & wanted
-  of "constructor": a.isConstructor = true
+  of "constructor", "destructor": a.isConstructor = true
   of "cleanup", "alias", "ifunc", "weakref", "weak", "scalar_storage_order", "ms_struct":
     a.odd = "the attribute " & plain
   else: discard
@@ -142,7 +178,7 @@ proc textValue(u: CUnit): string =
   result = ""
   while u.now.kind == TextToken:
     var elements: seq[int32] = @[]
-    decode u.text(u.now.word), elements
+    decode u.text(u.now.word), elements, false
     for e in elements: result.add char(uint8(e and 0xff'i32))
     u.advance
 
@@ -153,11 +189,27 @@ proc afterDeclarator(u: CUnit; d: var Declared; a: var Attributes) =
       u.advance
       u.expect LParen
       d.linkName = u.textValue
+      when defined(macosx):     # there symbols begin with `_`, and versions of a function end with `$NAME`
+        if d.linkName.startsWith("_"): d.linkName = d.linkName.substr(1)
+        let version = d.linkName.find('$')
+        if version > 0: d.linkName = d.linkName.substr(0, version - 1)
       u.expect RParen
     elif u.word == AttributeW: u.attributes a
     else: return
 
 # Types
+
+proc withMode(u: CUnit; typ: TypeId; mode: int): TypeId =
+  ## `__attribute__((mode(DI)))`: the integer type with this size.
+  if u.kindOf(typ) != IntC:
+    u.fail "the attribute mode of a type that is no integer"
+    return typ
+  let isSigned = u.isSigned(typ)
+  result = case mode
+           of 1: (if isSigned: ScharT else: UcharT)
+           of 2: (if isSigned: ShortT else: UshortT)
+           of 4: (if isSigned: IntT else: UintT)
+           else: (if isSigned: LongT else: UlongT)
 
 proc structFields(u: CUnit; fields: var seq[RawField]) =
   while not u.atEnd and u.word != RBrace:
@@ -165,10 +217,13 @@ proc structFields(u: CUnit; fields: var seq[RawField]) =
       discard u.declaration(false)
       continue
     if u.accept(Semicolon): continue
+    if u.now.kind == PackToken:
+      u.packPragma
+      continue
     var s = default(Specifiers)
     u.specifiers s
-    if u.word == Semicolon:     # a struct or union without a name
-      if u.kindOf(s.typ) == RecordC:
+    if u.word == Semicolon:     # a struct or union without a name and a tag, anything else is no member
+      if not s.isNamed and u.kindOf(s.typ) == RecordC and u.types[int(u.plain(s.typ))].word == 0'i32:
         fields.add RawField(word: 0'i32, typ: s.typ, width: -1, align: s.attributes.align, packed: false)
       u.advance
       continue
@@ -182,8 +237,10 @@ proc structFields(u: CUnit; fields: var seq[RawField]) =
       u.attributes a
       f.align = a.align
       f.packed = a.packed
-      if a.odd.len > 0 or a.mode > 0 or s.attributes.mode > 0:
-        u.fail(if a.odd.len > 0: a.odd else: "the attribute mode of a member")
+      if a.odd.len == 0: a.odd = s.attributes.odd
+      if a.odd.len > 0: u.fail a.odd
+      if a.mode == 0: a.mode = s.attributes.mode
+      if a.mode > 0: f.typ = u.withMode(f.typ, a.mode)
       fields.add f
       if not u.accept(Comma): break
     u.expect Semicolon
@@ -198,7 +255,7 @@ proc recordType(u: CUnit; isUnion: bool): TypeId =
     u.advance
   let isDefinition = u.word == LBrace
   result = if tag != 0'i32: u.tagOf(tag) else: NoType
-  let isHere = result != NoType and (u.isTagHere(tag, u.innerNames) or u.scope < 0'i32)
+  let isHere = result != NoType and (u.scope < 0'i32 or u.isTagHere(tag, u.innerNames))
   if result == NoType or (not isHere and (isDefinition or u.word == Semicolon)) or
       (isDefinition and u.isCompleteType(result)):
     var t = blankType(RecordC, 0, 1)
@@ -209,10 +266,10 @@ proc recordType(u: CUnit; isUnion: bool): TypeId =
     result = newType(u, t)
     if tag != 0'i32: u.declareTag tag, result
   if isDefinition:
-    let pack = u.pack
     u.advance
     var fields: seq[RawField] = @[]
     u.structFields fields
+    let pack = u.pack         # GCC takes the one at the end
     u.expect RBrace
     u.attributes a
     if a.odd.len > 0: u.fail a.odd
@@ -230,7 +287,9 @@ proc enumType(u: CUnit): TypeId =
     return if result == NoType: UintT else: result
   u.advance
   var next = 0'i64
+  var isHuge = false           # `next` is a number from 2^63 on
   var low, high = 0'i64
+  var anyHuge = false
   let first = u.names.len
   while not u.atEnd and u.word != RBrace:
     let token = u.pos
@@ -238,28 +297,45 @@ proc enumType(u: CUnit): TypeId =
     if u.now.kind != NameToken: u.fail "\"" & u.text(word) & "\" in an enum"
     u.advance
     u.attributes a
-    if u.accept(Assign): next = u.constant
+    if u.accept(Assign):
+      var typ = NoType
+      next = u.constant(typ)
+      isHuge = next < 0'i64 and not u.isSigned(typ) and u.kindOf(typ) == IntC
     var n = blankName(NumberName, word, IntT, token)
     n.value = next
-    if next > 0x7fffffff'i64 or next < -0x80000000'i64:
+    if isHuge: n.typ = UlongT
+    elif next > 0x7fffffff'i64 or next < -0x80000000'i64:
       n.typ = if next <= 0xffffffff'i64 and next > 0'i64: UintT else: LongT
     u.declare word, u.newName(n)
-    low = min(low, next)
-    high = max(high, next)
-    inc next
+    if isHuge: anyHuge = true
+    else:
+      low = min(low, next)
+      high = max(high, next)
+    if next == high(int64) and not isHuge:
+      isHuge = true
+      next = low(int64)
+    else: inc next
     if not u.accept(Comma): break
   u.expect RBrace
   u.attributes a
-  var t = u.types[int(if low < 0'i64: IntT else: UintT)]
-  if low < -0x80000000'i64 or high > 0xffffffff'i64 or (low < 0'i64 and high > 0x7fffffff'i64):
-    t = u.types[int(if low < 0'i64: LongT else: UlongT)]
-    for i in first ..< u.names.len: u.names[i].typ = if low < 0'i64: LongT else: UlongT
+  let isSigned = low < 0'i64
+  var t = u.types[int(if isSigned: IntT else: UintT)]
+  if anyHuge or low < -0x80000000'i64 or high > 0xffffffff'i64 or (isSigned and high > 0x7fffffff'i64):
+    if anyHuge and isSigned: u.fail "an enum with a negative number and one from 2^63 on"
+    t = u.types[int(if isSigned: LongT else: UlongT)]
+    for i in first ..< u.names.len: u.names[i].typ = if isSigned: LongT else: UlongT
   elif high > 0x7fffffff'i64:
     for i in first ..< u.names.len: u.names[i].typ = UintT
-  elif a.packed:
-    t = u.types[int(if low < 0'i64: (if low >= -128'i64 and high < 128'i64: ScharT else: ShortT)
+  if a.packed:
+    t = u.types[int(if isSigned: (if low >= -128'i64 and high < 128'i64: ScharT
+                                  elif low >= -32768'i64 and high < 32768'i64: ShortT
+                                  elif low >= -0x80000000'i64 and high < 0x80000000'i64: IntT
+                                  else: LongT)
+                    elif anyHuge: UlongT
                     elif high < 256'i64: UcharT
-                    else: UshortT)]
+                    elif high < 65536'i64: UshortT
+                    elif high <= 0xffffffff'i64: UintT
+                    else: UlongT)]
   t.plain = NoType
   t.word = tag
   result = newType(u, t)
@@ -297,6 +373,8 @@ proc basicType(u: CUnit; c: Counts): TypeId =
   result = if isUnsigned: UintT else: IntT
 
 proc specifiers(u: CUnit; s: var Specifiers) =
+  u.enter
+  defer: u.leave
   var c = default(Counts)
   var quals: set[Qualifier] = {}
   var typ = NoType
@@ -346,6 +424,11 @@ proc specifiers(u: CUnit; s: var Specifiers) =
       u.advance
       typ = u.typeofType
       continue
+    of Int128W:
+      if typ != NoType: break
+      u.advance
+      typ = Int128T
+      continue
     of VoidW: inc c.voids
     of BoolW: inc c.bools
     of CharW: inc c.chars
@@ -362,7 +445,9 @@ proc specifiers(u: CUnit; s: var Specifiers) =
       if u.now.kind == NameToken and u.text(u.now.word) == "__auto_type":
         s.isAuto = true
         typ = IntT
-      elif u.isTypeName(u.now): typ = u.names[int(u.meaningOf(u.now.word))].typ
+      elif u.isTypeName(u.now):
+        typ = u.names[int(u.meaningOf(u.now.word))].typ
+        s.isNamed = true
       else: break
       u.advance
       continue
@@ -423,8 +508,9 @@ proc parameters(u: CUnit; elem: TypeId): TypeId =
     if d.word != 0'i32: u.declare d.word, u.newName(blankName(VariableName, d.word, typ, d.token))
     if not u.accept(Comma): break
   u.expect RParen
-  u.closeNames mark
   result = newType(u, t)
+  u.keepParameterNames mark, result
+  u.closeNames mark
 
 proc arraySuffix(u: CUnit; base: TypeId): TypeId
 
@@ -445,14 +531,18 @@ proc arraySuffix(u: CUnit; base: TypeId): TypeId =
     else: length = n
   u.expect RBracket
   let elem = u.typeSuffix(base)
-  if u.isVariableArray(elem): u.fail "an array of arrays of variable length"
-  if not u.failed and u.kindOf(elem) != VoidC and not u.isCompleteType(elem) and u.kindOf(elem) == ArrayC:
+  if not u.failed and u.kindOf(elem) == ArrayC and not u.isVariableArray(elem) and not u.isCompleteType(elem):
     u.fail "an array of arrays without a length"
   if u.failed: return base
+  if u.isVariableArray(elem) and count >= 0:
+    length = u.numberNode(int64(count), IntT, u.pos)
+    count = -1
   result = u.arrayOf(elem, count)
   if length != 0'i32: u.types[int(result)].length = length
 
 proc declarator(u: CUnit; base: TypeId; d: var Declared): TypeId =
+  u.enter
+  defer: u.leave
   var typ = base
   var a = default(Attributes)
   u.attributes a
@@ -465,6 +555,9 @@ proc declarator(u: CUnit; base: TypeId; d: var Declared): TypeId =
       elif u.accept(RestrictW): discard
       elif u.word == AttributeW: u.attributes a
       else: break
+  if a.align > 0:         # `int *__attribute__((aligned(16))) p`
+    typ = u.alignedType(typ, a.align)
+    a.align = 0
   if u.word == LParen and (u.peek(1).kind == NameToken and not u.isTypeName(u.peek(1)) or
                            knownWord(u.peek(1)) in {Star, LParen, LBracket, AttributeW}):
     # `(*f)(int)`: what is behind the parentheses belongs to the type first
@@ -503,8 +596,9 @@ proc textNode(u: CUnit): NodeId =
     if elementSize(literal) > size:
       size = elementSize(literal)
       letter = literal[0]
-    decode literal, elements
     u.advance
+  # a wide one makes all of them wide
+  for i in token ..< u.pos: decode u.text(u.w.tokens[i].word), elements, size > 1
   result = u.textOf(elements, size, (case letter
                                      of 'L': IntT
                                      of 'u': UshortT
@@ -519,7 +613,9 @@ proc labelNamed(u: CUnit; word: int32): int32 =
 
 proc generic(u: CUnit): NodeId =
   u.expect LParen
-  let t = u.plain(u.typeOf(u.value(u.assignment)))
+  let token = u.pos
+  let value = u.value(u.assignment)
+  let t = u.plain(u.typeOf(value))
   result = 0'i32
   var other = 0'i32
   while u.accept(Comma):
@@ -536,6 +632,7 @@ proc generic(u: CUnit): NodeId =
   if result == 0'i32:
     u.fail "a _Generic without a choice for this type"
     result = u.numberNode(0'i64, IntT, u.pos)
+  if u.hasBitType(value): result = u.oddNode("a _Generic of a bit field", u.typeOf(result), token)
 
 proc offsetPath(u: CUnit; typ: TypeId; token: int): NodeId =
   ## `.name[1].other` of `offsetof`, without the first dot.
@@ -744,15 +841,14 @@ proc sizeofExpression(u: CUnit; isAlign: bool; token: int): NodeId =
   if isAlign: return u.numberNode(int64(max(u.alignOf(typ), u.askedAlign(place))), UlongT, token)
   if u.isVariableArray(typ):
     if place != 0'i32 and u.nodeKind(place) == NameN: return u.add(SizeN, UlongT, token, place)
-    let count = u.convert(u.types[int(u.plain(typ))].length, UlongT, token)
-    return u.binary(Star, count, u.numberNode(int64(u.sizeOf(u.elemOf(typ))), UlongT, token), token)
-  if place != 0'i32 and u.nodeKind(place) == OddN: return u.oddNode(u.texts[int(u.nodes[int(place)].val)], UlongT, token)
+    return u.sizeNode(typ, token)
+  if place != 0'i32 and u.nodeKind(place) == OddN and u.nodes[int(place)].a == 0'i32:
+    return u.oddNode(u.texts[int(u.nodes[int(place)].val)], UlongT, token)
   if not u.isCompleteType(typ): u.fail "the size of an incomplete type", token
+  if u.hasBitType(place): return u.oddNode("the size of a value of a bit field", UlongT, token)
   result = u.numberNode(int64(u.sizeOf(typ)), UlongT, token)
 
-proc isWideField(u: CUnit; n: NodeId): bool =
-  let x = u.nodes[int(n)]
-  x.kind == MemberN and u.fieldAt(u.typeOf(x.a), int(x.val)).width in 33 .. 63
+proc isWideField(u: CUnit; n: NodeId): bool = u.bitWidth(n) in 33 .. 63
 
 proc wideField(u: CUnit; n: NodeId; token: int): NodeId =
   ## GCC computes with as many bits as the field has, other compilers with 64.
@@ -767,6 +863,8 @@ proc labelAddress(u: CUnit; token: int): NodeId =
   result = u.numberNode(int64(label) + 1'i64, VoidPtrT, token)
 
 proc unaryExpression(u: CUnit): NodeId =
+  u.enter
+  defer: u.leave
   let token = u.pos
   case u.word
   of Inc, Dec:
@@ -809,14 +907,17 @@ proc castExpression(u: CUnit): NodeId =
     u.expect RParen
     if u.failed: return u.numberNode(0'i64, IntT, token)
     if u.word == LBrace: return u.postfix(u.compoundLiteral(typ, token))
+    u.enter
     let v = u.castExpression
+    u.leave
     if u.failed: return v
     if u.kindOf(typ) == RecordC and u.plain(typ) != u.plain(u.typeOf(v)) and u.types[int(u.plain(typ))].isUnion:
       return u.oddNode("a cast to a union", typ, token)
     # not the same node, a cast is no place
     let x = u.value(v)
     result = u.convert(x, u.plain(typ), token)
-    if result == x and u.isPlace(x) and u.isScalarType(typ): result = u.add(CastN, u.plain(typ), token, x)
+    if result == x and u.isScalarType(typ) and (u.isPlace(x) or u.bitWidth(x) > 0):
+      result = u.add(CastN, u.plain(typ), token, x)
   else: result = u.unaryExpression
 
 proc priority(w: Word): int =
@@ -853,6 +954,8 @@ proc binaryExpression(u: CUnit; lowest: int): NodeId =
       if isWide and u.isInteger(u.typeOf(result)): result = u.wideField(result, token)
 
 proc conditionalExpression(u: CUnit): NodeId =
+  u.enter
+  defer: u.leave
   result = u.binaryExpression(1)
   let token = u.pos
   if u.failed or not u.accept(Question): return
@@ -887,7 +990,10 @@ proc operationOf(w: Word): Word =
   else: NoWord
 
 proc assignment(u: CUnit): NodeId =
+  u.enter
+  defer: u.leave
   result = u.conditionalExpression
+  u.checkDepth result
   let token = u.pos
   let w = u.word
   let op = operationOf(w)
@@ -904,6 +1010,7 @@ proc expression*(u: CUnit): NodeId =
     u.advance
     let right = u.assignment
     if not u.failed: result = u.comma(result, right, token)
+  u.checkDepth result
 
 # Initial values
 
@@ -935,6 +1042,8 @@ proc designators(u: CUnit): NodeId =
 proc initializer(u: CUnit): NodeId =
   let token = u.pos
   if not u.accept(LBrace): return u.assignment
+  u.enter
+  defer: u.leave
   var items: seq[NodeId] = @[]
   while not u.failed and u.word != RBrace:
     let place = u.designators
@@ -977,8 +1086,24 @@ proc functionDefinition(u: CUnit; name: NameId; typ: TypeId; s: Specifiers) =
   u.names[int(name)].typ = typ
   u.names[int(name)].isDefined = true
   u.names[int(name)].body = int32(u.pos)
+  u.names[int(name)].value = int64(u.pack)
   if s.attributes.isConstructor: u.constructors.add name
   u.skipBalanced
+  for i in int(u.names[int(name)].body) ..< (if u.failed: 0 else: u.pos):
+    if u.w.tokens[i].kind == PackToken: u.setPack u.text(u.w.tokens[i].word)
+
+proc holdLength(u: CUnit; typ: TypeId; token: int; stmts: var seq[NodeId]) =
+  ## The length of a variable array is computed where the type is declared, it does not change later.
+  var t = typ
+  while u.kindOf(t) in {PointerC, ArrayC} and not u.isVariableArray(t): t = u.elemOf(t)
+  if u.scope < 0'i32 or not u.isVariableArray(t): return
+  let length = u.types[int(u.plain(t))].length
+  if u.nodeKind(length) != NameN or u.names[int(u.nodes[int(length)].val)].word != 0'i32:     # not held already
+    var start = 0'i32
+    let kept = u.keep(length, token, start)
+    if start != 0'i32: stmts.add u.add(ExprS, NoType, token, start)
+    u.types[int(u.plain(t))].length = kept
+  u.holdLength u.elemOf(t), token, stmts
 
 proc localVariable(u: CUnit; d: Declared; s: Specifiers; stmts: var seq[NodeId]) =
   var typ = d.typ
@@ -987,6 +1112,7 @@ proc localVariable(u: CUnit; d: Declared; s: Specifiers; stmts: var seq[NodeId])
     let size = u.newLocal(0'i32, "size", UlongT, d.token)
     u.names[int(n)].value = int64(size)
   if not s.isAuto: u.declare d.word, n
+  let mark = u.nodes.len
   var first = 0'i32
   if u.accept(Assign):
     let raw = u.initializer
@@ -1001,7 +1127,11 @@ proc localVariable(u: CUnit; d: Declared; s: Specifiers; stmts: var seq[NodeId])
     return
   if s.attributes.align > 0 and not u.isVariableArray(typ): u.names[int(n)].value = int64(s.attributes.align)
   u.blocks[int(u.scope)].vars.add n
-  stmts.add u.add(VarS, typ, d.token, first, val = int64(n))
+  var usesItself = 0'i32
+  if first != 0'i32 and u.nodes[int(first)].emits:
+    for i in mark ..< u.nodes.len:
+      if u.nodes[i].kind == NameN and u.nodes[i].val == int64(n): usesItself = 1'i32
+  stmts.add u.add(VarS, typ, d.token, first, word = usesItself, val = int64(n))
 
 proc staticVariable(u: CUnit; d: Declared; s: Specifiers) =
   ## In a function.
@@ -1035,7 +1165,8 @@ proc globalVariable(u: CUnit; d: Declared; s: Specifiers; isFile: bool) =
     u.names[int(n)].isDefined = true
   elif not s.isExtern: u.names[int(n)].isDefined = true
 
-proc oneDeclarator(u: CUnit; s: var Specifiers; isFile: bool; stmts: var seq[NodeId]; isFunction: var bool) =
+proc oneDeclarator(u: CUnit; all: Specifiers; isFile: bool; stmts: var seq[NodeId]; isFunction: var bool) =
+  var s = all          # what is behind a declarator counts only for this one
   var d = Declared(word: 0'i32, typ: s.typ, token: u.pos, linkName: "")
   d.typ = u.declarator(s.typ, d)
   let old = u.kindOf(d.typ) == FunctionC and not u.types[int(d.typ)].hasPrototype
@@ -1048,20 +1179,11 @@ proc oneDeclarator(u: CUnit; s: var Specifiers; isFile: bool; stmts: var seq[Nod
     u.fail s.attributes.odd, d.token
     return
   if s.attributes.mode > 0:
-    if not s.isTypedef or u.kindOf(d.typ) != IntC:
-      u.fail "the attribute mode outside of a typedef", d.token
-      return
-    let isSigned = u.isSigned(d.typ)
-    d.typ = case s.attributes.mode
-            of 1: (if isSigned: ScharT else: UcharT)
-            of 2: (if isSigned: ShortT else: UshortT)
-            of 4: (if isSigned: IntT else: UintT)
-            else: (if isSigned: LongT else: UlongT)
+    d.typ = u.withMode(d.typ, s.attributes.mode)
+    if u.failed: return
+  u.holdLength d.typ, d.token, stmts
   if s.isTypedef:
-    if s.attributes.align > 0 and s.attributes.align != u.alignOf(d.typ):
-      var t = u.types[int(d.typ)]
-      t.asked = s.attributes.align
-      d.typ = newType(u, t)
+    d.typ = u.alignedType(d.typ, s.attributes.align)
     let n = u.newName(blankName(TypeName, d.word, d.typ, d.token))
     u.declare d.word, n
   elif u.kindOf(d.typ) == FunctionC:
@@ -1122,7 +1244,7 @@ proc caseLabel(u: CUnit; isDefault: bool): NodeId =
   result = u.add(LabelS, NoType, token, val = int64(c.label))
 
 proc asmStatement(u: CUnit): NodeId =
-  ## Only one without instructions, a barrier for the compiler, or a pause can be left out.
+  ## Only one without instructions, such as a barrier for the compiler, or a pause can be left out.
   let token = u.pos - 1
   while u.accept(VolatileW) or u.accept(InlineW) or u.accept(GotoW): discard
   let start = u.pos
@@ -1139,7 +1261,8 @@ proc asmStatement(u: CUnit): NodeId =
     let w = knownWord(t)
     if w in {Inc, Dec} or (w == LParen and u.w.tokens[i - 1].kind == NameToken): hasOutput = true
   let isPause = code in ["pause", "rep; nop", "rep;nop", "yield", "nop"]
-  let isNothing = isPause or (code == "" and not hasOutput)
+  let isAlign = code.startsWith(".p2align ") and not code.contains('\n') and not code.contains(';')     # of the code
+  let isNothing = isPause or isAlign or (code == "" and not hasOutput)
   result = if isNothing: 0'i32 else: u.add(ExprS, NoType, token, u.oddNode("inline assembly", VoidT, token))
 
 proc statement(u: CUnit): NodeId
@@ -1218,11 +1341,13 @@ proc returnStatement(u: CUnit; token: int): NodeId =
   result = u.add(ReturnS, NoType, token, v)
 
 proc statement(u: CUnit): NodeId =
+  u.enter
+  defer: u.leave
   let token = u.pos
   result = 0'i32
   if u.now.kind == PackToken:
-    u.advance
-    return u.statement
+    while u.now.kind == PackToken: u.packPragma
+    return if u.word == RBrace: 0'i32 else: u.statement
   if u.now.kind == NameToken and u.word == NoWord and isWord(u.peek(1), Colon):
     let label = u.labelNamed(u.now.word)
     if u.labels[int(label)].scope >= 0'i32: u.fail "a label that exists already"
@@ -1254,6 +1379,7 @@ proc statement(u: CUnit): NodeId =
     u.expect Semicolon
     if u.failed: return 0'i32
     return u.add(ExprS, NoType, token, e)
+  let mark = u.openNames         # an enum in the condition is not known behind the statement
   case w
   of IfW:
     u.expect LParen
@@ -1262,6 +1388,7 @@ proc statement(u: CUnit): NodeId =
     let yes = u.body
     let no = if u.accept(ElseW): u.body else: 0'i32
     result = u.add(IfS, NoType, token, cond, yes, no)
+    u.closeNames mark
   of WhileW:
     u.expect LParen
     let cond = u.condition(u.expression, token)
@@ -1270,6 +1397,7 @@ proc statement(u: CUnit): NodeId =
     let inner = u.body
     dec u.loops
     result = u.add(WhileS, NoType, token, cond, inner)
+    u.closeNames mark
   of DoW:
     inc u.loops
     let inner = u.body
@@ -1280,8 +1408,11 @@ proc statement(u: CUnit): NodeId =
     u.expect RParen
     u.expect Semicolon
     result = u.add(DoS, NoType, token, cond, inner)
+    u.closeNames mark
   of ForW: result = u.forStatement(token)
-  of SwitchW: result = u.switchStatement(token)
+  of SwitchW:
+    result = u.switchStatement(token)
+    u.closeNames mark
   of ReturnW: result = u.returnStatement(token)
   of CaseW: result = u.caseLabel(false)
   of DefaultW: result = u.caseLabel(true)
@@ -1323,6 +1454,36 @@ proc compound(u: CUnit; opensNames: bool): NodeId =
   u.closeScope scope
   result = u.add(BlockS, NoType, token, first, val = int64(scope))
 
+proc renameParameters(u: CUnit; n: NodeId) =
+  ## The length of an array parameter was read with the declaration, the parameters are new variables now.
+  if n == 0'i32: return
+  let x = u.nodes[int(n)]
+  if x.kind == NameN and not u.names[int(x.val)].isGlobal and u.names[int(x.val)].kind == VariableName:
+    u.nodes[int(n)].val = int64(u.meaningOf(u.names[int(x.val)].word))
+  for child in [x.a, x.b, x.c, x.next]: u.renameParameters child
+
+proc bodyWithLengths(u: CUnit; t: CType): NodeId =
+  ## Computes the lengths of parameters like `int a[n][m]` in a block around the body.
+  let token = u.pos
+  let scope = u.openScope
+  var stmts: seq[NodeId] = @[]
+  for i in 0 ..< t.params.len:
+    var elem = t.params[i]
+    while u.kindOf(elem) in {PointerC, ArrayC}:
+      if u.isVariableArray(elem): u.renameParameters u.types[int(u.plain(elem))].length
+      elem = u.elemOf(elem)
+    u.holdLength t.params[i], token, stmts
+  stmts.add u.compound(false)
+  u.closeScope scope
+  result = u.add(BlockS, NoType, token, u.list(stmts), val = int64(scope))
+
+proc hasLength(u: CUnit; typ: TypeId): bool =
+  var t = typ
+  while u.kindOf(t) in {PointerC, ArrayC}:
+    if u.isVariableArray(t): return true
+    t = u.elemOf(t)
+  result = false
+
 proc functionBody*(u: CUnit; name: NameId; params: var seq[NameId]): NodeId =
   ## The tree of a function, and its parameters as variables.
   u.blocks.shrink 0
@@ -1339,16 +1500,26 @@ proc functionBody*(u: CUnit; name: NameId; params: var seq[NameId]): NodeId =
   u.scope = -1'i32
   u.function = name
   u.pos = int(u.names[int(name)].body)
+  let pack = u.pack
+  u.pack = int(u.names[int(name)].value)
   let mark = u.openNames
+  let inner = u.innerNames
+  u.innerNames = mark
   let t = u.types[int(u.names[int(name)].typ)]
+  u.showParameterNames u.names[int(name)].typ
   for i in 0 ..< t.params.len:
     let word = t.paramWords[i]
     let n = u.newLocal(word, (if word != 0'i32: u.text(word) else: "unnamed"), u.plain(t.params[i]), u.pos)
     u.names[int(n)].isParam = true
     params.add n
     if word != 0'i32: u.declare word, n
-  result = u.compound(false)
+  var hasLengths = false
+  for i in 0 ..< t.params.len:
+    if u.hasLength(t.params[i]): hasLengths = true
+  result = if hasLengths: u.bodyWithLengths(t) else: u.compound(false)
   u.closeNames mark
+  u.innerNames = inner
+  u.pack = pack
   u.scope = -1'i32
   if u.failed: return
   for i in 0 ..< u.pointed.len:
@@ -1356,23 +1527,6 @@ proc functionBody*(u: CUnit; name: NameId; params: var seq[NameId]): NodeId =
   for i in 0 ..< u.labels.len:
     if u.labels[i].scope < 0'i32:
       u.fail "a goto to the unknown label " & u.text(u.labels[i].word), int(u.labels[i].token)
-
-proc packPragma(u: CUnit) =
-  ## `(1)`, `()`, `(push, 1)`, `(push)` or `(pop)`.
-  var number = -1
-  let s = u.text(u.now.word)
-  for c in s:
-    if c in {'0'..'9'}: number = max(number, 0) * 10 + ord(c) - ord('0')
-  var isPush, isPop = false
-  for i in 0 ..< s.len - 2:
-    if s[i] == 'p' and s[i+1] == 'u': isPush = true
-    if s[i] == 'p' and s[i+1] == 'o': isPop = true
-  if isPush: u.packs.add u.pack
-  if isPop:
-    if u.packs.len > 0: u.pack = u.packs.pop()
-  elif number >= 0: u.pack = number
-  elif not isPush: u.pack = 0
-  u.advance
 
 proc skipDeclaration(u: CUnit; start: int) =
   ## Goes on behind a declaration with a problem.

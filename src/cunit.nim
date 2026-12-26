@@ -36,6 +36,7 @@ type
     isVariadic*, hasPrototype*: bool
     quals*: set[Qualifier]
     plain*: TypeId        ## the same type without qualifiers and without the alignment of a typedef
+    variant: TypeId       ## the next type with the same `plain`
     size*, align*: int
     asked*: int           ## the alignment that a typedef gives the type, or 0
     elem*: TypeId         ## of a pointer, array or vector, or the result of a function
@@ -62,6 +63,7 @@ type
     isGlobal*, isStatic*, isDefined*, isInline*, isThread*: bool
     isDeclared*: bool     ## the program has the Leng declaration
     isParam*: bool
+    isKept*: bool         ## a hidden variable that gets its value once
     initial*: NodeId
     body*: int32          ## the token `{` of a function, or -1
     token*: int32         ## where it is declared
@@ -121,6 +123,7 @@ type
     kind*: NodeKind
     emits*: bool          ## Leng needs statements for it
     calls*: bool          ## it calls something
+    depth*: int32         ## of the tree below
     word*: int32          ## an operator, a `Word`
     typ*: TypeId
     a*, b*, c*, d*, next*: NodeId
@@ -155,6 +158,12 @@ type
     word, old: int32
     isTag: bool
 
+  Shown = object
+    ## An enum constant or a tag that is declared between the parentheses of a function.
+    typ: TypeId               ## of the function
+    word, meaning: int32
+    isTag: bool
+
   CUnitObj* = object
     number*: int              ## it is part of the names in Leng
     path*: string
@@ -169,6 +178,7 @@ type
     meaning: seq[int32]       ## by word: the name that it stands for now, or 0
     tags: seq[int32]          ## by word: the type of `struct x`
     undo: seq[Undo]
+    shown: seq[Shown]
     innerNames*: int          ## where the names of the innermost block begin in `undo`
     byLinkName*: Table[string, NameId]     ## functions and variables that other files can see
     blocks*: seq[Block]
@@ -183,7 +193,8 @@ type
     function*: NameId         ## that is being translated, or -1
     counter: int              ## of the names in Leng
     pack*: int                ## `#pragma pack`, 0 for none
-    packs*: seq[int]
+    packs*: seq[int]          ## of `push`
+    packNames*: seq[string]   ## of `push, name`
     problem*: string          ## why the function or declaration cannot be translated, or ""
     problemToken*: int
     globals*: seq[NameId]     ## what the file declares outside of functions
@@ -198,6 +209,7 @@ type
     intrinsics*: Table[string, SymId]
     looseTypes*: Table[TypeId, TypeId]      ## a packed struct with one member of the type
     firstNode*, firstText*: int   ## behind what belongs to no function
+    nesting: int              ## how many constructs around the current one are being read
   CUnit* = ref CUnitObj
 
 const
@@ -234,6 +246,16 @@ proc fail*(u: CUnit; what: string; token = -1) =
 
 proc failed*(u: CUnit): bool {.inline.} = u.problem.len > 0
 
+const MaxDepth = 2000      # every level takes a part of the stack, here and in all later steps
+
+proc tooDeep(u: CUnit) = u.fail "code that is nested this deep"
+
+proc enter*(u: CUnit) {.inline.} =
+  inc u.nesting
+  if u.nesting > MaxDepth: tooDeep u
+
+proc leave*(u: CUnit) {.inline.} = dec u.nesting
+
 proc text*(u: CUnit; word: int32): string = u.w.names[int(word)]
 
 proc whyUnknown*(u: CUnit; word: int32): string =
@@ -254,13 +276,19 @@ proc whyUnknown*(u: CUnit; word: int32): string =
 proc newType*(u: CUnit; t: CType): TypeId =
   result = int32(u.types.len)
   u.types.add t
-  if u.types[int(result)].plain == NoType: u.types[int(result)].plain = result
+  let plain = u.types[int(result)].plain
+  if plain == NoType:
+    u.types[int(result)].plain = result
+    u.types[int(result)].variant = NoType
+  else:
+    u.types[int(result)].variant = u.types[int(plain)].variant
+    u.types[int(plain)].variant = result
 
 proc blankType*(kind: CKind; size, align: int): CType =
   CType(kind: kind, signed: false, plainChar: false, rank: 0'i8, isUnion: false, isComplete: true,
-        isVariadic: false, hasPrototype: true, quals: {}, plain: NoType, size: size, align: align, asked: 0,
-        elem: NoType, count: -1, length: 0'i32, word: 0'i32, params: @[], paramWords: @[], fields: @[], sym: SymId(0),
-        isDeclared: false)
+        isVariadic: false, hasPrototype: true, quals: {}, plain: NoType, variant: NoType, size: size, align: align,
+        asked: 0, elem: NoType, count: -1, length: 0'i32, word: 0'i32, params: @[], paramWords: @[], fields: @[],
+        sym: SymId(0), isDeclared: false)
 
 proc plain*(u: CUnit; t: TypeId): TypeId {.inline.} = u.types[int(t)].plain
 proc kindOf*(u: CUnit; t: TypeId): CKind {.inline.} = u.types[int(u.plain(t))].kind
@@ -280,7 +308,9 @@ proc isArithmetic*(u: CUnit; t: TypeId): bool = u.kindOf(t) in {IntC, BoolC, Flo
 proc isScalarType*(u: CUnit; t: TypeId): bool = u.kindOf(t) in {IntC, BoolC, FloatC, PointerC}
 proc isAggregate*(u: CUnit; t: TypeId): bool = u.kindOf(t) in {RecordC, ArrayC, VectorC}
 proc isUnionType*(u: CUnit; t: TypeId): bool = u.kindOf(t) == RecordC and u.types[int(u.plain(t))].isUnion
-proc isVariableArray*(u: CUnit; t: TypeId): bool = u.types[int(u.plain(t))].length != 0'i32
+proc isVariableArray*(u: CUnit; t: TypeId): bool {.inline.} =
+  ## An element of it may be one, too.
+  u.types[int(u.plain(t))].length != 0'i32
 
 proc pointerTo*(u: CUnit; t: TypeId): TypeId =
   result = u.pointers.getOrDefault(t, NoType)
@@ -305,14 +335,18 @@ proc arrayOf*(u: CUnit; elem: TypeId; count: int): TypeId =
 proc qualified*(u: CUnit; t: TypeId; quals: set[Qualifier]): TypeId =
   ## An array gets the qualifiers of its elements.
   if quals <= u.types[int(t)].quals: return t
+  if u.types[int(t)].kind != ArrayC:
+    let wanted = u.types[int(t)].quals + quals
+    result = u.types[int(u.types[int(t)].plain)].variant
+    while result != NoType:
+      let v = addr u.types[int(result)]
+      if v.quals == wanted and v.asked == u.types[int(t)].asked: return
+      result = v.variant
   var q = u.types[int(t)]
   if q.kind == ArrayC:
     q.elem = qualified(u, q.elem, quals)
     q.plain = NoType
     return newType(u, q)
-  for i in 1 ..< u.types.len:
-    if u.types[i].plain == q.plain and i != int(q.plain) and u.types[i].quals == q.quals + quals and
-        u.types[i].asked == q.asked: return int32(i)
   q.quals = q.quals + quals
   result = newType(u, q)
 
@@ -351,6 +385,20 @@ proc closeNames*(u: CUnit; mark: int) =
     if last.isTag: u.tags[int(last.word)] = last.old
     else: u.meaning[int(last.word)] = last.old
 
+proc keepParameterNames*(u: CUnit; mark: int; typ: TypeId) =
+  ## The tags and enum constants since `mark` count also in the body of the function, see `showParameterNames`.
+  for i in mark ..< u.undo.len:
+    let word = u.undo[i].word
+    if u.undo[i].isTag: u.shown.add Shown(typ: typ, word: word, meaning: u.tagOf(word), isTag: true)
+    elif u.names[int(u.meaningOf(word))].kind == NumberName:
+      u.shown.add Shown(typ: typ, word: word, meaning: u.meaningOf(word), isTag: false)
+
+proc showParameterNames*(u: CUnit; typ: TypeId) =
+  for i in 0 ..< u.shown.len:
+    if u.shown[i].typ == typ:
+      if u.shown[i].isTag: u.declareTag u.shown[i].word, u.shown[i].meaning
+      else: u.declare u.shown[i].word, u.shown[i].meaning
+
 proc isTagHere*(u: CUnit; word: int32; mark: int): bool =
   ## The tag was declared since `mark`.
   for i in mark ..< u.undo.len:
@@ -359,8 +407,8 @@ proc isTagHere*(u: CUnit; word: int32; mark: int): bool =
 
 proc blankName*(kind: NameKind; word: int32; typ: TypeId; token: int): CName =
   CName(kind: kind, word: word, typ: typ, sym: SymId(0), cname: "", value: 0'i64, isGlobal: false, isStatic: false,
-        isDefined: false, isInline: false, isThread: false, isDeclared: false, isParam: false, initial: 0'i32,
-        body: -1'i32, token: int32(token), scope: -1'i32)
+        isDefined: false, isInline: false, isThread: false, isDeclared: false, isParam: false, isKept: false,
+        initial: 0'i32, body: -1'i32, token: int32(token), scope: -1'i32)
 
 proc newName*(u: CUnit; n: CName): NameId =
   result = int32(u.names.len)
@@ -385,7 +433,8 @@ proc globalNamed(u: CUnit; kind: NameKind; word: int32; typ: TypeId; token: int;
                  linkName: string): NameId =
   let cname = if linkName.len > 0: linkName else: u.text(word)
   result = u.meaningOf(word)
-  if result == 0'i32 or u.names[int(result)].kind != kind or not u.names[int(result)].isGlobal:
+  if result == 0'i32 or u.names[int(result)].kind != kind or
+      u.names[int(result)].cname.len == 0:       # a local variable, also a static one
     result = u.byLinkName.getOrDefault(cname, 0'i32)
   if result != 0'i32:
     u.mergeTypes result, typ
@@ -424,23 +473,21 @@ proc newNode*(u: CUnit; n: Node): NodeId =
   u.nodes.add n
 
 proc blankNode*(kind: NodeKind; typ: TypeId; token: int): Node =
-  Node(kind: kind, emits: false, calls: false, word: 0'i32, typ: typ, a: 0'i32, b: 0'i32, c: 0'i32, d: 0'i32,
-       next: 0'i32, token: int32(token), val: 0'i64)
+  Node(kind: kind, emits: false, calls: false, depth: 0'i32, word: 0'i32, typ: typ, a: 0'i32, b: 0'i32, c: 0'i32,
+       d: 0'i32, next: 0'i32, token: int32(token), val: 0'i64)
 
-proc emitsAny(u: CUnit; first: NodeId): bool =
-  ## Of a list.
+proc takeFrom(parent: var Node; u: CUnit; first: NodeId) =
+  ## What a list of children means for the node above.
   var n = first
   while n != 0'i32:
-    if u.nodes[int(n)].emits: return true
-    n = u.nodes[int(n)].next
-  result = false
+    let x = addr u.nodes[int(n)]
+    if x.emits: parent.emits = true
+    if x.calls: parent.calls = true
+    if x.depth >= parent.depth: parent.depth = x.depth + 1'i32
+    n = x.next
 
-proc callsAny(u: CUnit; first: NodeId): bool =
-  var n = first
-  while n != 0'i32:
-    if u.nodes[int(n)].calls: return true
-    n = u.nodes[int(n)].next
-  result = false
+proc checkDepth*(u: CUnit; n: NodeId) {.inline.} =
+  if u.nodes[int(n)].depth > int32(MaxDepth): tooDeep u
 
 proc isSwapped*(word: int32): bool {.inline.} =
   ## Leng has no `>`, the operands change their places.
@@ -455,12 +502,16 @@ proc add*(u: CUnit; kind: NodeKind; typ: TypeId; token: int; a = 0'i32; b = 0'i3
   n.c = c
   n.word = word
   n.val = val
-  n.emits = emitsAny(u, a) or emitsAny(u, b) or emitsAny(u, c) or
-    kind in {AssignN, UpdateN, StepN, CondN, CommaN, BlockN, CompoundN, VaStartN, VaArgN, OverflowN, VectorN,
-             UnreachableN} or
-    (kind == AtomicN and word != 0'i32) or
-    (kind == BinaryN and isSwapped(word) and callsAny(u, a) and callsAny(u, b))
-  n.calls = callsAny(u, a) or callsAny(u, b) or callsAny(u, c) or kind in {CallN, AtomicN, CompareSwapN, OddN}
+  n.takeFrom u, a
+  let aCalls = n.calls
+  n.takeFrom u, b
+  n.takeFrom u, c
+  if kind in {AssignN, UpdateN, StepN, CondN, CommaN, BlockN, CompoundN, VaStartN, VaArgN, OverflowN, VectorN,
+              UnreachableN} or
+      (kind == AtomicN and word != 0'i32) or
+      (kind == BinaryN and isSwapped(word) and aCalls and u.nodes[int(b)].calls):
+    n.emits = true
+  if kind in {CallN, AtomicN, CompareSwapN, OddN}: n.calls = true
   result = newNode(u, n)
 
 proc typeOf*(u: CUnit; n: NodeId): TypeId {.inline.} = u.nodes[int(n)].typ
@@ -492,6 +543,13 @@ proc oddType*(u: CUnit; name: string; size, align: int): TypeId =
   t.word = wordId(u.w, name)
   result = newType(u, t)
 
+proc alignedType*(u: CUnit; t: TypeId; align: int): TypeId =
+  ## The same type, but it asks for another alignment.
+  if align <= 0 or align == u.alignOf(t): return t
+  var a = u.types[int(t)]
+  a.asked = align
+  result = newType(u, a)
+
 proc declareType*(u: CUnit; name: string; t: TypeId) =
   var n = blankName(TypeName, wordId(u.w, name), t, 0)
   n.isGlobal = true
@@ -499,13 +557,14 @@ proc declareType*(u: CUnit; name: string; t: TypeId) =
 
 proc newUnit*(path: string; number: int; pool: Pool): CUnit =
   let u = CUnit(number: number, path: path, w: initWords(), pos: 0, pool: pool, types: @[], names: @[], nodes: @[],
-                texts: @[], pointers: initTable[int32, TypeId](), meaning: @[], tags: @[], undo: @[], innerNames: 0,
-                byLinkName: initTable[string, NameId](), blocks: @[], labels: @[], cases: @[], scope: -1'i32,
+                texts: @[], pointers: initTable[int32, TypeId](), meaning: @[], tags: @[], undo: @[], shown: @[],
+                innerNames: 0, byLinkName: initTable[string, NameId](), blocks: @[], labels: @[], cases: @[], scope: -1'i32,
                 switches: @[], switchTypes: @[], switchScopes: @[], switchCount: 0'i32, loops: 0,
-                function: -1'i32, counter: 0, pack: 0, packs: @[], problem: "", problemToken: 0, globals: @[], isShared: false, lost: @[],
+                function: -1'i32, counter: 0, pack: 0, packs: @[], packNames: @[], problem: "", problemToken: 0,
+                globals: @[], isShared: false, lost: @[],
                 constructors: @[], pointed: @[], pointerJumps: @[], allocas: 0'i32, root: "",
                 fileIds: @[], intrinsics: initTable[string, SymId](),
-                looseTypes: initTable[TypeId, TypeId](), firstNode: 0, firstText: 0)
+                looseTypes: initTable[TypeId, TypeId](), firstNode: 0, firstText: 0, nesting: 0)
   discard newType(u, blankType(OddC, 0, 1))
   discard newType(u, blankType(VoidC, 1, 1))     # GCC gives `void` the size 1
   discard newType(u, blankType(BoolC, 1, 1))

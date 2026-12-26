@@ -1,6 +1,6 @@
 ## The words, numbers and texts of a C file after the C preprocessor. Every token knows its line in the original file.
 
-import std / [tables, strutils]
+import std / strutils
 
 type
   Word* = enum
@@ -35,7 +35,8 @@ type
 
   Words* = object
     names*: seq[string]
-    numbers: Table[string, int32]
+    meant: seq[int32]     ## for another spelling the word itself, else the same index
+    slots: seq[int32]     ## a hash table of `names`, 0 or the index plus 1. Its length is a power of 2
     files*: seq[string]
     tokens*: seq[Token]
     problem*: string      ## "" or what the lexer did not understand
@@ -43,28 +44,57 @@ type
 const
   Other = {'a'..'z', 'A'..'Z', '_', '$', '\128'..'\255'}
   Digits = {'0'..'9'}
+  Plain = Other + Digits      # of a name
   # other spellings of the same words
   Spellings = [("__inline", "inline"), ("__inline__", "inline"), ("__const", "const"), ("__const__", "const"),
                ("__volatile", "volatile"), ("__volatile__", "volatile"), ("__signed", "signed"),
-               ("__signed__", "signed"), ("__restrict", "restrict"), ("__restrict__", "restrict"), ("__asm", "asm"),
-               ("__asm__", "asm"), ("__typeof", "typeof"), ("__typeof__", "typeof"),
+               ("__signed__", "signed"), ("__restrict", "restrict"), ("__restrict__", "restrict"),
+               # Clang puts these at the same places. The headers of macOS use them
+               ("_Nullable", "restrict"), ("_Nonnull", "restrict"), ("_Null_unspecified", "restrict"),
+               ("__asm", "asm"), ("__asm__", "asm"), ("__typeof", "typeof"), ("__typeof__", "typeof"),
                ("typeof_unqual", "typeof"), ("__alignof", "_Alignof"), ("__alignof__", "_Alignof"),
                ("alignof", "_Alignof"), ("alignas", "_Alignas"), ("static_assert", "_Static_assert"),
                ("__attribute", "__attribute__"), ("__thread", "_Thread_local"), ("thread_local", "_Thread_local"),
                ("__complex__", "_Complex"), ("bool", "bool"), ("__int128_t", "__int128")]
 
-proc wordId*(w: var Words; name: string): int32 =
-  result = w.numbers.getOrDefault(name, -1'i32)
-  if result < 0'i32:
-    result = int32(w.names.len)
-    w.names.add name
-    w.numbers[name] = result
+proc slotOf(w: Words; s: string; start, stop: int): int =
+  ## Where `s[start ..< stop]` is or belongs.
+  let length = stop - start
+  let word = s.readRawData(start)
+  var hash = 0x811c9dc5'u32
+  for i in 0 ..< length: hash = (hash xor uint32(ord(word[i]))) * 0x01000193'u32
+  result = int((hash xor (hash shr 15'u32)) and uint32(w.slots.len - 1))
+  while w.slots[result] != 0'i32:
+    let name = addr w.names[int(w.slots[result]) - 1]
+    if name[].len == length:
+      let known = name[].readRawData
+      var i = 0
+      while i < length and known[i] == word[i]: inc i
+      if i == length: return
+    result = (result + 1) and (w.slots.len - 1)
+
+proc grow(w: var Words) =
+  w.slots = newSeq[int32](max(2 * w.slots.len, 1024))
+  for i in 0 ..< w.names.len: w.slots[slotOf(w, w.names[i], 0, w.names[i].len)] = int32(i + 1)
+
+proc wordAt(w: var Words; s: string; start, stop: int): int32 =
+  ## The number of `s[start ..< stop]`, without a copy of a known word.
+  if 2 * w.names.len >= w.slots.len: grow w
+  let slot = slotOf(w, s, start, stop)
+  if w.slots[slot] != 0'i32: return w.meant[int(w.slots[slot]) - 1]
+  result = int32(w.names.len)
+  w.names.add s.substr(start, stop - 1)
+  w.meant.add result
+  w.slots[slot] = int32(w.names.len)
+
+proc wordId*(w: var Words; name: string): int32 = wordAt(w, name, 0, name.len)
 
 proc initWords*(): Words =
-  result = Words(names: @[], numbers: initTable[string, int32](), files: @[], tokens: @[], problem: "")
+  result = Words(names: @[], meant: @[], slots: @[], files: @[], tokens: @[], problem: "")
   for i in 0 .. ord(LastWord): discard wordId(result, $Word(i))
   for (name, same) in items(Spellings):
-    if name != same: result.numbers[name] = wordId(result, same)
+    let word = wordId(result, same)
+    result.meant[int(wordId(result, name))] = word
 
 proc isWord*(t: Token; w: Word): bool {.inline.} =
   t.word == int32(ord(w)) and (t.kind == NameToken or t.kind == SignToken)
@@ -113,6 +143,9 @@ proc directive(w: var Words; x: var Lexer; s: string) =
     if i + Pack.len <= stop and s.substr(i, i + Pack.len - 1) == Pack:
       w.tokens.add Token(kind: PackToken, file: x.file, col: 0'i32, line: x.line,
                          word: wordId(w, s.substr(i + Pack.len, stop - 1)))
+    for changing in ["pragma scalar_storage_order", "pragma redefine_extname"]:
+      if w.problem.len == 0 and i + changing.len <= stop and s.substr(i, i + changing.len - 1) == changing:
+        w.problem = "a " & changing
   x.pos = stop
 
 proc quoted(s: string; start: int): int =
@@ -125,17 +158,23 @@ proc quoted(s: string; start: int): int =
 
 proc signLength(s: string; i: int): int =
   ## The longest sign at this place.
-  const
-    Three = ["...", "<<=", ">>="]
-    Two = ["->", "++", "--", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "*=", "/=", "%=", "+=", "-=", "&=", "^=",
-           "|="]
-  if i + 2 < s.len:
-    for t in Three:
-      if s[i] == t[0] and s[i+1] == t[1] and s[i+2] == t[2]: return 3
-  if i + 1 < s.len:
-    for t in Two:
-      if s[i] == t[0] and s[i+1] == t[1]: return 2
+  let c = s[i]
+  if c in {'(', ')', '[', ']', '{', '}', ',', ';'} or i + 1 >= s.len: return 1
+  let next = s[i+1]
   result = 1
+  case c
+  of '<', '>':
+    if next == c: result = if i + 2 < s.len and s[i+2] == '=': 3 else: 2
+    elif next == '=': result = 2
+  of '+', '&', '|':
+    if next == c or next == '=': result = 2
+  of '-':
+    if next in {'-', '=', '>'}: result = 2
+  of '=', '!', '*', '/', '%', '^':
+    if next == '=': result = 2
+  of '.':
+    if next == '.' and i + 2 < s.len and s[i+2] == '.': result = 3
+  else: discard
 
 proc isNamePart(s: string; i: int): bool =
   ## Of a name. The preprocessor writes a letter outside of ASCII as `\U000000e9`.
@@ -187,7 +226,7 @@ proc readTokens*(w: var Words; s: string) =
       x.pos = numberEnd(s, x.pos)
     elif isNamePart(s, x.pos):
       kind = NameToken
-      while x.pos < s.len and isNamePart(s, x.pos): inc x.pos
+      while x.pos < s.len and (s[x.pos] in Plain or isNamePart(s, x.pos)): inc x.pos
       if isPrefix(s, start, x.pos):
         kind = if s[x.pos] == '"': TextToken else: CharToken
         x.pos = quoted(s, x.pos)
@@ -198,7 +237,7 @@ proc readTokens*(w: var Words; s: string) =
       kind = CharToken
       x.pos = quoted(s, x.pos)
     else: x.pos += signLength(s, x.pos)
-    let word = wordId(w, s.substr(start, min(x.pos, s.len) - 1))
+    let word = wordAt(w, s, start, min(x.pos, s.len))
     if kind == NameToken and word == int32(ord(ExtensionW)): continue    # it changes nothing
     if kind == SignToken and word >= int32(ord(LastWord)) and w.problem.len == 0:
       w.problem = "the character " & w.names[int(word)]
@@ -251,9 +290,9 @@ proc elementSize*(literal: string): int =
   elif literal[0] == 'u' and literal[1] != '8': 2
   else: 1
 
-proc decode*(literal: string; dest: var seq[int32]) =
-  ## Appends the elements of a text or character with its quotes, without the zero at the end.
-  let wide = elementSize(literal) > 1
+proc decode*(literal: string; dest: var seq[int32]; wide: bool) =
+  ## Appends the elements of a text or character with its quotes, without the zero at the end. If `wide`, they have
+  ## more than one byte.
   var i = 0
   while literal[i] notin {'"', '\''}: inc i
   inc i

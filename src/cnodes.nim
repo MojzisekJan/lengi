@@ -44,6 +44,8 @@ proc describe*(u: CUnit; t: TypeId): string =
 
 proc oddOperand(u: CUnit; t: TypeId): bool = u.kindOf(t) in {OddC, VectorC}
 
+proc fitsLong(v: float64): bool = v >= -9223372036854775808.0 and v < 9223372036854775808.0
+
 proc convert*(u: CUnit; n: NodeId; typ: TypeId; token: int): NodeId =
   ## A cast, explicit or not. Constants are converted at once.
   let source = u.typeOf(n)
@@ -64,13 +66,13 @@ proc convert*(u: CUnit; n: NodeId; typ: TypeId; token: int): NodeId =
     let v = u.nodes[int(n)].val
     if to in {IntC, BoolC}: return u.numberNode(u.wrapped(v, typ), typ, token)
     if to == PointerC: return u.numberNode(v, typ, token)
-    if to == FloatC and v < 16777216'i64 and (v >= 0'i64 or (u.isSigned(source) and v > -16777216'i64)):
-      return u.realNode(float64(v), typ, token)
+    if to == FloatC and (v >= 0'i64 or u.isSigned(source)):       # not through a `double`, that rounds twice
+      return u.realNode((if u.sizeOf(typ) == 4: float64(float32(v)) else: float64(v)), typ, token)
   of RealN:
     let v = u.real(n)
     if to == FloatC: return u.realNode(v, typ, token)
     if to == BoolC: return u.numberNode(int64(ord(v != 0.0)), typ, token)
-    if to == IntC and v > -2147483648.0 and v < 2147483648.0 and u.wrapped(int64(v), typ) == int64(v):
+    if to == IntC and fitsLong(v) and u.wrapped(int64(v), typ) == int64(v) and (v > -1.0 or u.isSigned(typ)):
       return u.numberNode(int64(v), typ, token)      # any other is reported when it runs
   else: discard
   result = u.add(CastN, typ, token, n)
@@ -124,7 +126,10 @@ proc value*(u: CUnit; n: NodeId): NodeId =
   ## What an operand becomes when its value is used: an array is a pointer to its first element.
   let x = u.nodes[int(n)]
   case u.kindOf(x.typ)
-  of ArrayC: result = u.add(DecayN, u.pointerTo(u.elemOf(x.typ)), int(x.token), n)
+  of ArrayC:
+    let typ = u.pointerTo(u.elemOf(x.typ))
+    result = if x.kind == DerefN and u.isVariableArray(x.typ): u.convert(x.a, typ, int(x.token))
+             else: u.add(DecayN, typ, int(x.token), n)
   of FunctionC:
     result = if x.kind == DerefN: x.a else: u.add(AddressN, u.pointerTo(u.plain(x.typ)), int(x.token), n)
   else:
@@ -135,9 +140,19 @@ proc value*(u: CUnit; n: NodeId): NodeId =
         result = u.atomicNode(AtomicLoadC, t, [u.addressOf(n, int(x.token)), u.orderNode(int(x.token))], int(x.token))
       else: result = u.oddNode("an atomic struct", t, int(x.token))
 
-proc bitWidth(u: CUnit; n: NodeId): int =
+proc bitWidth*(u: CUnit; n: NodeId): int =
+  ## Of a bit field or of a value that has its type: `(s.bits = 1)` and `(0, s.bits)` become `int` like `s.bits`.
   let x = u.nodes[int(n)]
-  if x.kind == MemberN: u.fieldAt(u.typeOf(x.a), int(x.val)).width else: 0
+  case x.kind
+  of MemberN: result = u.fieldAt(u.typeOf(x.a), int(x.val)).width
+  of AssignN, UpdateN, StepN, ExprS: result = u.bitWidth(x.a)
+  of CommaN, BlockN: result = u.bitWidth(x.b)
+  else: result = 0
+
+proc hasBitType*(u: CUnit; n: NodeId): bool =
+  ## A bit field that is narrower than its type. Compilers do not agree on the type of such a value.
+  let width = u.bitWidth(n)
+  width > 0 and width < 8 * u.sizeOf(u.typeOf(n))
 
 proc promotedType(u: CUnit; n: NodeId): TypeId =
   ## Integers that are smaller than `int` become `int`.
@@ -222,10 +237,21 @@ proc foldReal(u: CUnit; op: Word; x, y: float64; typ: TypeId; token: int): NodeI
 
 const Comparisons* = {Less, LessEq, Greater, GreaterEq, EqEq, NotEq}
 
+proc binary*(u: CUnit; op: Word; left, right: NodeId; token: int): NodeId
+
+proc sizeNode*(u: CUnit; t: TypeId; token: int): NodeId =
+  ## The size of a type, also of a variable array.
+  if not u.isVariableArray(t): return u.numberNode(int64(u.sizeOf(t)), UlongT, token)
+  var length = u.nodes[int(u.types[int(u.plain(t))].length)]
+  length.next = 0'i32
+  result = u.binary(Star, u.convert(u.newNode(length), UlongT, token), u.sizeNode(u.elemOf(t), token), token)
+
 proc pointerSum(u: CUnit; op: Word; p, i: NodeId; token: int): NodeId =
   let typ = u.plain(u.typeOf(p))
   let elem = u.elemOf(typ)
-  if u.isVariableArray(elem): return u.oddNode("a pointer to an array of variable length", typ, token)
+  if u.isVariableArray(elem):
+    let step = u.binary(Star, u.convert(i, LongT, token), u.convert(u.sizeNode(elem, token), LongT, token), token)
+    return u.convert(u.pointerSum(op, u.convert(p, CharPtrT, token), step, token), typ, token)
   if not u.isCompleteType(elem):
     u.fail "arithmetic on a pointer to an incomplete type", token
     return p
@@ -253,7 +279,11 @@ proc binary*(u: CUnit; op: Word; left, right: NodeId; token: int): NodeId =
     elif op == Plus and ta == PointerC and tb == IntC: return u.pointerSum(op, a, b, token)
     elif op == Plus and tb == PointerC and ta == IntC: return u.pointerSum(op, b, a, token)
     elif op == Minus and ta == PointerC and tb == IntC: return u.pointerSum(op, a, b, token)
-    elif op == Minus and ta == PointerC and tb == PointerC: return u.add(BinaryN, LongT, token, a, b, word = word)
+    elif op == Minus and ta == PointerC and tb == PointerC:
+      let elem = u.elemOf(u.typeOf(a))
+      if not u.isVariableArray(elem): return u.add(BinaryN, LongT, token, a, b, word = word)
+      let bytes = u.binary(Minus, u.convert(a, CharPtrT, token), u.convert(b, CharPtrT, token), token)
+      return u.binary(Slash, bytes, u.convert(u.sizeNode(elem, token), LongT, token), token)
     else:
       u.fail "this operation on pointers", token
       return a
@@ -333,7 +363,11 @@ proc deref*(u: CUnit; operand: NodeId; token: int): NodeId =
   result = u.add(DerefN, elem, token, a)
 
 proc index*(u: CUnit; left, right: NodeId; token: int): NodeId =
-  let isArray = u.kindOf(u.typeOf(left)) == ArrayC and u.nodeKind(left) notin {TextN, WideTextN}
+  if u.kindOf(u.typeOf(left)) == VectorC:
+    return u.oddNode("an element of a vector", u.elemOf(u.typeOf(left)), token)
+  let isArray = u.kindOf(u.typeOf(left)) == ArrayC and u.nodeKind(left) notin {TextN, WideTextN} and
+    not (u.isVariableArray(u.typeOf(left)) and
+         (u.nodeKind(left) == DerefN or u.isVariableArray(u.elemOf(u.typeOf(left)))))
   if isArray:
     let i = u.promoted(u.value(right), token)
     if not u.isInteger(u.typeOf(i)): u.fail "an index that is no integer", token
@@ -386,9 +420,11 @@ proc comma*(u: CUnit; a, b: NodeId; token: int): NodeId
 
 proc keep*(u: CUnit; value: NodeId; token: int; start: var NodeId): NodeId =
   ## A hidden variable for a value that is used more than once. `start` gets the assignment.
-  let v = u.value(value)
+  var v = u.value(value)
   if u.isConstant(v): return v
+  if u.bitWidth(v) > 0: v = u.promoted(v, token)
   let n = u.newLocal(0'i32, "value", u.plain(u.typeOf(v)), token)
+  u.names[int(n)].isKept = true
   if u.scope >= 0'i32: u.blocks[int(u.scope)].hoisted.add n
   let set = u.assign(u.nameNode(n, token), v, token)
   start = if start == 0'i32: set else: u.comma(start, set, token)

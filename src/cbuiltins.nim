@@ -93,6 +93,36 @@ proc floatTest(u: CUnit; name: string; arg: NodeId; token: int): NodeId =
           else: u.binary(Less, u.libraryCall("fabs", @[x], token), inf, token)      # isfinite
   result = u.after(start, r, token)
 
+proc fitsIn(u: CUnit; n: NodeId; wide: TypeId): bool =
+  ## Every value of the operand, or the constant itself.
+  let t = u.plain(u.typeOf(n))
+  if u.isNumber(n): return u.nodes[int(n)].val >= 0'i64 or u.isSigned(t) == u.isSigned(wide)
+  if u.isSigned(wide): u.isSigned(t) or u.sizeOf(t) < 8 else: not u.isSigned(t)
+
+proc wideOverflow(u: CUnit; op: Word; args: seq[NodeId]; t: TypeId; token: int): NodeId =
+  ## With 64 bits, if a result that does not fit in them does not fit in the type `t` either.
+  let a = u.value(args[0])
+  let b = u.value(args[1])
+  var wide = NoType
+  if (u.sizeOf(t) < 8 or u.isSigned(t)) and u.fitsIn(a, LongT) and u.fitsIn(b, LongT): wide = LongT
+  elif u.fitsIn(a, UlongT) and u.fitsIn(b, UlongT) and (op != Minus or not u.isSigned(t)): wide = UlongT
+  if wide == NoType: return u.oddNode("an overflow check with these types", IntT, token)
+  let n = u.newLocal(0'i32, "result", wide, token)
+  if u.scope >= 0'i32: u.blocks[int(u.scope)].hoisted.add n
+  var start = 0'i32
+  let x = u.keep(a, token, start)
+  let y = u.keep(b, token, start)
+  let place = u.keep(args[2], token, start)
+  let flag = u.keep(u.add(OverflowN, IntT, token, u.convert(x, wide, token), u.convert(y, wide, token),
+                          u.addressOf(u.nameNode(n, token), token), word = int32(ord(op))), token, start)
+  start = u.comma(start, u.assign(u.deref(place, token), u.convert(u.nameNode(n, token), t, token), token), token)
+  let kept = u.convert(u.nameNode(n, token), t, token)
+  let isOther = u.binary(NotEq, u.convert(kept, wide, token), u.nameNode(n, token), token)
+  result = u.logic(false, flag, isOther, token)
+  if wide == UlongT and u.isSigned(t):
+    result = u.logic(false, result, u.binary(Less, kept, u.numberNode(0'i64, IntT, token), token), token)
+  result = u.comma(start, result, token)
+
 proc overflow(u: CUnit; op: Word; args: seq[NodeId]; token: int): NodeId =
   ## `__builtin_add_overflow` and so on. The operation has to fit into the type of the result.
   let place = u.value(args[2])
@@ -105,7 +135,7 @@ proc overflow(u: CUnit; op: Word; args: seq[NodeId]; token: int): NodeId =
       (u.isSigned(t) or u.nodes[int(v)].val >= 0'i64)
     let isSame = u.sizeOf(s) == u.sizeOf(t) and u.isSigned(s) == u.isSigned(t)
     let isSmaller = u.sizeOf(s) < u.sizeOf(t) and (u.isSigned(t) or not u.isSigned(s))
-    if not (fits or isSame or isSmaller): return u.oddNode("an overflow check with different types", IntT, token)
+    if not (fits or isSame or isSmaller): return u.wideOverflow(op, args, t, token)
     operands.add u.convert(v, t, token)
   result = u.add(OverflowN, IntT, token, operands[0], operands[1], place, word = int32(ord(op)))
 
@@ -185,14 +215,33 @@ proc plainBuiltin(u: CUnit; name: string; args: seq[NodeId]; token: int): NodeId
       result = u.numberNode((if u.nodes[int(args[1])].val < 2'i64: -1'i64 else: 0'i64), UlongT, token)
   of "huge_val", "inf": result = u.infinity(DoubleT, token)
   of "huge_valf", "inff": result = u.infinity(FloatT, token)
-  of "nan": result = u.realNode(NaN, DoubleT, token)
-  of "nanf": result = u.realNode(NaN, FloatT, token)
+  of "nan", "nanf":
+    if args.len == 1 and u.countOf(u.typeOf(args[0])) == 1:      # `""`, no other bits
+      result = u.realNode(NaN, (if name == "nan": DoubleT else: FloatT), token)
   of "isnanf", "isinff", "isfinitef": result = u.floatTest(name.substr(0, name.len - 2), args[0], token)
   of "alloca": result = u.stackBlock(args[0], token)
   of "isnan", "isinf", "isinf_sign", "isfinite": result = u.floatTest(name, args[0], token)
   of "signbit", "signbitf", "signbitl":
     let one = u.realNode(1.0, DoubleT, token)
     result = u.binary(Less, u.libraryCall("copysign", @[one, args[0]], token), u.realNode(0.0, DoubleT, token), token)
+  of "copysignf": result = u.convert(u.libraryCall("copysign", args, token), FloatT, token)
+  of "isunordered":
+    var start = 0'i32
+    let a = u.keep(args[0], token, start)
+    let b = u.keep(args[1], token, start)
+    result = u.after(start, u.logic(false, u.binary(NotEq, a, a, token), u.binary(NotEq, b, b, token), token), token)
+  of "islessgreater":
+    var start = 0'i32
+    let a = u.keep(args[0], token, start)
+    let b = u.keep(args[1], token, start)
+    result = u.after(start, u.logic(false, u.binary(Less, a, b, token), u.binary(Greater, a, b, token), token), token)
+  of "isnormal":
+    var start = 0'i32
+    let x = u.keep(args[0], token, start)
+    let size = u.libraryCall("fabs", @[x], token)
+    let least = if u.sizeOf(u.typeOf(x)) == 4: 1.1754943508222875e-38 else: 2.2250738585072014e-308
+    result = u.after(start, u.logic(true, u.binary(GreaterEq, size, u.realNode(least, DoubleT, token), token),
+                                    u.binary(Less, size, u.infinity(DoubleT, token), token), token), token)
   of "isgreater", "isgreaterequal", "isless", "islessequal":
     result = u.binary(compared(name), args[0], args[1], token)
   of "va_start": result = u.add(VaStartN, VoidT, token, u.vaList(args[0], token))
@@ -313,11 +362,22 @@ proc syncCall(u: CUnit; name: string; args: seq[NodeId]; token: int): NodeId =
 
 proc leastArguments(name: string): int =
   ## Of the functions that look at their arguments here. A file that compiles gives enough.
-  if name.contains("synchronize") or name.endsWith("_fence"): 0 else: 1
+  const One = ["constant_p", "alloca", "isnan", "isinf", "isfinite", "isinf_sign", "isnanf", "isinff", "isfinitef",
+               "isnormal", "signbit", "signbitf", "signbitl", "va_start"]
+  if name.startsWith("__builtin_"):
+    let known = name.substr("__builtin_".len)
+    if known == "va_copy" or known.startsWith("isless") or known.startsWith("isgreater") or known == "isunordered": 2
+    elif known in One: 1
+    else: 0
+  elif name.contains("synchronize") or name.endsWith("_fence"): 0
+  elif name.contains("compare_") or name == "__atomic_exchange": 3
+  elif name in ["__sync_lock_release", "__atomic_load_n", "__atomic_clear", "__atomic_test_and_set"] or
+      name.endsWith("_lock_free"): 1
+  else: 2
 
 proc builtinCall*(u: CUnit; name: string; args: seq[NodeId]; token: int): NodeId =
   ## 0 for one that is not known.
-  if args.len < leastArguments(name) and not name.startsWith("__builtin_"): return 0'i32
+  if args.len < leastArguments(name): return 0'i32
   if name.startsWith("__atomic_"): result = u.atomicCall(name.substr("__atomic_".len), args, token)
   elif name.startsWith("__sync_"): result = u.syncCall(name.substr("__sync_".len), args, token)
   elif name.startsWith("__builtin_"): result = u.plainBuiltin(name.substr("__builtin_".len), args, token)

@@ -1241,9 +1241,11 @@ What is different in C code:
   as a heap block that is freed at the end of the function.
 - Not supported are `long double` except for constants that are converted to another type at once, `__int128`, decimal and complex
   numbers, operations on vector types, inline assembly, functions in functions, `setjmp`, functions with the attributes
-  `constructor`, `weak`, `alias` and `cleanup`, structs with an array of variable length inside, arrays of arrays of variable length,
-  arithmetic with bit fields of more than 32 bits, `__builtin_add_overflow` and its relatives with different types, and `emit` inside of
-  a proc or with Nim symbols. Assembly outside of functions is ignored.
+  `constructor`, `destructor`, `weak`, `alias` and `cleanup`, structs with an array of variable length inside, arithmetic with bit
+  fields of more than 32 bits, `sizeof` and `_Generic` of a value from a narrow bit field, `__builtin_add_overflow` and its relatives
+  with some mixtures of types, and `emit` inside of a proc or with Nim symbols. Assembly outside of functions is ignored.
+- A few rules differ between C compilers. lengi follows GCC: the values of `s.bits++` and `({ s.bits; })` with a narrow bit field `bits` are of
+  type `int`. With Clang they keep the type of the field.
 
 ## Failed checks
 

@@ -103,7 +103,9 @@ proc printedCall(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Sca
   of FnFprintf: result = format(m, toPointer(a[1]), a, 2, n, s)
   of FnFputc: s.add uint8(a[0].bits and 0xff'u64)
   of FnFwrite:
-    result = fetch(m, toPointer(a[0]), max(cast[int](a[1].bits * a[2].bits), 0), s)
+    let total = max(cast[int](a[1].bits * a[2].bits), 0)
+    result = fetch(m, toPointer(a[0]), total, s)
+    s.shrink total          # `fetch` of nothing gives one byte
   of FnFflush: return callExtern(m, h, f, a, n, dest)
   of FnFileno: dest = number(1)
   of FnFerror, FnFeof: dest = number(0)
@@ -112,7 +114,7 @@ proc printedCall(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Sca
   case f
   of FnFputs, FnFprintf: dest = number(s.len)
   of FnFputc: dest = number(int(s[0]))
-  of FnFwrite: dest = a[2]
+  of FnFwrite: dest = if a[1].bits == 0'u64: number(0) else: a[2]
   else: discard
   printText h, s
 

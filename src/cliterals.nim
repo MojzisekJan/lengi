@@ -6,22 +6,34 @@ import ctokens, cunit, cnodes
 proc cStrtod(s: cstring; stop: nil pointer): float64 {.importc: "strtod", header: "<stdlib.h>".}
 proc cStrtof(s: cstring; stop: nil pointer): float32 {.importc: "strtof", header: "<stdlib.h>".}
 
+proc suffixStart(s: string; isHex: bool): int =
+  ## Behind the digits and the exponent.
+  result = 0
+  var inPower = false
+  while result < s.len:
+    let c = s[result]
+    if c in {'0'..'9', '.'} or (isHex and not inPower and c in {'a'..'f', 'A'..'F', 'x', 'X'}): inc result
+    elif not inPower and (c in {'p', 'P'} or (c in {'e', 'E'} and not isHex)):
+      inPower = true
+      inc result
+      if result < s.len and s[result] in {'+', '-'}: inc result
+    else: break
+
 proc realLiteral(u: CUnit; s: string; token: int): NodeId =
-  var digits = s
-  var last = digits[digits.len - 1]
-  let isHex = digits.len > 1 and digits[1] in {'x', 'X'}
-  if last in {'l', 'L'}:
-    result = u.oddNode("long double", LongDoubleT, token)
-    digits.setLen digits.len - 1
+  let isHex = s.len > 1 and s[1] in {'x', 'X'}
+  let start = suffixStart(s, isHex)
+  var digits = s.substr(0, start - 1)
+  let suffix = toLowerAscii(s.substr(start))
+  case suffix
+  of "f", "f32": result = u.realNode(float64(cStrtof(digits.toCString, nil)), FloatT, token)
+  of "", "f64", "f32x": result = u.realNode(cStrtod(digits.toCString, nil), DoubleT, token)
+  of "l", "w", "q", "f128", "f64x":
+    result = u.oddNode((if suffix == "l": "long double" else: "the number " & s), LongDoubleT, token)
     let v = u.realNode(cStrtod(digits.toCString, nil), DoubleT, token)
     u.nodes[int(result)].a = v
-    return
-  if last in {'i', 'j'}: return u.oddNode("_Complex", DoubleT, token)
-  let isSingle = last in {'f', 'F'} and (not isHex or digits.find('p') >= 0 or digits.find('P') >= 0)
-  if isSingle:
-    digits.setLen digits.len - 1
-    result = u.realNode(float64(cStrtof(digits.toCString, nil)), FloatT, token)
-  else: result = u.realNode(cStrtod(digits.toCString, nil), DoubleT, token)
+  else:
+    u.fail "the number " & s, token
+    result = u.numberNode(0'i64, IntT, token)
 
 proc integerType(v: uint64; isDecimal, isUnsigned: bool; longs: int): TypeId =
   ## The first type of the list in the standard that has the value.
@@ -61,14 +73,18 @@ proc literalNumber*(u: CUnit; s: string; token: int): NodeId =
 
 proc literalChar*(u: CUnit; s: string; token: int): NodeId =
   var elements: seq[int32] = @[]
-  decode s, elements
+  decode s, elements, elementSize(s) > 1
   if elements.len == 0:
     u.fail "the character " & s, token
     return u.numberNode(0'i64, IntT, token)
-  if elementSize(s) > 1: return u.numberNode(int64(elements[0]), (case s[0]
-                                                                   of 'U': UintT
-                                                                   of 'u': UshortT
-                                                                   else: IntT), token)
+  if elementSize(s) > 1:        # the last one counts, in UTF-16 also the last half
+    let typ = case s[0]
+              of 'U': UintT
+              of 'u': UshortT
+              else: IntT
+    var last = elements[elements.len - 1]
+    if typ == UshortT and last > 0xffff'i32: last = 0xDC00'i32 or (last and 0x3ff'i32)
+    return u.numberNode(u.wrapped(int64(last), typ), typ, token)
   if elements.len == 1: return u.numberNode(int64(cast[int8](elements[0] and 0xff'i32)), IntT, token)
   var v = 0'i32
   for e in elements: v = (v shl 8'i32) or (e and 0xff'i32)
