@@ -57,6 +57,7 @@ type
     breaks*: seq[int32]           ## the label behind each open loop and case, the innermost last
     varCount*, tempCount*: int32  ## what needs memory at most, see `survey`
     triesLock*: bool         ## the proc is `tryAcquireSys`
+    isC*: bool               ## the proc is a function of a C file
     usesOvf*: bool
     inlined*: int32               ## see `Position`
     isFirst*: bool                ## the statement is the first one of its block

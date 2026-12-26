@@ -464,7 +464,10 @@ proc floatClass(bits: uint64; exponentBits, fractionBits: int): int =
   else: result = FpNormal
 
 proc ioctlCall(m: Machine; fd: int32; a: Regs; dest: var int): Failure =
-  ## The requests that only read something about a terminal or a file.
+  ## The requests that only read something about a terminal or a file, and the two for close-on-exec.
+  if CloseOnExec.find(a[1].bits) >= 0:
+    dest = int(hostIoctl(fd, uint(a[1].bits), cast[pointer](0)))
+    return ok()
   let size = case a[1].bits
              of TerminalSettings: TerminalSize
              of WindowSize: 8
@@ -827,5 +830,6 @@ proc callExtern*(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Sca
     # io_uring: answer as a kernel without it, the library then uses epoll
     setErrno m, h, 38   # ENOSYS
     dest = number(-1)
-  of FnVprintf .. FnVsnprintf, FnFopen, FnFclose .. FnFileno, FnClockGettime .. FnAlarm:   # the other modules have them
+  of FnVprintf .. FnVsnprintf, FnFopen, FnFdopen, FnFclose .. FnFileno,
+     FnClockGettime .. FnAlarm:   # the other modules have them
     result = misplaced(f)

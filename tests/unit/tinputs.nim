@@ -85,7 +85,10 @@ check "fuzz finds an error", $(first.startsWith("101\n") and first.endsWith("a p
 check "the same search again", search("--runs:20000 --seed:1"), first
 discard lengi("fuzz OPT --runs:1000 tests/unit/programs/decode.nim")
 let input = lines(["lengi: input: "])
-check "the example of the guide", input.substr(0, input.find(", saved") - 1), "lengi: input: \"%0\""
+# `%` reads the first missing byte and `%0` the second one. The code of the compiler decides which error is found first.
+proc isExample(text: string): bool = text == "%" or text == "%0"
+let example = input.substr(0, input.find(", saved") - 1)
+check "the example of the guide", (if example == "lengi: input: \"%\"" or example == "lengi: input: \"%0\"": "good" else: example), "good"
 discard execShellCmd("rm -f " & quoteShell(failingInput()))
 let kept = search("--runs:1000", "tests/unit/programs/kept_lock.nim")
 let isKept = kept.find("lengi: error: held-lock") > 0 and kept.endsWith("a plain run fails\n")
@@ -118,7 +121,7 @@ discard lengi("fuzz OPT --runs:1000 tests/unit/programs/decode.nim")
 let saved = failingInput()
 discard execShellCmd("rm -f " & quoteShell(saved) & " && ln -s nimcache/kept.txt " & quoteShell(saved))
 discard lengi("fuzz OPT --runs:1000 tests/unit/programs/decode.nim")
-check "a link is replaced", contents(saved), "%0"
+check "a link is replaced", (if isExample(contents(saved)): "good" else: contents(saved)), "good"
 check "its target", contents("nimcache/kept.txt"), "old\n"
 discard execShellCmd("rm -f " & quoteShell(saved))
 

@@ -13,12 +13,13 @@ const Usage = """gen --seed:N [options]
   Prints a program. The same options always give the same program.
   --modules:DIR   writes it as three modules, split.nim is the main file
 gen compare A-B [options]
-  Runs the programs with these seeds as a default build, a release build and in lengi. Needs a Linux shell.
+  Runs the programs with these seeds as a default, a release and a danger build and in lengi, with both allocators.
+  Needs a Linux shell.
 
   --size:N        statements per routine, default 6
   --without:NAME,...
                   leaves out access, addr, closure, defer, distinct, generic, hook, iterator, kernel,
-                  method, passive, raise, ref, set, table, template, variant
+                  library, method, passive, raise, ref, set, table, template, variant
   --known-bugs    also write what the compiler is known to get wrong, see findings
 Only for compare:
   --out:DIR       results.tsv and the programs that differ, default nimcache/gen-results

@@ -5,7 +5,7 @@ import world, decls, hooks, variants, inherit, access, generics
 const Imports* = """
 {.feature: "assumeSync".}
 {.feature: "canraise".}
-import std / [syncio, tables, formatfloat]
+import std / [syncio, tables, formatfloat, strutils, parseutils, deques, algorithm]
 """
 
 const Helpers = """

@@ -9,6 +9,7 @@ import platform, values, memory, code, cnames, messages, transfer, printf, exter
 const
   Eof = -1
 
+proc hostFdopen(fd: int32; mode: pointer): unchecked pointer {.importc: "fdopen", header: "<stdio.h>".}
 proc hostFopen(path, mode: pointer): unchecked pointer {.importc: "fopen", header: "<stdio.h>".}
 proc hostFflush(f: nil pointer): int32 {.importc: "fflush", header: "<stdio.h>".}
 proc hostFclose(f: pointer): int32 {.importc: "fclose", header: "<stdio.h>".}
@@ -30,17 +31,18 @@ proc flushFiles*() =
   ## At the end of the program, for files that it did not close. `quit` of lengi itself does not do it.
   discard hostFflush(nil)
 
-proc openFile(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure =
+proc openFile(m: Machine; h: var Host; f: CFn; a: Regs; dest: var Scalar): Failure =
+  ## `fopen` and `fdopen`.
   var path: Buffer = @[]
   var mode: Buffer = @[]
-  result = fetchCString(m, toPointer(a[0]), path)
+  result = if f == FnFopen: fetchCString(m, toPointer(a[0]), path) else: ok()
   if not result.failed: result = fetchCString(m, toPointer(a[1]), mode)
   if result.failed: return
-  let f = hostFopen(data(path), data(mode))
+  let file = if f == FnFopen: hostFopen(data(path), data(mode)) else: hostFdopen(int32Of(a[0]), data(mode))
   keepErrno m, h
-  if f == nil: return
+  if file == nil: return
   result = heapAlloc(m, FileSize, false, h.site, dest)
-  h.files[int32(dest.prov)] = f
+  h.files[int32(dest.prov)] = file
 
 proc fileArg(f: CFn): int =
   ## Where the function takes its `FILE`.
@@ -119,7 +121,7 @@ proc printedCall(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Sca
   printText h, s
 
 proc callStdio(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Scalar): Failure =
-  if f == FnFopen: return openFile(m, h, a, dest)
+  if f == FnFopen or f == FnFdopen: return openFile(m, h, f, a, dest)
   if f == FnFflush and a[0].bits == 0'u64:   # all files, and what `printf` wrote
     discard hostFflush(nil)
     return callExtern(m, h, f, a, n, dest)

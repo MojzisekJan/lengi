@@ -379,8 +379,8 @@ lengi: error: invalid-free: release of global x of 8 bytes, which is not a heap 
 
 ### bad-call
 
-This kind also covers wrong use of the thread functions, such as unlocking a mutex that another thread holds or joining a
-thread twice, and calls without a defined result, such as counting the leading zeros of 0.
+This kind also covers wrong use of the thread functions, such as unlocking a mutex that another thread holds, releasing a
+`Lock` that no thread holds or joining a thread twice, and calls without a defined result, such as counting the leading zeros of 0.
 
 ```nim
 import std/syncio
@@ -400,7 +400,8 @@ lengi: error: bad-call: half: parameter 1 of the proc is a float of 8 bytes, but
 ### div-by-zero
 
 By default Nimony inserts its own check for this error. lengi reports it when these checks are disabled, for example with
-`-d:danger`.
+`-d:danger`. In C code the smallest integer divided by -1 is reported too, because the result does not fit and x86 processors
+stop the program. In Nimony this division wraps.
 
 ```nim
 import std/syncio
@@ -1235,6 +1236,9 @@ What is different in C code:
 - If a proc is declared with `importc` and its parameters or its result have another size than in the C file, the call is reported as
   `bad-call`. The names of the types are not compared.
 - All atomic operations use the strictest memory order. An error that only a weaker order allows is not found.
+- The types of variable arguments are not checked. `va_arg` or a format of `printf` that names another type than the argument has
+  gives a wrong value and no report. Only a missing argument is reported.
+- A write to a local variable that is declared `const` is not reported, only one to a global or static constant.
 - A report of an uninitialised value can be about bits that the program never uses. If code shifts an uninitialised byte into a
   larger number and masks it later, the shift is already reported.
 - In a line with macros the column can be wrong, the line is right.
@@ -2016,8 +2020,8 @@ lengi --sandbox:nimcache/data prog.nim
 
 The sandbox is made by [bubblewrap](https://github.com/containers/bubblewrap), so the option works only on Linux, and the
 command `bwrap` must be installed. The kernel enforces the rules. They hold for every function that creates, changes, renames
-or deletes files, for symbolic links, and for processes that the program starts with `fork` or `execve`. A refused call fails
-with an error code, as it does for a file without write permission. If the sandbox cannot be made, the program does not run and
+or deletes files, for symbolic links, and for processes that the program starts with `fork`, `execve` or `posix_spawn`. A refused
+call fails with an error code, as it does for a file without write permission. If the sandbox cannot be made, the program does not run and
 the exit code is 2.
 
 Not covered:
@@ -2385,13 +2389,17 @@ reports use the names and lines of the Nim source, and a run with threads can be
   plain accesses. This is stricter than the rules of C and can hide a data race.
 - A read from a socket counts as if it could see everything that was written to any socket before. This can hide a data race.
   Each pipe and file is treated on its own, except on macOS.
+- Memory that belongs to the C library, such as the result of `localtime` and `gmtime`, is left out of the search for data races.
+  Two threads that call `localtime` at the same time are not reported.
 - Bit fields in the same byte share one flag for "has a value". If one of them is set, the others count as set to 0.
 - The program has access to real files, unless `--sandbox` is used. Data written to a shared mapping reaches the
   file at `munmap`, not immediately.
 - `fork` starts a real process, and a handler for a signal runs between two instructions. From then on `sleep` and other waits
   take real time. An error in a child is printed, and the exit code of the first process is 101 as well. A program that the
-  child starts with a function such as `execve` or `execvp` is not checked, unless it is the same program again. `fork`
-  with shared memory or a timerfd and handlers with `SA_SIGINFO` are not supported.
+  child starts with a function such as `execve` or `execvp` is not checked, unless it is the same program again. The same
+  holds for `posix_spawn`. `fork` and `posix_spawn` with shared memory or a timerfd, the scheduler attributes of `posix_spawn`
+  and handlers with `SA_SIGINFO` are not supported.
+- A read through a `FILE`, for example of a pipe that was opened with `fdopen`, stops all threads of the program until it ends.
 - `paramStr(0)` is the name of a small script in the folder of the compiled files. With it a program can start itself again, and the copy is checked as well.
 - A single run can miss a misaligned access inside a byte array, because the address is aligned by chance.
   `--many-seeds:2` finds it if the offset is fixed.
@@ -2436,6 +2444,7 @@ compiler in the variable `NIMONY`:
 nimony c -d:useMimalloc -r tests/unit/tmemory.nim
 nimony c -d:useMimalloc -r tests/unit/treport.nim
 nimony c -d:useMimalloc -r tests/unit/tcommand.nim
+nimony c -d:useMimalloc -r tests/unit/tcache.nim
 nimony c -d:useMimalloc -r tests/unit/tcprogram.nim
 nimony c -d:useMimalloc -r tests/unit/torders.nim
 nimony c -d:useMimalloc -r tests/unit/tsandbox.nim

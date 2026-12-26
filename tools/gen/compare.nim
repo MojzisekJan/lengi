@@ -1,25 +1,28 @@
-## Runs programs three ways, as a default build, a release build and in lengi, and compares the output and exit code.
+## Runs programs six ways and compares the output and exit code: a default build with each of the two allocators, both of
+## them in lengi, a build with -d:release and one with -d:danger.
 ##
-## lengi reads the files of the default build, which is why that one uses mimalloc. The release build has all
-## optimizations of Nimony, but -O3 of GCC only for every fourth seed, because that takes half of the time. Every third
-## program is split into three modules.
+## lengi reads the files of the default builds. For even seeds the release build has mimalloc and the danger build the
+## default allocator, for odd seeds it is the other way round. Both have all optimizations of Nimony, but -O3 of GCC only
+## for every fourth seed, because that takes half of the time. Every third program is split into three modules.
 ##
 ## Kinds of results:
 ## - same: no difference, exit code 0, and every object with a hook was destroyed once
 ## - leak: no difference, but `live` at the end is not 0
-## - differ:release, differ:lengi, differ:default, differ:all: the run that is not like the others
-## - crash:CODE: all three runs end with the same exit code, and it is not 0
+## - differ:NAME,...: the runs that are not like the first one, or differ:mimalloc if all others agree
+## - crash:CODE: all runs end with the same exit code, and it is not 0
 ## - use-after-free and the other kinds of lengi, with "error:" or "unsupported:" in front: lengi stopped the program
 ## - compiler-crash: the compiler stops with an exception
 ## - bad-c: the C compiler rejects what Nimony wrote
-## - no-build: the default build works, the release build does not
+## - no-build:NAME: the default build with mimalloc works, this one does not
 ## - invalid: the compiler rejects the program. A few percent break a rule of the borrow checker.
 ## - timeout: one of the runs took too long
 import std / [syncio, strutils, os, dirs, paths, monotimes]
 import routines
 
 type
-  Build = enum Default, Release, Lengi
+  Build = enum
+    Mimalloc = "mimalloc", Heap = "heap", Release = "release", Danger = "danger",
+    Lengi = "lengi", LengiHeap = "lengi-heap"
 
   Tools* = object
     nimony*, lengi*: string     ## absolute paths
@@ -33,7 +36,9 @@ type
 const
   TimedOut = -1
   NotCompiled = -2
-  MaxMemory = 4_000_000         ## in KB, for a compiled program
+  MaxMemory = 4_000_000         ## in KB, for a compiled program, macOS has no such limit
+  Killed = when defined(macosx): 142 else: 137        ## the exit code after too much time
+  Limited = when defined(macosx): "perl -e 'alarm shift; exec @ARGV' " else: "timeout -s KILL "
 
 proc content(path: string): string =
   try: result = readFile(path)
@@ -46,22 +51,28 @@ proc save(path, text: string) =
 proc run(t: Tools; command: string; seconds: int; limit = false): Outcome =
   ## The command starts in the work folder with the lowest priority.
   let log = t.work & "/output.txt"
-  let limits = if limit: "ulimit -v " & $MaxMemory & "; " else: ""
+  let limits = if limit: "ulimit -v " & $MaxMemory & " 2>/dev/null; " else: ""
   let inner = "ulimit -c 0; " & limits & "exec " & command
-  let line = "cd " & quoteShell(t.work) & " && { timeout -s KILL " & $seconds & " nice -n 19 sh -c " &
+  let line = "cd " & quoteShell(t.work) & " && { " & Limited & $seconds & " nice -n 19 sh -c " &
              quoteShell(inner) & "; } > " & quoteShell(log) & " 2>&1"
   let code = execShellCmd(line)
-  result = Outcome(state: (if code == 137: TimedOut else: code), output: content(log))
+  result = Outcome(state: (if code == Killed: TimedOut else: code), output: content(log))
 
 proc options(build: Build; seed: int): string =
-  if build == Default: " -d:useMimalloc" elif seed mod 4 == 0: " -d:release" else: " -d:release --passC:-O1"
+  let even = seed mod 2 == 0
+  result = ""
+  if build == Release: result = " -d:release"
+  elif build == Danger: result = " -d:danger"
+  if build == Mimalloc or (build == Release and even) or (build == Danger and not even): result.add " -d:useMimalloc"
+  if build in {Release, Danger} and seed mod 4 >= 2: result.add " --passC:-O1"
 
 proc one(t: Tools; build: Build; name: string; seed: int): Outcome =
-  ## Builds and runs the main file `name`. Lengi has to come after Default.
-  if build == Lengi:
-    result = t.run(quoteShell(t.lengi) & " default/c/" & name.substr(0, 2) & "*", 3 * t.seconds)
+  ## Builds and runs the main file `name`. Lengi reads the files of a build before it.
+  if build in {Lengi, LengiHeap}:
+    let folder = if build == Lengi: "mimalloc" else: "heap"
+    result = t.run(quoteShell(t.lengi) & " " & folder & "/c/" & name.substr(0, 2) & "*", 3 * t.seconds)
   else:
-    let folder = if build == Default: "default" else: "release"
+    let folder = $build
     let file = folder & ".exe"
     let command = "rm -f " & file & " && " & quoteShell(t.nimony) & " c" & options(build, seed) &
                   " --nimcache:" & folder & " -o:" & file & " " & name & ".nim"
@@ -79,18 +90,27 @@ proc lengiError(output: string): string =
       let parts = line.split(':')
       if parts.len > 2: return strip(parts[1]) & ":" & strip(parts[2])
 
-proc verdict(d, r, l: Outcome): string =
-  if d.state == TimedOut or r.state == TimedOut or l.state == TimedOut: result = "timeout"
-  elif r.state == NotCompiled: result = "no-build"
-  elif l.state == 101 or l.state == 103: result = lengiError(l.output)
-  elif same(d, r) and same(d, l):
-    if d.state != 0: result = "crash:" & $d.state
-    elif d.output.strip.endsWith("live 0"): result = "same"
-    else: result = "leak"
-  elif same(d, l): result = "differ:release"
-  elif same(d, r): result = "differ:lengi"
-  elif same(r, l): result = "differ:default"
-  else: result = "differ:all"
+proc verdict(runs: array[Build, Outcome]): string =
+  for b in Mimalloc .. LengiHeap:
+    if runs[b].state == NotCompiled: return "no-build:" & $b
+  for b in Mimalloc .. LengiHeap:
+    if runs[b].state == TimedOut: return "timeout"
+  for b in [Lengi, LengiHeap]:
+    if runs[b].state == 101 or runs[b].state == 103: return lengiError(runs[b].output)
+  let first = runs[Mimalloc]
+  var others = ""
+  var count = 0
+  for b in Heap .. LengiHeap:
+    if not same(first, runs[b]):
+      others.add (if count > 0: "," else: "") & $b
+      inc count
+  var agree = true
+  for b in Release .. LengiHeap:
+    if not same(runs[Heap], runs[b]): agree = false
+  if count > 0: result = "differ:" & (if agree: "mimalloc" else: others)
+  elif first.state != 0: result = "crash:" & $first.state
+  elif first.output.strip.endsWith("live 0"): result = "same"
+  else: result = "leak"
 
 proc writeModules*(p: Program; folder: string) =
   let parts = modules(p)
@@ -109,21 +129,19 @@ proc compareOne(t: Tools; p: Program; seed: int; prefix: string): string =
   let name = if seed mod 3 == 0: "split" else: "whole"
   if name == "split": writeModules p, t.work
   else: save t.work & "/whole.nim", joined(p)
-  let d = t.one(Default, name, seed)
-  var r = d
-  var l = d
-  if d.state == NotCompiled:
-    result = rejection(d.output)
-  else:
-    r = t.one(Release, name, seed)
-    l = t.one(Lengi, name, seed)
-    result = verdict(d, r, l)
+  let first = t.one(Mimalloc, name, seed)
+  var runs = default(array[Build, Outcome])
+  runs[Mimalloc] = first
+  let built = first.state != NotCompiled
+  if built:
+    for b in Heap .. LengiHeap:
+      if b != LengiHeap or runs[Heap].state != NotCompiled: runs[b] = t.one(b, name, seed)
+    result = verdict(runs)
+  else: result = rejection(first.output)
   if result != "same":
     save prefix & ".nim", joined(p)
-    save prefix & ".default.txt", d.output & "\n--- " & $d.state & "\n"
-    if d.state != NotCompiled:
-      save prefix & ".release.txt", r.output & "\n--- " & $r.state & "\n"
-      save prefix & ".lengi.txt", l.output & "\n--- " & $l.state & "\n"
+    for b in Mimalloc .. LengiHeap:
+      if built or b == Mimalloc: save prefix & "." & $b & ".txt", runs[b].output & "\n--- " & $runs[b].state & "\n"
 
 proc append(path, line: string) =
   var f: File

@@ -598,10 +598,12 @@ proc prepare*(m: Machine; id: int32) =
   let p = m.procs[id]
   if m.noAllocs.len > 0: noteNoAlloc m, p
   var n = if m.prog.cBodies.len > 0: cBody(m.prog, p.sym) else: default(Cursor)
-  if cursorIsNil(n): n = p.decl
+  let isC = not cursorIsNil(n)
+  if not isC: n = p.decl
   let d = takeProcDecl(n)
   let start = home(m, p.decl, d.body)
   var c = newLower(m, p, start)
+  c.isC = isC
   c.varCount = int32(p.sig.params.len)
   if m.mem.loans.on: c.varCount += c.varCount
   survey c, d.body

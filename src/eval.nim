@@ -511,7 +511,10 @@ proc lockCall(vm: var Vm; pc: int; event: LockEvent; address, value: Scalar): Fa
     if value.bits != 0'u64: take vm.threads.races.order, me, p, site
   of LockGiven:
     if not give(vm.threads.races.order, me, p.address):
-      giveOther vm.threads.races.order, p.address, waitingForLocks(vm)
+      let isHeld = giveOther(vm.threads.races.order, p.address, waitingForLocks(vm))
+      var state = unset()     # a lock that was moved in memory while it was held is known by its old address
+      if not isHeld and not peekPart(vm.m, p, 4, state).failed and state.init and state.bits == 0'u64:
+        return failure(BadCall, "release of a lock that no thread holds", p.prov)
       if vm.ordered: handedOver vm.threads.orders, p.address
   of LockGone: destroyed vm.threads.races.order, p.address
 
@@ -1205,7 +1208,7 @@ proc callTurn(vm: var Vm; id: int32; a: Regs; pc: int; act: var AfterCall): bool
   elif not isRepeatable(f, a): vm.threads.orders.loops[me].progress = true
 
 const HeapFunctions = {FnMalloc, FnMiMalloc, FnCalloc, FnMiCalloc, FnRealloc, FnMiRealloc, FnFree, FnMiFree, FnMemalign,
-                       FnAlignedAlloc, FnStrdup, FnStrndup, FnFopen, FnFclose}
+                       FnAlignedAlloc, FnStrdup, FnStrndup, FnFopen, FnFdopen, FnFclose}
 const AllocFunctions = {FnMalloc, FnMiMalloc, FnCalloc, FnMiCalloc, FnRealloc, FnMiRealloc, FnMemalign, FnAlignedAlloc}
 
 proc noteFailedCheck(vm: var Vm) {.noinline.}
@@ -1423,6 +1426,9 @@ proc badShift(vm: var Vm; pc, bits: int; by: uint64): Outcome {.noinline.} =
 
 proc badDivision(vm: var Vm; pc: int): Outcome {.noinline.} = stop(vm, pc, failure(DivByZero, "division by zero"))
 
+proc badQuotient(vm: var Vm; pc: int): Outcome {.noinline.} =
+  stop(vm, pc, failure(DivByZero, "division of the smallest integer by -1, the result does not fit"))
+
 proc badIndex(vm: var Vm; pc: int; index, bound: int64): Outcome {.noinline.} =
   stop(vm, pc, failure(OutOfBounds, "index " & $index & " into an array of " & $bound & " elements"))
 
@@ -1477,6 +1483,10 @@ template noShift() {.untyped.} =
 
 template noZero() {.untyped.} =
   if b == 0'u64: return badDivision(vm, pc)
+
+template noLowest() {.untyped.} =
+  if b == high(uint64) and i.x != 0'i16 and s(a) == low(int64) shr (64'i64 - 8'i64 * int64(i.x)):
+    return badQuotient(vm, pc)
 
 template extension(value: untyped) {.untyped.} =
   let x = addr r[int(i.b)]
@@ -1769,6 +1779,7 @@ proc exec(vm: var Vm): Outcome =
       of OpDivS:
         binary:
           noZero
+          noLowest
           (if b == high(uint64): 0'u64 - a else: cast[uint64](s(a) div s(b)))   # wraps for the smallest integer
       of OpDivU:
         binary:
@@ -1777,6 +1788,7 @@ proc exec(vm: var Vm): Outcome =
       of OpModS:
         binary:
           noZero
+          noLowest
           (if b == high(uint64): 0'u64 else: cast[uint64](s(a) mod s(b)))
       of OpModU:
         binary:
@@ -1803,6 +1815,7 @@ proc exec(vm: var Vm): Outcome =
       of OpDivSI:
         binaryImm:
           noZero
+          noLowest
           (if b == high(uint64): 0'u64 - a else: cast[uint64](s(a) div s(b)))   # wraps for the smallest integer
       of OpDivUI:
         binaryImm:
@@ -1811,6 +1824,7 @@ proc exec(vm: var Vm): Outcome =
       of OpModSI:
         binaryImm:
           noZero
+          noLowest
           (if b == high(uint64): 0'u64 else: cast[uint64](s(a) mod s(b)))
       of OpModUI:
         binaryImm:

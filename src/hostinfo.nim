@@ -1,7 +1,7 @@
 ## What a program asks the system about: addresses and names in the network, its limits, used resources, the file
 ## system and the name of the machine.
 
-import platform, values, memory, code, cnames, transfer, externs, arithmetic
+import platform, values, memory, code, cnames, transfer, externs, arithmetic, spawn
 
 const
   InfoSize = 48          ## of a `struct addrinfo`
@@ -194,6 +194,10 @@ proc infoCall*(m: Machine; h: var Host; f: CFn; a: Regs; dest: var Scalar): Fail
   case f
   of FnHtons, FnNtohs: dest = Scalar(bits: swapBytes(a[0].bits and 0xffff'u64, 2), prov: NoAlloc, init: true)
   of FnHtonl, FnNtohl: dest = Scalar(bits: swapBytes(a[0].bits and 0xffffffff'u64, 4), prov: NoAlloc, init: true)
+  of FnSigEmptySet .. FnSigIsMember:
+    var isBad = false
+    result = signalSetCall(m, f, a, dest, isBad)
+    if isBad: setErrno m, h, EINVAL
   of FnInetNtop: result = addressToText(m, h, a, dest)
   of FnInetPton: result = textToAddress(m, h, a, dest)
   of FnInetAddr:

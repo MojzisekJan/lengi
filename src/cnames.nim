@@ -37,9 +37,9 @@ type
     FnSyscall = "syscall", FnMiCollect = "mi_collect",
     FnMiOption = "mi_option_is_enabled",
     # the calls of stdio.nim
-    FnFopen = "fopen", FnFflush = "fflush", FnFclose = "fclose", FnFprintf = "fprintf", FnFputs = "fputs",
-    FnFputc = "fputc", FnFgets = "fgets", FnFgetc = "fgetc", FnFread = "fread", FnFwrite = "fwrite", FnFseek = "fseek",
-    FnFtell = "ftell", FnRewind = "rewind", FnFeof = "feof", FnFerror = "ferror", FnFileno = "fileno",
+    FnFopen = "fopen", FnFdopen = "fdopen", FnFflush = "fflush", FnFclose = "fclose", FnFprintf = "fprintf",
+    FnFputs = "fputs", FnFputc = "fputc", FnFgets = "fgets", FnFgetc = "fgetc", FnFread = "fread", FnFwrite = "fwrite",
+    FnFseek = "fseek", FnFtell = "ftell", FnRewind = "rewind", FnFeof = "feof", FnFerror = "ferror", FnFileno = "fileno",
     FnMiStatsMerge = "mi_stats_merge", FnMiStatsGet = "mi_stats_get",
     # the calls of times.nim
     FnClockGettime = "clock_gettime", FnClockGetres = "clock_getres", FnTimespecGet = "timespec_get",
@@ -66,6 +66,8 @@ type
     FnIsupper = "isupper", FnIsxdigit = "isxdigit", FnTolower = "tolower", FnToupper = "toupper",
     # the calls of hostinfo.nim
     FnHtons = "htons", FnNtohs = "ntohs", FnHtonl = "htonl", FnNtohl = "ntohl",
+    FnSigEmptySet = "sigemptyset", FnSigFillSet = "sigfillset", FnSigAddSet = "sigaddset", FnSigDelSet = "sigdelset",
+    FnSigIsMember = "sigismember",
     FnInetNtop = "inet_ntop", FnInetPton = "inet_pton", FnInetAddr = "inet_addr",
     FnGetaddrinfo = "getaddrinfo", FnFreeaddrinfo = "freeaddrinfo", FnGaiStrerror = "gai_strerror",
     FnIfNametoindex = "if_nametoindex", FnIfIndextoname = "if_indextoname",
@@ -106,6 +108,17 @@ type
     # the calls of processes.nim
     FnFork = "fork", FnWaitpid = "waitpid", FnWait4 = "wait4", FnExecve = "execve",
     FnExecv = "execv", FnExecvp = "execvp", FnExecvpe = "execvpe", FnExecl = "execl", FnExeclp = "execlp",
+    # the ones of spawn.nim
+    FnSpawnAttrInit = "posix_spawnattr_init", FnSpawnAttrDestroy = "posix_spawnattr_destroy",
+    FnSpawnSetFlags = "posix_spawnattr_setflags", FnSpawnGetFlags = "posix_spawnattr_getflags",
+    FnSpawnSetGroup = "posix_spawnattr_setpgroup", FnSpawnGetGroup = "posix_spawnattr_getpgroup",
+    FnSpawnSetMask = "posix_spawnattr_setsigmask", FnSpawnGetMask = "posix_spawnattr_getsigmask",
+    FnSpawnSetDefault = "posix_spawnattr_setsigdefault", FnSpawnGetDefault = "posix_spawnattr_getsigdefault",
+    FnSpawnInit = "posix_spawn_file_actions_init", FnSpawnDestroy = "posix_spawn_file_actions_destroy",
+    FnSpawnClose = "posix_spawn_file_actions_addclose", FnSpawnDup = "posix_spawn_file_actions_adddup2",
+    FnSpawnOpen = "posix_spawn_file_actions_addopen", FnSpawnFolder = "posix_spawn_file_actions_addchdir_np",
+    FnSpawnFolderOf = "posix_spawn_file_actions_addfchdir_np",
+    FnSpawn = "posix_spawn", FnSpawnp = "posix_spawnp",
     FnKill = "kill",
     FnRaise = "raise", FnGetpgid = "getpgid", FnSetpgid = "setpgid", FnSystem = "system",
     # the calls of signals.nim

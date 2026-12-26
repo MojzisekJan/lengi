@@ -1,6 +1,6 @@
 ## Routines and the whole program.
 import std / strutils
-import world, prelude, exprs, stmts, kernels
+import world, prelude, exprs, stmts, kernels, extras
 
 proc newRoutine(name: string; ret: int): Routine =
   Routine(name: name, params: @[], ret: ret, pure: false, raising: false, globals: false, recursive: false,
@@ -199,6 +199,8 @@ proc generate*(seed: uint64; size: int; without: seq[string]): Program =
     else: g.routine globals
   if g.has("kernel"):
     for i in 0 ..< 2 + size div 2: g.kernelRoutine
+  if g.has("library"):
+    for i in 0 ..< 2 + size div 3: g.extraRoutine
   let second = g.outp.len
   g.mainProc globals
   result = Program(base: head & "\n" & g.outp.substr(0, first - 1),

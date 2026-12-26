@@ -381,6 +381,7 @@ proc forUnsigned(op: Op): Op =
 
 proc emitIntegerOp(c: var Lower; op: Op; a, b: Val; ty: Ty; want: int32): Val =
   ## Both operands are converted. A constant goes into the instruction, for that it has to be the second operand.
+  let checked = if c.isC and op in {OpDivS, OpModS}: int16(ty.size) else: 0'i16
   var x = a
   var y = b
   if x.kind == VImm and op in {OpAdd, OpMul, OpAnd, OpOr, OpXor}:
@@ -389,11 +390,11 @@ proc emitIntegerOp(c: var Lower; op: Op; a, b: Val; ty: Ty; want: int32): Val =
   let xr = inReg(c, x)
   if y.kind == VImm:
     result = regVal(target(c, want), ty)
-    emit c, instr(withNumber(op), result.reg, xr, 0'i32, y.imm, uint8(ty.size))
+    emit c, instr(withNumber(op), result.reg, xr, 0'i32, y.imm, uint8(ty.size), checked)
   else:
     let yr = inReg(c, y)
     result = regVal(target(c, want), ty)
-    emit c, instr(op, result.reg, xr, yr, 0'i64, uint8(ty.size))
+    emit c, instr(op, result.reg, xr, yr, 0'i64, uint8(ty.size), checked)
 
 proc arith(c: var Lower; n: Cursor; signedOp: Op; want: int32): Val =
   ## Integers: the operation has 64 bits, the result is cut to the C type of the operation.

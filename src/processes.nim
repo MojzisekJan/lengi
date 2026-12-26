@@ -1,4 +1,4 @@
-## Other processes: fork, waitpid, exec and kill. `fork` copies lengi itself, so the child goes on with a copy of the
+## Other processes: fork, waitpid, exec, posix_spawn and kill. `fork` copies lengi itself, so the child goes on with a copy of the
 ## memory of the program and with the thread that called it. From then on a descriptor may be served by the other
 ## process and time passes for both, so waits take real time, see `forked` in `threads.nim`.
 ##
@@ -8,7 +8,7 @@
 
 import std / os
 from std / posix / posix import CCharArray
-import platform, values, memory, code, cnames, transfer, externs, threads, signals
+import platform, values, memory, code, cnames, transfer, externs, threads, signals, spawn
 
 type
   Shell = object
@@ -22,6 +22,7 @@ type
     childFinding: nil ptr int32     ## shared by all of them, nil before the first one is started
     sharedFile: string              ## with this memory, "" if another process removes it or there is none
     isChild*: bool
+    spawns: Spawns
 
   Restart* = object
     ## How to start lengi with the same program once more, for a program that starts itself.
@@ -69,7 +70,8 @@ proc nameOfShared(): string =
   let value = hostGetenv(name.toCString)
   result = if value == nil: "" else: $cast[cstring](value)
 
-proc initFamily*(): Family = Family(children: @[], shells: @[], childFinding: nil, sharedFile: "", isChild: false)
+proc initFamily*(): Family = Family(children: @[], shells: @[], childFinding: nil, sharedFile: "", isChild: false,
+                                  spawns: initSpawns())
 
 proc sharedMemory(fd, flags: int32): nil ptr int32 =
   let p = hostMmap(nil, 4096'u, ReadWrite, flags, fd, 0)
@@ -239,6 +241,29 @@ proc exec(m: Machine; h: Host; f: CFn; a: Regs; n: int; again: Restart; code: va
              of FnExecvpe: hostExecvpe(data(path), argv, envp)
              else: hostExecve(data(path), argv, envp))
 
+proc spawnProgram(family: var Family; t: var Threads; m: Machine; h: Host; f: CFn; a: Regs; again: Restart;
+                  code: var int): Failure =
+  if sharesMemory(h): return failure(Unsupported, $f & " with memory that is mapped with MAP_SHARED")
+  if hasTimers(t): return failure(Unsupported, $f & " with a timerfd")
+  var path: Buffer = @[]
+  var args, env: seq[Buffer] = @[]
+  result = fetchCString(m, toPointer(a[1]), path)
+  if not result.failed: result = fetchStrings(m, toPointer(a[4]), args)
+  if not result.failed and a[5].bits != 0'u64: result = fetchStrings(m, toPointer(a[5]), env)
+  if result.failed: return
+  if not share(family, again): return failure(Unsupported, "no memory for " & $f)
+  if isLengi(path): args = withLengi(args, again)
+  env.add cString(SharedName & "=" & nameOfShared())
+  var argList = pointers(args)
+  var envList = pointers(env)
+  var pid = 0'i32
+  result = spawn(family.spawns, m, f, toPointer(a[2]), toPointer(a[3]), path, cast[pointer](addr argList[0]),
+                 cast[pointer](addr envList[0]), pid, code)
+  if result.failed or code != 0: return
+  forked t, false
+  family.children.add pid
+  if a[0].bits != 0'u64: result = storeScalar(m.mem, toPointer(a[0]), 4, 4, number(int(pid)))
+
 proc startShell(command: var Buffer): int32 =
   var path = cString("/bin/sh")
   var args = @[cString("sh"), cString("-c"), command]
@@ -289,6 +314,8 @@ proc processCall*(family: var Family; t: var Threads; s: Signals; m: Machine; h:
     result = wait(family, t, m, a, h.elapsed, code, act)
   of FnSystem: result = system(family, t, m, h, a, h.elapsed, code, act, again)
   of FnExecve, FnExecv, FnExecvp, FnExecvpe, FnExecl, FnExeclp: result = exec(m, h, f, a, n, again, code)
+  of FnSpawnAttrInit .. FnSpawnFolderOf: result = spawnObjectCall(family.spawns, m, f, a, code)
+  of FnSpawn, FnSpawnp: result = spawnProgram(family, t, m, h, f, a, again, code)
   of FnKill: result = kill(family, s, int32Of(a[0]), int32Of(a[1]), code)
   of FnRaise: result = kill(family, s, cGetpid(), int32Of(a[0]), code)
   of FnGetpgid: code = int(hostGetpgid(int32Of(a[0])))

@@ -27,6 +27,7 @@ type
     OpMov,          ## a = b
     OpSext8, OpSext16, OpSext32, OpZext8, OpZext16, OpZext32, OpToBool,   ## a = conv b
     OpAdd, OpSub, OpMul, OpAnd, OpOr, OpXor, OpShl, OpShrS, OpShrU, OpDivS, OpDivU, OpModS, OpModU,  ## a = b op c
+                    ## OpDivS and OpModS of C code have the size in x: the smallest integer by -1 is an error there
     OpAddI, OpSubI, OpMulI, OpAndI, OpOrI, OpXorI, OpShlI, OpShrSI, OpShrUI, OpDivSI, OpDivUI, OpModSI, OpModUI,
     OpNot, OpNeg, OpNotBool,
     OpSetEq, OpSetNe, OpSetLtS, OpSetLeS, OpSetLtU, OpSetLeU,   ## a = b op c

@@ -40,6 +40,7 @@ when defined(macosx):
     TerminalSize* = 72
     WindowSize* = 0x40087468'u64
     BytesToRead* = 0x4004667f'u64
+    CloseOnExec* = [0x20006602'u64, 0x20006601'u64]   ## the requests `FIONCLEX` and `FIOCLEX`
     ProcessorNames* = [57'i32, 58'i32]  ## of `sysconf`
 
     MonotonicClock* = 6'i32
@@ -79,6 +80,7 @@ when defined(macosx):
     Restorer* = 0
     ActionSize* = 16                    ## of `struct sigaction`
     MaskSize* = 4
+    SignalSetSize* = 4                  ## of a `sigset_t`
     FlagsAt* = 12
     Inet6* = 30'i32                      ## `AF_INET6`
     NameInInfo* = 24                    ## the place of `ai_canonname` in `struct addrinfo`
@@ -123,6 +125,7 @@ else:
     TerminalSize* = 36
     WindowSize* = 0x5413'u64
     BytesToRead* = 0x541B'u64
+    CloseOnExec* = [0x5450'u64, 0x5451'u64]
     ProcessorNames* = [83'i32, 84'i32]
 
     MonotonicClock* = 1'i32
@@ -158,6 +161,7 @@ else:
     Restorer* = 0x0400_0000             ## glibc sets it for itself
     ActionSize* = 152
     MaskSize* = 8
+    SignalSetSize* = 128
     FlagsAt* = 136
     Inet6* = 10'i32
     NameInInfo* = 32

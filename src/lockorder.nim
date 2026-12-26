@@ -149,13 +149,14 @@ proc give*(o: var LockGraph; me: int; address: uint64): bool {.discardable.} =
   ## False if the thread does not hold the lock.
   drop(o, me, address)
 
-proc giveOther*(o: var LockGraph; address: uint64; waiting: seq[int]) =
+proc giveOther*(o: var LockGraph; address: uint64; waiting: seq[int]): bool =
   ## A lock of the standard library may be released by another thread than the one that took it. The threads that still
-  ## wait for a lock have an entry too, but they come last.
+  ## wait for a lock have an entry too, but they come last. False if no thread has one.
+  result = false
   for thread in 0 ..< o.held.len:
-    if waiting.find(thread) < 0 and drop(o, thread, address): return
+    if waiting.find(thread) < 0 and drop(o, thread, address): return true
   for thread in waiting:
-    if drop(o, thread, address): return
+    if drop(o, thread, address): return true
 
 proc locksOf*(o: LockGraph; thread: int): seq[HeldLock] = o.held[thread]
 

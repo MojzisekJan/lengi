@@ -40,7 +40,7 @@
 
 import std / [syncio, algorithm, cmdline, strutils, os, osproc, dirs, files, paths, envvars, monotimes]
 import platform, values, modules, cfiles, layout, symbols, eval, messages, capture, orders, report, processes, sandbox
-import signals, inputs, trace, fuzz, keephooks, varparams, keeplaws, faults, cprogram
+import signals, inputs, trace, fuzz, keephooks, varparams, keeplaws, faults, cprogram, sourcefiles
 
 const
   # the commits, set by build.sh
@@ -184,7 +184,9 @@ proc compile(source, compiler, options: string; hooks, laws, exclusive: bool; di
   # lengi replaces the procs of either allocator. This one has fewer of them.
   let cmd = quoteShell(compiler) & " c -d:useMimalloc -d:lengi" & options & " --nimcache:" & quoteShell(cache) & " " &
             quoteShell(source) & " > " & quoteShell(log) & " 2>&1"
+  forgetChanged cache
   var code = execShellCmd(cmd)
+  noteSources cache
   if code == 0 and laws:
     var old: seq[OldFile] = @[]
     result = keepLaws(cache, old)
