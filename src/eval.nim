@@ -804,6 +804,9 @@ proc procBehind(vm: Vm; value: Scalar; sig: Sig; id: var int32): Failure =
   id = vm.m.procOfAlloc.getOrDefault(int32(v.prov), -1'i32)
   if id < 0'i32 or vm.m.procs[id].address.address != v.bits:
     return failure(BadCall, "the pointer does not point to a proc", v.prov)
+  if vm.m.procs[id].anySig:
+    vm.m.procs[id].sig = sig
+    vm.m.procs[id].anySig = false
   let problem = checkSignature(sig, vm.m.procs[id].sig)
   if problem.len > 0: return failure(BadCall, vm.m.procs[id].name & ": " & problem)
   result = ok()

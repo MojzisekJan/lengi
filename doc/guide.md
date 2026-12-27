@@ -1418,7 +1418,8 @@ so `lengi nim --leaks --mm:orc -d:release --path:src prog.nim` works. A `config.
 - lengi adds `-d:useMalloc`, so that every block is an allocation of its own, and `-d:lengi`, for `when defined(lengi)`.
 - There are no columns, because the C code only has the lines of the Nim files.
 - C libraries that are linked to the program are not part of it. A call of one is reported as `unsupported`, and so is `dlopen` of a
-  library that the system has, for example for `{.dynlib.}`. C files that the program adds with `{.compile.}` are checked.
+  library that the system has, for example for `{.dynlib.}`. The C library itself can be opened, and `dlsym` finds the functions
+  that lengi has. `std/encodings` works on Linux. C files that the program adds with `{.compile.}` are checked.
 - `--mm:orc`, `--mm:arc`, `--mm:atomicArc` and `--mm:refc` work. With `--mm:refc` the memory manager of Nim gets whole pages and
   divides them itself, so lengi finds an error in a page only if it goes beyond the page, and `--leaks` knows the pages only.
   Use `--mm:orc` to find errors with memory.

@@ -125,7 +125,7 @@ proc newProc*(s: SymId; name: string; decl: Cursor; sig: Sig): Proc =
   Proc(sym: s, name: name, kind: LengProc, fn: -1'i32, sig: sig, decl: decl, ready: false, code: @[], lines: @[],
        positions: @[], spots: @[], inlinedCalls: @[], aggParams: @[], borrowed: @[], slotLo: 0'i32, slotHi: 0'i32,
        tempLo: 0'i32, tempHi: 0'i32, nregs: 0'i32, clearLo: 0'i32, clearHi: 0'i32, address: nilPointer(),
-       noAlloc: false, calleeAt: 0'i32)
+       anySig: false, noAlloc: false, calleeAt: 0'i32)
 
 proc definition*(m: Machine; s: SymId): SymId =
   ## The symbol behind an `importc` that another module of the program exports, else `s`.
@@ -177,6 +177,22 @@ proc procAddress*(m: Machine; id: int32): Pointer =
     p.address = allocate(m.mem, 1, 16, ProcAddr, newSite(m.mem, p.name, posOf(m.prog, p.decl)))
     m.procOfAlloc[int32(p.address.prov)] = id
   result = p.address
+
+proc addressByName*(m: Machine; name: string): Pointer =
+  ## For `dlsym`: the address of a C function that lengi has, or nil.
+  result = nilPointer()
+  for id in 0 ..< m.procs.len:
+    if m.procs[id].kind == ExternProc and m.procs[id].name == name: return procAddress(m, int32(id))
+  let fn = externId(name)
+  if fn < 0'i32: return
+  let p = newProc(NoSymId, name, default(Cursor), Sig(params: @[], ret: voidTy(), varargs: false))
+  p.kind = ExternProc
+  p.fn = fn
+  p.anySig = true
+  p.address = allocate(m.mem, 1, 16, ProcAddr, newSite(m.mem, name, noPos()))
+  m.procOfAlloc[int32(p.address.prov)] = int32(m.procs.len)
+  result = p.address
+  m.procs.add p
 
 proc stringAddress*(m: Machine; s: string): Pointer =
   ## A C string literal. Equal ones share their memory.

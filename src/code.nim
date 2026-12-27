@@ -174,6 +174,7 @@ type
     clearLo*, clearHi*: int32  ## the registers that lose their old value when the proc is called
     kind*: ProcKind
     ready*: bool       ## `code` is made
+    anySig*: bool            ## from `dlsym`, the first call through a pointer decides about `sig`
     noAlloc*: bool     ## has the pragma of this name
     lines*: seq[int32]       ## per instruction, index in `positions`
     calleeAt*: int32         ## for `HeapFreeFrame` the offset of the field

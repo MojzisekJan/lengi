@@ -49,6 +49,8 @@ check "longjmp to a function that has returned", lengi(Folder & "/c/jumps.c x", 
   "101\n8984 630\nstep 11\nlengi: error: bad-call: longjmp to a function that has returned\n" &
   "  at " & Folder & "/c/jumps.c(61, 5) in main\n"
 check "less used functions of the C library", lengi(Folder & "/c/library.c"), "0\n0 32 41 3\n1 0\n1:53 dst 0 CET\n3:00 dst 1 CEST\n0:53 dst 0 UTC\n1:00 dst 0 UTC\n19:53 dst 0 EST\n21:00 dst 1 EDT\nmsync 0\nOne two\n-1 1 0\nOne two\nthree\n8192 1048576 1\n000\n"
+when not defined(macosx):
+  check "iconv and dlsym", lengi(Folder & "/c/iconv.c"), "0\n1 1 4 0 3\n0 0 8: 61 00 e9 00 ac 20 21 00\n0 1\n7 1 0\n"
 check "a struct that only one of two files knows", lengi("--c-file:" & Folder & "/c/unit_a.c " & Folder & "/c/unit_b.c"),
   "0\n4 8 4\n"
 check "functions before and after main", lengi(Folder & "/c/around.c"), "3\n" &
@@ -81,7 +83,7 @@ check "integers of 128 bits", lengi(Folder & "/c/wide.c"), "0\n" &
 when defined(linux):     # headers and functions that other systems do not have
   check "a transparent union", lengi(Folder & "/c/address.c"), "0\n0 0 127.0.0.1 1 16 -1\n"
   check "a file and a library", lengi(Folder & "/c/files.c " & Folder & "/c/files.c", 2),
-    "103\n1 1 5 -1 /dev/tty 1\nlengi: error: unsupported: a call of dlopen for libm.so.6\n"
+    "103\n1 1 5 -1 /dev/tty 1\nlengi: error: unsupported: a call of dlopen for libresolv.so.2\n"
   check "vectors and the functions of emmintrin.h", lengi(Folder & "/c/vectors.c"), "0\n" &
     "integers c28e5510216cd0de\n" &
     "reals a208ddabc29a538a\n" &
@@ -129,6 +131,8 @@ if getEnv("NIM", "").len > 0:
   for seed in 0 .. 2:
     check "the collector of refc", lengi("nim --mm:refc --warnings:off --seed:" & $seed & " " & Folder & "/nim2/collector.nim"),
       "0\n" & "aaa-bbb-ccc-ddd-eee56\ntrue\n2754\n4/1 5/2\ninvalid integer: zz\ntrue\n"
+  when not defined(macosx):
+    check "std/encodings", lengi("nim --leaks --mm:orc " & Folder & "/nim2/encodings.nim"), "0\n16 příliš žluťoučký\n4\ncaught\n"
   for way in ["goto", "setjmp"]:
     check "pages of refc", lengi("nim --mm:refc --exceptions:" & way & " " & Folder & "/nim2/pages.nim"), "0\ncaught\n26 689\n"
   check "an option that nobody knows", lengi("nim --leakz " & Folder & "/nim2/race.nim", 0), "2\n"

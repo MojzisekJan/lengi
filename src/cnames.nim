@@ -77,7 +77,8 @@ type
     FnIfNametoindex = "if_nametoindex", FnIfIndextoname = "if_indextoname",
     FnGetrlimit = "getrlimit", FnSetrlimit = "setrlimit", FnGetrusage = "getrusage",
     FnStatvfs = "statvfs", FnFstatvfs = "fstatvfs", FnGethostname = "gethostname", FnUname = "uname",
-    FnDlopen = "dlopen",
+    FnDlopen = "dlopen", FnDlsym = "dlsym", FnDlclose = "dlclose", FnDlerror = "dlerror",
+    FnIconvOpen = "iconv_open", FnIconv = "iconv", FnIconvClose = "iconv_close",
     # the calls of threads.nim
     FnPthreadCreate = "pthread_create", FnPthreadExit = "pthread_exit", FnPthreadOnce = "pthread_once",
     FnStackWord = "lengi_stack_word", FnIsVariable = "lengi_is_variable",      # see `forCollector` in cfiles.nim
@@ -161,7 +162,7 @@ proc isTimeCall*(id: int32): bool {.inline.} = within(id, FnClockGettime, FnStrf
 proc isFolderCall*(id: int32): bool {.inline.} = within(id, FnOpendir, FnGlobfree)
 proc isMacCall*(id: int32): bool {.inline.} = within(id, FnMachTime, FnExecutablePath)
 proc isStringCall*(id: int32): bool {.inline.} = within(id, FnStrcmp, FnToupper)
-proc isInfoCall*(id: int32): bool {.inline.} = within(id, FnHtons, FnDlopen)
+proc isInfoCall*(id: int32): bool {.inline.} = within(id, FnHtons, FnIconvClose)
 proc isIoCall*(id: int32): bool {.inline.} = within(id, FnEpollCreate, FnTimerGet)
 proc isProcessCall*(id: int32): bool {.inline.} = within(id, FnFork, FnSystem)
 proc isSignalCall*(id: int32): bool {.inline.} = within(id, FnSignal, FnAlarm)
@@ -178,7 +179,7 @@ proc isFileCall*(id: int32): bool {.inline.} =
     id == int32(ord(FnDup)) or id == int32(ord(FnDup2)) or id == int32(ord(FnReadv)) or id == int32(ord(FnWritev))
 
 when defined(macosx):
-  const Missing = [FnFallocate, FnGetdents, FnGetrandom, FnErrno, FnAffinity, FnSyscall, FnPthreadAffinity,
+  const Missing = [FnIconvOpen, FnIconv, FnIconvClose, FnFallocate, FnGetdents, FnGetrandom, FnErrno, FnAffinity, FnSyscall, FnPthreadAffinity,
                    FnSchedAffinity, FnFutex, FnGettid, FnEpollCreate, FnEpollCreate1, FnEpollCtl, FnEpollWait,
                    FnEventFd, FnAccept4, FnPipe2, FnTimerCreate, FnTimerSet, FnTimerGet, FnExecvpe]
 else:
