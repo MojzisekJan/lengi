@@ -49,6 +49,70 @@ check "longjmp to a function that has returned", lengi(Folder & "/c/jumps.c x", 
   "101\n8984 630\nstep 11\nlengi: error: bad-call: longjmp to a function that has returned\n" &
   "  at " & Folder & "/c/jumps.c(61, 5) in main\n"
 check "less used functions of the C library", lengi(Folder & "/c/library.c"), "0\n0 32 41 3\n1 0\n1:53 dst 0 CET\n3:00 dst 1 CEST\n0:53 dst 0 UTC\n1:00 dst 0 UTC\n19:53 dst 0 EST\n21:00 dst 1 EDT\nmsync 0\nOne two\n-1 1 0\nOne two\nthree\n8192 1048576 1\n000\n"
+check "pointers copied in parts", lengi(Folder & "/c/bytes.c"),
+  "0\n" &
+  "1 2\n" &
+  "1 2\n" &
+  "1 2 x\n" &
+  "1 2 1\n" &
+  "7\n"
+check "built-in functions and atomic variables", lengi(Folder & "/c/builtins.c"),
+  "0\n" &
+  "00010 010100\n" &
+  "00011 001110\n" &
+  "01100 110010\n" &
+  "01-101 001110\n" &
+  "10000 000001\n" &
+  "1 2\n" &
+  "3412 78563412 f0debc9a78563412\n" &
+  "45 4950 2\n" &
+  "10\n" &
+  "0 first\n" &
+  "7fc00000 7fc00000 7ff8000000000000\n" &
+  "10 8 8 12 9 25 0 0 25 25 25 0\n" &
+  "7 7 0 8 1 9 8 11 10 1\n" &
+  "5 7 7 5 20 20 1e 11e 10e 10e 1099511627776 20 1\n"
+check "atomic functions of Clang", lengi(Folder & "/c/c11.c"), "0\n3 40 3 0 4 9 4 9 14 12 15 6 7 1\n"
+check "rare parts of C", lengi(Folder & "/c/older.c"),
+  "0\n" &
+  "19 5 42\n" &
+  "2 5 7 8 fixed\n" &
+  "-2 1073741825 24\n" &
+  "int long double text other\n" &
+  "30\n" &
+  "24\n" &
+  "1 9 1\n" &
+  "10 8 12\n" &
+  "16 main\n" &
+  "middle\n" &
+  "ab c 100\n" &
+  "4 8 7\n" &
+  "3\n" &
+  "0 0 0\n" &
+  "wide|   abc|ab    |x 12\n"
+check "locks and threads", lengi(Folder & "/c/locks.c"),
+  "0\n" &
+  "1 1\n" &
+  "42 42\n" &
+  "1\n" &
+  "0 1 1048576 1\n"
+check "rare calls of the C library", lengi(Folder & "/c/calls.c"),
+  "0\n" &
+  "err\n" &
+  "2 0 0\n" &
+  "0 0 640\n" &
+  "7 text 5\n" &
+  "1 0 1\n" &
+  "-1 1\n" &
+  "1 0\n"
+check "destroy of a locked mutex", lengi(Folder & "/c/locks.c d", 1), "101\nlengi: error: bad-call: destroy of a locked mutex\n"
+check "unlock of a read-write lock", lengi(Folder & "/c/locks.c u", 1), "101\nlengi: error: bad-call: unlock of a read-write lock that this thread does not hold\n"
+check "detach", lengi(Folder & "/c/locks.c t", 1), "101\nlengi: error: bad-call: detach of a thread that was already joined or detached\n"
+check "a time that is not set", lengi(Folder & "/c/locks.c n", 1), "101\nlengi: error: uninit-use: the time is not initialised\n"
+check "a writer that waits for a reader", lengi(Folder & "/c/locks.c w", 1), "101\nlengi: error: deadlock: both threads wait\n"
+check "a condition variable that nobody signals", lengi(Folder & "/c/locks.c c", 1), "101\nlengi: error: deadlock: the only thread waits for a condition variable\n"
+check "free of a number", lengi(Folder & "/c/calls.c f", 1), "101\nlengi: error: invalid-free: release of address 4096, which is not a pointer to anything\n"
+check "main is a variable", lengi(Folder & "/c/nomain.c"), "2\nlengi: no function main in the C files\n"
 when not defined(macosx):
   check "iconv and dlsym", lengi(Folder & "/c/iconv.c"), "0\n1 1 4 0 3\n0 0 8: 61 00 e9 00 ac 20 21 00\n0 1\n7 1 0\n"
 check "a struct that only one of two files knows", lengi("--c-file:" & Folder & "/c/unit_a.c " & Folder & "/c/unit_b.c"),

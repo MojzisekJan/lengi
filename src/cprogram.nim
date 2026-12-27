@@ -51,7 +51,7 @@ proc loadCProgram*(p: Program; dir: string): string =
   loadCFiles p, dir
   result = ""
   if p.cProblems.len > 0: return p.cProblems[0]
-  let s = findExport(p, "main")
+  let s = findExportedProc(p, "main")
   if s == NoSymId: result = "no function main in the C files"
   else: setMain p, s
 

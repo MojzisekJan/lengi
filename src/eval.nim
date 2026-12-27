@@ -1590,8 +1590,8 @@ proc runC(vm: var Vm; id: int32; r: Regs; base, n, pc: int; dest: int32): AfterC
     discard stop(vm, pc, f)
     return Fail
   noteEvent pc
+  if vm.frames.len > frames: return Entered   # pthread_once, `dest` can be the register of an argument that it needs again
   if act != Wait and dest >= 0'i32: r[int(dest)] = value
-  if vm.frames.len > frames: return Entered   # pthread_once
   if vm.frames.len > 0: goOnAt vm, pc + 1
   if vm.host.exited:
     noteFailedCheck vm

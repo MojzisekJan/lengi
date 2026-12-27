@@ -1,4 +1,4 @@
-## The built-in functions of GCC: `__builtin_`, `__atomic_` and `__sync_`. Those that are functions of the C library
+## The built-in functions of GCC: `__builtin_`, `__atomic_` and `__sync_`, and `__c11_atomic_` of Clang. Those that are functions of the C library
 ## with another name become calls of these, the others become expressions.
 
 import std / [tables, strutils]
@@ -67,7 +67,7 @@ proc libraryCall(u: CUnit; name: string; args: seq[NodeId]; token: int): NodeId 
   result = u.call(u.nameNode(f, token), args, token)
 
 proc isBuiltin*(name: string): bool =
-  name.startsWith("__builtin_") or name.startsWith("__atomic_") or name.startsWith("__sync_")
+  name.startsWith("__builtin_") or name.startsWith("__atomic_") or name.startsWith("__sync_") or name.startsWith("__c11_atomic_")
 
 proc vaList*(u: CUnit; list: NodeId; token: int): NodeId =
   ## A `va_list` as the address of its record.
@@ -256,6 +256,22 @@ proc vectorCall(u: CUnit; name: string; args: seq[NodeId]; token: int): NodeId =
             else: u.vectorOfName(made)
   result = u.helperCall("lengi_" & name, typ, values, token)
 
+proc isUsualNan(text: string; bits: int): bool =
+  ## The number in the text sets the lowest `bits` of the fraction. macOS has "0x7fc00000" for `NAN`, where all of them are 0.
+  let isHex = text.startsWith("0x") or text.startsWith("0X")
+  var v = 0'u64
+  for i in (if isHex: 2 else: 0) ..< text.len:
+    let c = text[i]
+    let digit = case c
+      of '0'..'9': ord(c) - ord('0')
+      of 'a'..'f': ord(c) - ord('a') + 10
+      of 'A'..'F': ord(c) - ord('A') + 10
+      else: 16
+    let base = if isHex: 16 elif text[0] == '0': 8 else: 10
+    if digit >= base: return false
+    v = v * uint64(base) + uint64(digit)
+  result = (v and ((1'u64 shl uint64(bits)) - 1'u64)) == 0'u64
+
 proc plainBuiltin(u: CUnit; name: string; args: seq[NodeId]; token: int): NodeId =
   ## Those with the prefix `__builtin_`, which `name` does not have.
   result = 0'i32
@@ -277,7 +293,8 @@ proc plainBuiltin(u: CUnit; name: string; args: seq[NodeId]; token: int): NodeId
   of "huge_val", "inf": result = u.infinity(DoubleT, token)
   of "huge_valf", "inff": result = u.infinity(FloatT, token)
   of "nan", "nanf":
-    if args.len == 1 and u.countOf(u.typeOf(args[0])) == 1:      # `""`, no other bits
+    if args.len == 1 and u.nodeKind(args[0]) == TextN and
+        isUsualNan(u.texts[int(u.nodes[int(args[0])].val)], (if name == "nan": 51 else: 22)):
       result = u.realNode(NaN, (if name == "nan": DoubleT else: FloatT), token)
   of "isnanf", "isinff", "isfinitef": result = u.floatTest(name.substr(0, name.len - 2), args[0], token)
   of "alloca": result = u.stackBlock(args[0], token)
@@ -407,6 +424,22 @@ proc atomicCall(u: CUnit; name: string; args: seq[NodeId]; token: int): NodeId =
       let op = operationNamed(if givesNew: first else: name.substr(line + 1))
       if op != NoWord: result = u.combine(op, givesNew, place, args[1], u.orderIn(args, 2, token), token)
 
+proc c11Call(u: CUnit; name: string; args: seq[NodeId]; token: int): NodeId =
+  ## Without the prefix `__c11_atomic_`. The header stdatomic.h of Clang has these.
+  case name
+  of "load", "exchange": result = u.atomicCall(name & "_n", args, token)
+  of "store": result = u.atomicCall("store_n", args, token)
+  of "init": result = u.atomicCall("store_n", @[args[0], args[1]], token)
+  of "compare_exchange_strong", "compare_exchange_weak":
+    result = 0'i32
+    if args.len == 5:
+      let weak = u.numberNode(int64(ord(name == "compare_exchange_weak")), BoolT, token)
+      result = u.atomicCall("compare_exchange_n", @[args[0], args[1], args[2], weak, args[3], args[4]], token)
+  else:
+    let place = if args.len > 0: u.typeOf(u.value(args[0])) else: IntT
+    if u.kindOf(place) == PointerC and u.kindOf(u.elemOf(place)) == PointerC: result = 0'i32     # it counts in elements
+    else: result = u.atomicCall(name, args, token)
+
 proc syncCall(u: CUnit; name: string; args: seq[NodeId]; token: int): NodeId =
   ## Without the prefix `__sync_`.
   result = 0'i32
@@ -441,7 +474,8 @@ proc leastArguments(name: string): int =
     else: 0
   elif name.contains("synchronize") or name.endsWith("_fence"): 0
   elif name.contains("compare_") or name == "__atomic_exchange": 3
-  elif name in ["__sync_lock_release", "__atomic_load_n", "__atomic_clear", "__atomic_test_and_set"] or
+  elif name in ["__sync_lock_release", "__atomic_load_n", "__atomic_clear", "__atomic_test_and_set",
+                "__c11_atomic_load"] or
       name.endsWith("_lock_free"): 1
   else: 2
 
@@ -449,6 +483,7 @@ proc builtinCall*(u: CUnit; name: string; args: seq[NodeId]; token: int): NodeId
   ## 0 for one that is not known.
   if args.len < leastArguments(name): return 0'i32
   if name.startsWith("__atomic_"): result = u.atomicCall(name.substr("__atomic_".len), args, token)
+  elif name.startsWith("__c11_atomic_"): result = u.c11Call(name.substr("__c11_atomic_".len), args, token)
   elif name.startsWith("__sync_"): result = u.syncCall(name.substr("__sync_".len), args, token)
   elif name.startsWith("__builtin_"): result = u.plainBuiltin(name.substr("__builtin_".len), args, token)
   else: result = 0'i32

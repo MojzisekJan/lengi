@@ -100,6 +100,27 @@ proc padded(text: Buffer; spec: Spec): Buffer =
   if left:
     for i in text.len ..< spec.width: result.add uint8(' ')
 
+proc isWide(spec: Spec): bool {.inline.} =
+  ## `%ls` and `%lc`
+  spec.bits == 64 and spec.letter in {'s', 'c'}
+
+proc wideChar(s: Scalar; dest: var uint32): Failure =
+  ## Without `setlocale`, which lengi does not know, the C library writes only these characters.
+  dest = uint32(s.bits and 0xffffffff'u64)
+  result = if dest > 127'u32: failure(Unsupported, "a format string with %ls or %lc and a character above 127") else: ok()
+
+proc fetchWideText(m: Machine; p: Pointer; most: int; dest: var Buffer): Failure =
+  ## An array of `wchar_t` up to its zero, at most `most` characters.
+  dest = @[]
+  result = ok()
+  var s = unset()
+  var c = 0'u32
+  while dest.len < most:
+    result = readPart(m, p + 4 * dest.len, 4, s)
+    if not result.failed: result = wideChar(s, c)
+    if result.failed or c == 0'u32: return
+    dest.add uint8(c)
+
 proc format*(m: Machine; format: Pointer; a: Regs; first, count: int; dest: var Buffer): Failure =
   ## `first` is the first argument behind the format, `count` the number of all.
   var f: Buffer = @[]
@@ -127,7 +148,12 @@ proc format*(m: Machine; format: Pointer; a: Regs; first, count: int; dest: var 
       if spec.letter == 's':
         var text: Buffer = @[]
         let most = if spec.precision >= 0: spec.precision else: high(int)
-        result = fetchText(m, toPointer(s), most, text)
+        result = if isWide(spec): fetchWideText(m, toPointer(s), most, text) else: fetchText(m, toPointer(s), most, text)
         if result.failed: return
         for ch in padded(text, spec): dest.add ch
-      else: addNumber dest, spec, s
+      else:
+        if isWide(spec):
+          var c = 0'u32
+          result = wideChar(s, c)
+          if result.failed: return
+        addNumber dest, spec, s

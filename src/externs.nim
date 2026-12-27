@@ -38,6 +38,8 @@ const
   MapShared = 1
   ProtWrite = 2
 
+const ENOMEM = 12
+
 proc hostWrite(fd: int32; buf: pointer; n: int): int {.importc: "write", header: "<unistd.h>".}
 proc hostRead(fd: int32; buf: pointer; n: int): int {.importc: "read", header: "<unistd.h>".}
 proc hostPread(fd: int32; buf: pointer; n, off: int): int {.importc: "pread", header: "<unistd.h>".}
@@ -199,7 +201,6 @@ proc mapMemory(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure =
   result = ok()
   let badOffset = isFile and offset mod PageSize != 0
   if size <= 0 or badOffset:
-    const ENOMEM = 12
     setErrno m, h, (if size == 0 or badOffset: EINVAL else: ENOMEM)
     return
   if isFile:
@@ -245,6 +246,9 @@ proc syncMemory(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure =
     return
   for map in h.mappings:
     if a[0].bits - map.address.address < uint64(map.size): return writeBack(m, map)
+  if checkRead(m.mem, toPointer(a[0]), 1, 1).failed:
+    setErrno m, h, ENOMEM
+    dest = number(-1)
 
 proc sharesMemory*(h: Host): bool = h.sharesPages or h.mappings.len > 0
 
@@ -361,7 +365,6 @@ proc heapCall(m: Machine; f: CFn; a: Regs; site: Site; dest: var Scalar): Failur
     else: result = heapRealloc(m, p, cast[int](a[1].bits), site, dest)
   of FnAlignedAlloc: result = alignedAlloc(m, a[0].bits, a[1].bits, site, dest)
   of FnMemalign:
-    const ENOMEM = 12
     var p = number(0)
     if a[1].bits < 8'u64 or not isPowerOfTwo(a[1].bits):
       dest = number(EINVAL)
