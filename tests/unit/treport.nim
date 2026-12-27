@@ -42,6 +42,7 @@ proc testKinds() =
     let program = content(if kind == Panic: "tests/unit/programs/first_char.nim"   # only with `lengi fuzz` or --inputs
                           elif kind == BrokenHook: "tests/unit/programs/copy_self.nim"   # only if lengi compiles it
                           elif kind == BrokenLaw: "tests/unit/programs/lost_key.nim"
+                          elif kind == BrokenContract: "tests/unit/programs/steps.nim"
                           elif kind == ChangedParam: "tests/unit/programs/swap_in.nim"
                           else: "tests/bad/readme_" & name.replace("-", "_") & ".nim")
     if kind == Unreachable: continue   # no Nim program is known that ends like this

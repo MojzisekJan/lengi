@@ -57,7 +57,7 @@ const
   Acquire = 2
   Release = 3
   AcqRel = 4
-  SeqCst = 5
+  SeqCst* = 5
 
 proc cCalloc(n, size: int): Heads {.importc: "calloc", header: "<stdlib.h>".}
 proc cFree(p: pointer) {.importc: "free", header: "<stdlib.h>".}
@@ -100,7 +100,6 @@ proc started*(r: var Races; parent, child: int) =
   r.clocks.add c
   r.acquired.add newSeq[uint32](0)
   r.fenced.add newSeq[uint32](0)
-  addThread r.stores
   addThread r.order, parent
   tick r, parent
 
@@ -129,50 +128,75 @@ proc joined*(r: var Races; me, other: int; alone: bool) =
 proc isAcquire(order: int): bool {.inline.} = order in Consume .. Acquire or order in AcqRel .. SeqCst
 proc isRelease(order: int): bool {.inline.} = order in Release .. SeqCst
 
-proc atomicAccess(r: Races; me, order: int): AtomicAccess =
-  AtomicAccess(thread: me, clock: r.clocks[me], seqCst: order == SeqCst)
-
 proc learn(r: var Races; me, order: int; message: Clock) =
   if isAcquire(order): join r.clocks[me], message
   else: join r.acquired[me], message
 
-proc choices*(r: Races; me: int; p: Pointer; width, order: int): int =
-  ## How many values an atomic load can give.
-  choices(r.stores, p.address, width, atomicAccess(r, me, order))
+proc user*(me, order: int; event = 0'i32; since = -1'i32; settled = 0'i32; failOrder = Relaxed;
+           expected = unset(); weak = false): AtomicAccess =
+  AtomicAccess(thread: me, seqCst: order == SeqCst, failSeqCst: failOrder == SeqCst,
+               expected: expected, event: event, since: since, settled: settled, weak: weak)
 
-proc atomicLoad*(r: var Races; me: int; p: Pointer; width, order, back: int; value: var Scalar) =
-  ## Takes the value from `back` stores before the newest one, whose value is already there.
-  var message = r.released.getOrDefault(p.address, newSeq[uint32](0))
-  load r.stores, p.address, width, back, atomicAccess(r, me, order), value, message
-  learn r, me, order, message
+proc places*(r: var Races; p: Pointer; width: int; who: AtomicAccess; use: AtomicUse): int =
+  ## How many choices an atomic operation has, see stores.nim.
+  findPlaces(r.stores, p.address, width, who, use, r.clocks[who.thread])
+
+proc knowsNewest*(r: var Races; me: int; p: Pointer; width: int): bool =
+  knowsNewest(r.stores, p.address, width, r.clocks[me])
+
+proc place*(r: Races; choice: int): int {.inline.} = r.stores.places[choice]
+  ## As steps back from the newest store.
+
+proc hasPlace*(r: Races; back, choices: int): bool =
+  result = false
+  for i in 0 ..< choices: result = result or r.stores.places[i] == back
+
+proc isTaken*(r: var Races; p: Pointer; width, back: int): bool = isTaken(r.stores, p.address, width, back)
+
+proc valueAt*(r: var Races; p: Pointer; width, back: int): Scalar = valueAt(r.stores, p.address, width, back)
+
+proc messageOf(r: var Races; p: Pointer; width, back: int): Clock =
+  messageAt(r.stores, p.address, width, back, r.released.getOrDefault(p.address, newSeq[uint32](0)))
+
+proc keepHistory*(r: var Races; p: Pointer; width: int; old: Scalar) =
+  ## Before the first store to a variable, or the first load with sequential consistency.
+  if isKnown(r.stores, p.address, width): return
+  begin r.stores, p.address, width, old, r.released.getOrDefault(p.address, newSeq[uint32](0))
+
+proc hasHistory(r: var Races; p: Pointer) {.inline.} =
+  ## A later plain write ends it.
+  if int(p.prov) < r.shadows.len: r.shadows[int(p.prov)].synced = true
+
+proc atomicLoad*(r: var Races; me: int; p: Pointer; width, order, back: int; event: int32) =
+  if order == SeqCst: hasHistory r, p
+  noteLoad r.stores, p.address, width, back, user(me, order, event), r.clocks[me]
+  let known = if isAcquire(order): joinMessage(r.stores, p.address, width, back, r.clocks[me])
+              else: joinMessage(r.stores, p.address, width, back, r.acquired[me])
+  if not known: learn r, me, order, r.released.getOrDefault(p.address, newSeq[uint32](0))
   acquire r.order, me, p.address
 
-proc atomicRead*(r: var Races; me: int; p: Pointer; order: int) =
-  ## The read of an update, which always gets the newest value.
-  learn r, me, order, r.released.getOrDefault(p.address, newSeq[uint32](0))
-  acquire r.order, me, p.address
-
-proc beforeStore*(r: var Races; p: Pointer; width: int; old: Scalar) =
-  if not isKnown(r.stores, p.address, width):
-    begin r.stores, p.address, width, old, r.released.getOrDefault(p.address, newSeq[uint32](0))
-
-proc atomicWrite*(r: var Races; me: int; p: Pointer; width, order: int; value: Scalar; update: bool) =
-  ## `update`: it also read the old value, then the clocks of earlier releases stay.
-  release r.order, me, p.address
+proc atomicWrite*(r: var Races; me: int; p: Pointer; width, order, back: int; value: Scalar;
+                  update: bool; event: int32) =
+  ## The store comes `back` steps before the newest one. `update`: it has also read the value there, and then the
+  ## clocks of earlier releases stay.
+  hasHistory r, p
   var c = newSeq[uint32](0)
-  if update: c = r.released.getOrDefault(p.address, c)
+  if update:
+    c = messageOf(r, p, width, back)
+    learn r, me, order, c
+    acquire r.order, me, p.address
+  release r.order, me, p.address
   if isRelease(order): join c, r.clocks[me]
   else: join c, r.fenced[me]
-  if c.len > 0 or r.released.hasKey(p.address): r.released[p.address] = c
-  if int(p.prov) < r.shadows.len: r.shadows[int(p.prov)].synced = true
-  add r.stores, p.address, width, value, atomicAccess(r, me, order), c
+  add r.stores, p.address, width, value, back, user(me, order, event), r.clocks[me], c, update
+  if back == 0 and (c.len > 0 or r.released.hasKey(p.address)): r.released[p.address] = ensureMove(c)
   if isRelease(order): tick r, me
 
-proc fence*(r: var Races; me, order: int) =
+proc fence*(r: var Races; me, order: int; event = 0'i32) =
   if isAcquire(order):
     let c = r.acquired[me]
     join r.clocks[me], c
-  if order == SeqCst: seqCstFence r.stores, me, r.clocks[me]
+  if order == SeqCst: strictFence r.stores, me, r.clocks[me], event
   if isRelease(order):
     let c = r.clocks[me]
     r.fenced[me] = c
@@ -180,7 +204,9 @@ proc fence*(r: var Races; me, order: int) =
 
 proc futexFence*(r: var Races; me: int) =
   ## The kernel orders futex calls like this.
-  if r.active: fence r, me, SeqCst
+  if not r.active: return
+  kernelFence r.stores, r.clocks[me]
+  fence r, me, SeqCst
 
 proc drop(r: var Races; node: int32) =
   r.pool[int(node)].next = r.free

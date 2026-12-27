@@ -4,7 +4,7 @@
 
 import std / [tables, strutils, files, paths, syncio, os]
 import "../compiler/src/lib" / nifcore
-import ctokens, cunit, cparse, ctoleng, clibrary, modules, cheaders
+import values, ctokens, cunit, cparse, ctoleng, clibrary, modules, cheaders
 
 const
   # The headers of the C library declare functions with a special meaning for an optimised or a checked build, and
@@ -16,6 +16,7 @@ const
   # these libraries look only at the processor: stb_image, stb_image_resize, SQLite
   Plain = ["STBI_NO_SIMD", "STBIR_NO_SIMD", "SQLITE_DISABLE_INTRINSIC"]
   LibraryName = "the C library of lengi"
+  ProgramMark* = "(cprogram)"      ## in the build file of a program whose `main` is in a C file
 
 type
   CSource = object
@@ -45,10 +46,11 @@ proc inputOf(build: string; step: int): string =
   result = unescaped(build.substr(first, last - 1))
 
 proc inputs(build, folder: string; root: var string): seq[CSource] =
-  ## The `(do cc ...)` of the build file, without those for the C files that the compiler made in `folder`. `root`
+  ## The `(do cc ...)` of the build file, without those for the C files that the compiler of Nimony made in `folder`. `root`
   ## becomes the folder in which it was called, "" if the build file does not tell.
   result = @[]
   let own = folder.substr(folder.rfind('/') + 1) & "/"
+  let hasOwn = not build.contains(ProgramMark)
   var next = nextStep(build, 0)
   while next >= 0:
     let start = next
@@ -56,7 +58,7 @@ proc inputs(build, folder: string; root: var string): seq[CSource] =
     let path = inputOf(build, start)
     if path.len == 0: continue
     let at = path.rfind(own)
-    let isOwn = at >= 0 and path.rfind('/') == at + own.len - 1
+    let isOwn = hasOwn and at >= 0 and path.rfind('/') == at + own.len - 1
     if isOwn and not path.startsWith("/") and folder.endsWith("/" & path.substr(0, at + own.len - 2)):
       root = folder.substr(0, folder.len - 1 - (at + own.len))
     if isOwn or not path.endsWith(".c") or path.endsWith("/vendor/mimalloc/src/static.c"): continue
@@ -217,6 +219,16 @@ proc cBody*(p: Program; s: SymId): Cursor =
   ## The whole proc for a function of a C file, a nil cursor for any other symbol.
   let f = p.cBodies.getOrDefault(s, CFunction(unit: 0, name: 0'i32))
   if f.unit == 0: default(Cursor) else: translate(p, p.cUnits[f.unit - 1], f.name)
+
+proc definedAt*(p: Program; s: SymId): SrcPos =
+  ## Where the body of a function of a C file begins. The place of its symbol can be an earlier declaration.
+  let f = p.cBodies.getOrDefault(s, CFunction(unit: 0, name: 0'i32))
+  if f.unit == 0: return noPos()
+  let u = p.cUnits[f.unit - 1]
+  let brace = u.names[int(f.name)].body
+  if brace < 0'i32: return noPos()
+  let t = u.w.tokens[int(brace)]
+  result = SrcPos(file: u.w.files[int(t.file)], line: t.line, col: t.col)
 
 proc constructorOf*(p: Program): string =
   ## A function with `__attribute__((constructor))`, "" if there is none.

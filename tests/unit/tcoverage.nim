@@ -56,6 +56,29 @@ lengi: 17 of 22 lines ran, these did not:
   lines_hooks.nim(34)     of 0: echo "none"
   lines_hooks.nim(36)     else: discard
 """
+for option in ["", "--contracts "]:
+  check "calls that the compiler has proven " & option, option & Folder & "lines_split.nim", """
+lengi: 3 of 5 lines ran, these did not:
+  lines_split.nim(7)   never was not called
+  lines_split.nim(11)  echo never(1)
+"""
+check "what is taken for granted", Folder & "lines_granted.nim", """
+lengi: 9 of 14 lines ran, these did not:
+  lines_granted.nim(3)      proc bits(x: float): uint64 = cast[uint64](x)
+  lines_granted.nim(15)     unused was not called
+  lines_granted.nim(20-21)  let q = addr k
+  lines_granted.nim(23)     echo bits(1.5)
+lengi: nothing tested these assumptions, see --contracts:
+  lines_granted.nim(10)  {.assume: n < 10.}
+lengi: these lines with `cast`, `addr` or an index into a pointer did not run:
+  lines_granted.nim(3)  proc bits(x: float): uint64 = cast[uint64](x)
+  lines_granted.nim(15)  result = c[1]
+  lines_granted.nim(20)  let q = addr k
+"""
+check "what is taken for granted, with the contracts tested", "--contracts --format:json " & Folder & "lines_granted.nim", """
+{"note":"contracts","procs":0,"skipped":[]}
+{"kind":"coverage","lines":14,"ran":9,"missed":[{"file":"lines_granted.nim","first":3,"last":3,"uncalled":null},{"file":"lines_granted.nim","first":15,"last":15,"uncalled":"unused"},{"file":"lines_granted.nim","first":20,"last":21,"uncalled":null},{"file":"lines_granted.nim","first":23,"last":23,"uncalled":null}],"untested":[],"unsafe":[{"file":"lines_granted.nim","line":3},{"file":"lines_granted.nim","line":15},{"file":"lines_granted.nim","line":20}]}
+"""
 check "C", Folder & "lines.c", """
 lengi: 9 of 16 lines ran, these did not:
   lines.c(5-7)    never was not called
@@ -69,7 +92,7 @@ lengi: 15 of 18 lines ran, these did not:
   lines_again.nim(24)  except: echo "failed"
 """
 check "JSON", "--format:json " & Folder & "lines_hooks.nim", """
-{"kind":"coverage","lines":22,"ran":17,"missed":[{"file":"lines_hooks.nim","first":15,"last":15,"uncalled":"=copy"},{"file":"lines_hooks.nim","first":20,"last":21,"uncalled":null},{"file":"lines_hooks.nim","first":34,"last":34,"uncalled":null},{"file":"lines_hooks.nim","first":36,"last":36,"uncalled":null}]}
+{"kind":"coverage","lines":22,"ran":17,"missed":[{"file":"lines_hooks.nim","first":15,"last":15,"uncalled":"=copy"},{"file":"lines_hooks.nim","first":20,"last":21,"uncalled":null},{"file":"lines_hooks.nim","first":34,"last":34,"uncalled":null},{"file":"lines_hooks.nim","first":36,"last":36,"uncalled":null}],"untested":[],"unsafe":[]}
 """
 check "lengi test", "test tests/unit/coverage", """
 lengi: 9 of 12 lines ran, these did not:

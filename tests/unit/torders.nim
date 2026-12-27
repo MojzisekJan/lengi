@@ -1,88 +1,14 @@
 ## Tests of --all-orders. Run it in the root folder of the project, after `build.sh`.
 ##
-## The number of orders of the first programs is known from counting by hand. After that random small programs run
+## Without the reduction the number of orders of the first programs is known from counting. A store that is tried at two
+## places among the stores to its variable doubles it. After that random small programs run
 ## twice, with the reduction and as all orders one by one, and must have the same results. An argument is the number of
 ## random programs, a second one the number of the first.
 
-import std / [syncio, os, envvars, strutils, algorithm, cmdline, dirs, paths]
-
-const
-  Work = "nimcache/torders"
-  Program = "tests/unit/programs/orders.nim"
-  Every = "--max-switches:1000000"
+import std / [syncio, os, strutils, algorithm, cmdline]
+import runorders
 
 {.feature: "assumeSync".}
-
-var errors = 0
-
-type Result = object
-  code: int
-  lines: seq[string]     ## of lengi, on stderr
-  text: string
-
-proc contents(file: string): string =
-  result = ""
-  try: result = readFile(file)
-  except: discard
-
-proc start(options, arguments: string): Result =
-  let command = "bin/lengi --color:never " & options & " " & arguments & " >" & Work & "/out 2>" & Work &
-    "/err </dev/null"
-  result = Result(code: execShellCmd(command), lines: @[], text: "")
-  try:
-    result.text = readFile(Work & "/err")
-    for line in splitLines(result.text):
-      if line.startsWith("lengi: "): result.lines.add line.substr(7)
-  except: discard
-
-var target = ""    ## the folder with the Leng files of `Program`
-
-proc prepare() =
-  let nimony = quoteShell(getEnv("NIMONY", "compiler/bin/nimony"))
-  discard execShellCmd("rm -rf " & Work & "/c; mkdir -p " & Work)
-  if execShellCmd(nimony & " c -d:useMimalloc --nimcache:" & Work & " " & Program & " >" & Work & "/log 2>&1") != 0:
-    quit "torders: cannot compile " & Program
-  try:
-    for kind, path in walkDir(paths.path(Work & "/c")):
-      if kind == pcDir and fileExists($path & "/" & splitFile($path).name & ".c.nif"): target = $path
-  except: discard
-
-proc scripts(threads: openArray[string]): string =
-  result = target
-  for t in threads: result.add " " & quoteShell(t)
-
-proc check(what, got, expected: string) =
-  if got != expected:
-    inc errors
-    stderr.write "torders: " & what & ": got\n" & got & "\nexpected\n" & expected & "\n"
-
-proc count(r: Result): string =
-  ## "all 6" from the last line.
-  result = ""
-  for line in r.lines:
-    if line.contains("order") and line.contains("tried"):
-      result = if line.startsWith("the only order"): "1"
-               elif line.startsWith("all "): split(line, ' ')[1]
-               else: "not all"
-
-proc outcomes(r: Result): seq[string] =
-  ## What the program printed or the kind of the error, each once.
-  result = @[]
-  var i = 0
-  let lines = splitLines(r.text)
-  while i < lines.len:
-    let at = lines[i].find(" --order:")
-    if lines[i].startsWith("lengi: ") and at >= 0 and lines[i].contains(", for example"):
-      var text = lines[i].substr(lines[i].find(": ", at) + 2)
-      let isError = text.startsWith("lengi: error: ")
-      if isError: text = "error"
-      inc i
-      while i < lines.len and not lines[i].startsWith("lengi: "):
-        if not isError and lines[i].len > 0: text.add " | " & lines[i]
-        inc i
-      if result.find(text) < 0: result.add text
-    else: inc i
-  sort result
 
 proc compare(threads: openArray[string]): bool =
   ## False when the program has too many orders for the comparison.
@@ -129,22 +55,22 @@ proc known() =
   known "one step each", ["n", "n"], 1, interleavings(1, 1), ""
   known "two steps each", ["nn", "nn"], 1, interleavings(2, 2), ""
   known "three steps each", ["nnn", "nnn"], 1, interleavings(3, 3), ""
-  known "two stores", ["sxr1", "sxr2"], 2, interleavings(1, 1), "exit code 0 |   1000\nexit code 0 |   2000"
-  known "two stores between other steps", ["nsxr1n", "nsxr2n"], 2, interleavings(3, 3), ""
-  known "a store and a load, no older value", ["sxs1", "lxs"], 2, interleavings(1, 1), ""
-  known "a store and a relaxed load", ["sxr1", "lxr"], 3, 0, ""
+  known "two stores", ["sxr1", "sxr2"], 2, 2 * interleavings(1, 1), "exit code 0 |   1000\nexit code 0 |   2000"
+  known "two stores between other steps", ["nsxr1n", "nsxr2n"], 3, 2 * interleavings(3, 3), ""
+  known "a store and a load", ["sxs1", "lxs"], 2, 0, ""
+  known "a store and a relaxed load", ["sxr1", "lxr"], 2, 0, ""
   known "two critical sections", ["(q)", "(q)"], 2, 0, "exit code 0 |   0002"
   known "three critical sections", ["(q)", "(q)", "(q)"], 6, 0, "exit code 0 |    0003"
-  known "store buffering, sequentially consistent", ["sxs1lys", "sys1lxs"], 3, interleavings(2, 2),
+  known "store buffering, sequentially consistent", ["sxs1lys", "sys1lxs"], 5, 0,
     "exit code 0 | 0 1 1100\nexit code 0 | 1 0 1100\nexit code 0 | 1 1 1100"
-  known "store buffering, relaxed", ["sxr1lyr", "syr1lxr"], 8, 0,
+  known "store buffering, relaxed", ["sxr1lyr", "syr1lxr"], 6, 0,
     "exit code 0 | 0 0 1100\nexit code 0 | 0 1 1100\nexit code 0 | 1 0 1100\nexit code 0 | 1 1 1100"
   known "message passing", ["sxr1sya1", "lyalxr"], 0, 0,
     "exit code 0 |  00 1100\nexit code 0 |  01 1100\nexit code 0 |  11 1100"
   known "message passing, relaxed", ["sxr1syr1", "lyrlxr"], 0, 0,
     "exit code 0 |  00 1100\nexit code 0 |  01 1100\nexit code 0 |  10 1100\nexit code 0 |  11 1100"
-  known "lost update", ["lxssxs1", "lxssxs1"], 6, interleavings(2, 2), ""
-  known "lost update, relaxed", ["lxrsxr1", "lxrsxr1"], 6, 0, ""
+  known "lost update", ["lxssxs1", "lxssxs1"], 6, 0, ""
+  known "lost update, relaxed", ["lxrsxr1", "lxrsxr1"], 4, 0, ""
   known "an error hides the rest of a thread", ["sxr1ky0", "nnsys1"], 0, 0, "error\nexit code 0 |   1100"
   known "atomic update", ["axr1", "axr1"], 2, 0, "exit code 0 | 0 1 2000\nexit code 0 | 1 0 2000"
 
@@ -182,11 +108,13 @@ proc limits() =
   check "an order that fails", $found.code, "101"
   let order = split(split(found.text, "--order:")[^1], '\n')[0]
   let again = start("--order:" & order, failing)
-  check "the same order again", $again.code & again.text, "101" & found.text.substr(found.text.find('\n') + 1)
+  const List = "lengi: the usual order of the threads"
+  check "the switches of an order", $again.text.contains(List), "true"
+  check "the same order again", $again.code & split(again.text, List)[0], "101" & found.text.substr(found.text.find('\n') + 1)
   let json = start("--all-orders --format:json", failing)
   check "the order in JSON", $json.text.contains("\"order\":\"" & order & "\""), "true"
   let jsonAgain = start("--format:json --order:" & order, failing)
-  check "the same report in JSON", $jsonAgain.code & jsonAgain.text,
+  check "the same report in JSON", $jsonAgain.code & split(jsonAgain.text, "{\"note\":\"switches\"")[0],
     "101" & json.text.substr(json.text.find('\n') + 1)
   check "--costs", startOf(start("--all-orders --costs", many)),
     "2 --costs cannot be used with --all-orders, use it with --order for one of them"
@@ -250,11 +178,10 @@ proc argument(i, default: int): int =
     try: result = parseInt(paramStr(i))
     except: discard
 
-prepare()
+prepare "torders"
 known()
 bounded()
 handOver()
 limits()
 randomPrograms(argument(2, 1), argument(1, 30))
-echo "torders: ", errors, " errors"
-if errors > 0: quit 1
+finish()

@@ -720,7 +720,7 @@ check "a run with a failure that waits for ever",
 check "failures and seeds", message("bin/lengi --fail-allocs --many-seeds:2 " & Fails),
   "2 lengi: --fail-allocs and --fail-calls cannot be used with --many-seeds, --inputs, --costs, --track or fuzz"
 check "failures and all orders", message("bin/lengi --fail-alloc:1 --all-orders " & Fails),
-  "2 lengi: a call that fails cannot be combined with --hooks, --laws, --all-orders or --order"
+  "2 lengi: a call that fails cannot be combined with --hooks, --laws, --contracts, --all-orders or --order"
 check "a failure and the search for one", message("bin/lengi --fail-alloc:1 --fail-allocs " & Fails),
   "2 lengi: --fail-allocs and --fail-calls choose the call that fails, leave out the option for one call"
 check "allocation 0", message("bin/lengi --fail-alloc:0 " & Fails),

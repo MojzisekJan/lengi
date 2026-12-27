@@ -3,7 +3,7 @@
 
 import std / [tables, sets, strutils]
 import platform, values, memory, modules, layout, code, symbols, emitter, expressions, peephole, partial, cfiles
-import hookcheck, lawcheck, exclusive
+import hookcheck, lawcheck, contracts, exclusive
 
 proc stmt(c: var Lower; n: Cursor)
 
@@ -389,9 +389,13 @@ proc caseStmt(c: var Lower; n: Cursor) =
   here c, past
   discard c.breaks.pop()
 
+proc callEnds(c: var Lower) =
+  if c.m.countsCalls: emit c, OpCount, -1'i32, -1'i32, -1'i32, int64(ord(ProcEnds))
+
 proc returnStmt(c: var Lower; n: Cursor) =
   let x = sub(n)
   if not x.hasMore or x.kind == DotToken:
+    callEnds c
     emit c, OpRet, 0'i32, -1'i32, 0'i32
     return
   let ty = c.p.sig.ret
@@ -399,19 +403,25 @@ proc returnStmt(c: var Lower; n: Cursor) =
     let y = unpar(x)
     if y.exprKind == CallC:
       discard call(c, sub(y), memVal(c.retReg, 0'i64, ty, ty.align), Anywhere)
+      callEnds c
       emit c, OpRet, 0'i32, -1'i32, 0'i32
     else:
       let v = expr(c, y)
       if v.kind == VMem:
-        emit c, instr(OpRetAgg, 0'i32, addressReg(c, v), c.retReg, int64(ty.size), smallAlign(v), 0'i16)
+        let reg = addressReg(c, v)
+        callEnds c
+        emit c, instr(OpRetAgg, 0'i32, reg, c.retReg, int64(ty.size), smallAlign(v), 0'i16)
       elif not isBad(v): unsupported c, "result value"
   else:
     let v = convert(c, expr(c, x), ty)
     at c, n
-    if ty.kind == TVoid: emit c, OpRet, 0'i32, -1'i32, 0'i32
+    if ty.kind == TVoid:
+      callEnds c
+      emit c, OpRet, 0'i32, -1'i32, 0'i32
     elif not isBad(v):
       let reg = inReg(c, v)
       if c.triesLock: emit c, OpLock, reg, 0'i32, 0'i32, int64(ord(LockTried))
+      callEnds c
       emit c, OpRet, 0'i32, reg, 0'i32
 
 proc simpleStmt(c: var Lower; n: Cursor) =
@@ -625,16 +635,28 @@ proc prepare*(m: Machine; id: int32) =
   if tested >= 0: emit c, OpTestHooks, 0'i32, 0'i32, 0'i32, int64(tested)
   let law = lawToCheck(m, p)
   if law >= 0: emit c, OpTestLaws, 0'i32, 0'i32, 0'i32, int64(law)
+  if m.contracts.on:
+    case noteContract(m.contracts, m.prog.pool.symString(p.sym))
+    of NoRole: discard
+    of IsBroken: emit c, OpBroken, 0'i32, 0'i32, 0'i32
+    of IsCompared: emit c, OpCompared, 0'i32, 0'i32, 0'i32
+    of IsChosen:
+      let yes = tempFor(c, p.sig.ret).reg
+      emit c, OpConst, yes, 0'i32, 0'i32, 1'i64
+      emit c, OpRet, 0'i32, yes, 0'i32
   if comparesStrings(m, p): emit c, instr(OpTraced, 0'i32, 0'i32, 1'i32, 0'i64, uint8(ord(OpNop)))
   if m.countsRefs:
     let op = countOp(m, p)
     emit c, OpCount, -1'i32, (if op == CallBegins: -1'i32 else: 0'i32), -1'i32, int64(ord(op))
+  if m.countsCalls: emit c, OpCount, -1'i32, -1'i32, -1'i32, int64(ord(ProcBegins))
   if d.body.kind == DotToken: unsupported c, "proc without a body: " & p.name
   else: stmt c, d.body
   c.node = start
   c.user = start
   c.nodeIdx = -1'i32
-  if p.sig.ret.kind == TVoid: emit c, OpRet, 0'i32, -1'i32, 0'i32
+  if p.sig.ret.kind == TVoid:
+    callEnds c
+    emit c, OpRet, 0'i32, -1'i32, 0'i32
   else: emit c, OpNoReturn, 0'i32, 0'i32, 0'i32
   finish c
   improve m, p

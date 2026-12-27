@@ -386,8 +386,12 @@ proc test(r: Runner; p: Program): Outcome {.raises.} =
     if result.kind != Pass: return
   if r.native: return outcome(Pass)
   let leaks = if p.error == "leak": " --leaks " else: " "
-  let run = execute(r, quoteShell(r.lengi) & p.lengiArgs & leaks & quoteShell(folder), cwd, r.timeout, r.memory,
-                    input)
+  let needsSource = p.lengiArgs.contains("--contracts")
+  let target = if needsSource: "--nimony:" & quoteShell(r.compiler & "/bin/nimony") & p.compileArgs & " " &
+                                 quoteShell($absolutePath(path(p.path)))
+               else: quoteShell(folder)
+  let run = execute(r, quoteShell(r.lengi) & p.lengiArgs & leaks & target, cwd,
+                    r.timeout + (if needsSource: r.compileTimeout else: 0.0), r.memory, input)
   if run.timeout: result = outcome(Timeout, "more than " & $r.timeout & " s")
   elif run.signal != 0:
     result = outcome(Crash, "lengi died with signal " & $run.signal & ", " & lastLines(run.err))

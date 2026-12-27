@@ -94,7 +94,7 @@ proc main() =
   let compiler = " --nimony:" & quoteShell(getEnv("NIMONY", "compiler/bin/nimony")) & " "
   let orders = shell("bin/lengi --sandbox --all-orders" & compiler & "tests/good/orders_cond.nim")
   check "all orders", $(orders.startsWith("0\n") and
-    orders.contains("lengi: all 14 orders of the threads were tried")), "true"
+    orders.contains("lengi: all 16 orders of the threads were tried")), "true"
   let failing = shell("bin/lengi --sandbox --all-orders" & compiler & "tests/bad/orders_held_lock.nim")
   check "an order that fails", $(failing.startsWith("101\nlengi: order ") and failing.contains("held-lock")), "true"
   let tested = shell("mkdir -p " & Folder & "/orders && cp tests/bad/orders_held_lock.nim " &

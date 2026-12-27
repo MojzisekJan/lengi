@@ -1,10 +1,10 @@
 {.feature: "assumeSync".}
-# Runs small threads for tests/unit/torders.nim. Every argument is one thread, its steps are words of letters:
+# Runs small threads for tests/unit/torders.nim and tmodel.nim. Every argument is one thread, its steps are words of letters:
 #   l V O      load the variable V (x y z) with the memory order O: r relaxed, a acquire or release, s sequentially
-#              consistent
+#              consistent, for updates also q acquire and b both, acquire and release
 #   s V O N    store the number N        e V O N   exchange        a V O N   add
 #   c V O M N  compare-exchange from M to N              w V O M N   the weak one
-#   f          fence                     n         a step on a variable of its own
+#   f          fence        h O   the same with the order O                     n         a step on a variable of its own
 #   ( and )    acquire and release a lock, t and u: the same with tryAcquire, u does nothing without the lock
 #   W S B      wait for a condition under the lock, signal, broadcast
 #   g V N      wait in a loop until V has the number N
@@ -29,6 +29,8 @@ proc orderOf(c: char; stores: bool): MemoryOrder =
   case c
   of 'r': moRelaxed
   of 'a': (if stores: moRelease else: moAcquire)
+  of 'q': moAcquire
+  of 'b': (if stores: moAcquireRelease else: moAcquire)
   else: moSequentiallyConsistent
 
 proc number(c: char): int = ord(c) - ord('0')
@@ -64,6 +66,9 @@ proc run(arg: pointer) {.nimcall.} =
       got.add $expected
       i += 4
     of 'f': atomicFence moSequentiallyConsistent
+    of 'h':
+      atomicFence orderOf(s[i+1], true)
+      i += 1
     of 'n': atomicStore own[me], i, moRelaxed
     of '(': acquire guard
     of ')': release guard

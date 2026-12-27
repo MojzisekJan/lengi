@@ -31,10 +31,12 @@ another is not reported. The program is stopped at the first error, and the repo
 | [`deadlock`](#deadlock) | all threads wait for something that only another waiting thread can do |
 | [`lock-order`](#lock-order) | threads acquire the same locks in different orders, which can end in a deadlock |
 | [`held-lock`](#held-lock) | a thread ends without releasing a lock |
+| [`lost-update`](#lost-update) | a thread writes a value that it computed from an old one, and another thread wrote in between, only with `--lost-updates` |
 | [`unfinished-thread`](#unfinished-thread) | the program ends before a thread that it created |
 | [`leak`](#leak) | at the end the program cannot reach a heap block that was not freed, only with `--leaks` |
 | [`broken-hook`](#broken-hook) | the hooks `=destroy`, `=wasMoved`, `=dup`, `=copy` and `=sink` of a type do not fit together, only with `--hooks` |
 | [`broken-law`](#broken-law) | `==`, `hash`, `<` or a proc that compares for a sort contradicts itself, only with `--laws` |
+| [`broken-contract`](#broken-contract) | a clause of `requires`, `ensures`, `assume`, `assert` or `invariant` is false, only with `--contracts` |
 | [`changed-param`](#changed-param) | while a call runs, the location of a parameter is changed without the parameter, only with `--exclusive` |
 | [`no-alloc`](#no-alloc) | a proc with the pragma `noAlloc`, or a proc that it calls, allocates on the heap |
 | [`panic`](#panic) | an input leads to a failed check of the program, only with `--inputs` and `lengi fuzz` |
@@ -47,6 +49,7 @@ lengi [options] prog.nim [args]
 lengi [options] DIR [args]
 lengi test [options] FOLDER
 lengi fuzz [options] prog.nim [args]
+lengi same [options] old.nim new.nim [args]
 ```
 
 A `.nim` file is compiled first. The compiled files are written to `nimcache/lengi/` in the current folder. `DIR` is a folder with the `*.c.nif`
@@ -80,9 +83,9 @@ tests/tparser.nim: ok
 
 Such a program does not fail and its output is not shown. It fails when the report of this kind does not come any more, so
 the line has to be removed once the error is corrected. No report is hidden in a run without `test`. `known leak` counts only
-with `--leaks`, `known broken-hook` only with `--hooks` and `known broken-law` only with `--laws`.
+with `--leaks`, `known broken-hook` only with `--hooks`, `known broken-law` only with `--laws` and `known broken-contract` only with `--contracts`.
 
-`lengi fuzz` makes up inputs for a program, see [Inputs](#inputs).
+`lengi fuzz` makes up inputs for a program, see [Inputs](#inputs). `lengi same` compares [two versions](#two-versions) of a program.
 
 | Option | Meaning |
 |---|---|
@@ -92,19 +95,26 @@ with `--leaks`, `known broken-hook` only with `--hooks` and `known broken-law` o
 | `--track:N` | print the [history](#history-of-a-block) of heap block N |
 | `--track:N+OFFSET`, `--track:NAME` | print [who wrote](#who-wrote-a-value) these bytes of heap block N, or this variable, last |
 | `--costs` | print the [costs of the heap blocks](#costs-of-heap-blocks) by source line at the end |
-| `--coverage` | print [which lines did not run](#lines-that-did-not-run) |
+| `--growth` | print the procs whose steps [grow faster than their input](#growth-of-the-steps) |
+| `--budget`, `--budget:accept` | with `lengi test`: compare what the programs cost with [stored numbers](#costs-as-a-test), or store them |
+| `--coverage` | print [which lines did not run](#lines-that-did-not-run), and what the program takes for granted |
 | `--hooks` | [test the lifetime hooks](#lifetime-hooks) that the program defines |
 | `--laws` | [test the comparisons](#comparisons) that the program defines: `==`, `hash`, `<`, `<=` and the procs given to a sort |
+| `--contracts` | [test the contracts](#contracts) of the program: `requires`, `ensures`, `assume`, `assert` and `invariant` |
+| `--weak-contracts` | show which wrong results [an `ensures` does not notice](#weak-contracts) |
 | `--exclusive` | report changes of the [location of a parameter](#parameters-with-a-second-name) that are not made through it |
+| `--lost-updates` | report an update under a lock that ignores the write of another thread, see [`lost-update`](#lost-update) |
 | `--array-bounds` | report an access that goes beyond an [array in an object](#arrays-in-objects) but stays in the same block |
 | `--seed:N` | use another order of the threads and other addresses, default 0 |
 | `--many-seeds:N` | try the seeds 0 to N - 1, then show the first run that fails, or the last one. `--seed` is ignored |
 | `--all-orders`, `--all-orders:SECONDS` | try every order of the threads that can make a difference, see [All orders](#all-orders). Default limit: 60 seconds, 0: no limit |
 | `--max-switches:N` | with `--all-orders`: every order with at most N switches away from a thread that could go on |
 | `--outcomes` | with `--all-orders`: do not stop at an error, show each different result once |
-| `--order:TEXT` | repeat one order of `--all-orders` |
+| `--order:TEXT` | repeat one order of `--all-orders` and list its switches |
+| `--shortest`, `--shortest:SECONDS` | with `--many-seeds` or `--all-orders`: find the few [switches that an error needs](#the-switches-that-an-error-needs). Default limit: 60 seconds, 0: no limit |
+| `--switches:TEXT` | with the same `--seed`: repeat the switches that `--shortest` has found |
 | `--inputs:PATH` | run the program once for each file in the folder PATH, see [Inputs](#inputs) |
-| `--time:N`, `--runs:N` | stop `lengi fuzz`, `--fail-allocs` or `--fail-calls` after N seconds, default 60, or after N runs |
+| `--time:N`, `--runs:N` | stop `lengi fuzz`, `--fail-allocs`, `--fail-calls` or `--weak-contracts` after N seconds, default 60, or after N runs |
 | `--max-steps:N` | stop after N calls and jumps backwards, default 0: no limit |
 | `--max-heap:N` | `malloc` returns nil when the program needs more than N megabytes, default 0: no limit. `-d:nimMaxHeap=N` does the same |
 | `--fail-allocs`, `--fail-calls` | run the program once for each allocation or file call that can fail, see [Failing calls](#failing-calls) |
@@ -735,6 +745,82 @@ program, and only if no thread released the lock. If another thread waits for it
 [`deadlock`](#deadlock) and names the thread that ended with the lock. A lock whose memory was freed is not reported, and neither
 is one that the main thread holds at the end of the program.
 
+### lost-update
+
+Only with `--lost-updates`. Every access is under the lock here, so this is no data race. But the lock is released between the
+read and the write:
+
+```nim
+{.feature: "assumeSync".}
+import std / [syncio, rawthreads, locks]
+
+var
+  gate: Lock
+  total = 0
+
+proc direct() =
+  acquire gate
+  let old = total
+  release gate
+  acquire gate
+  total = old + 1
+  release gate
+
+proc work(arg: pointer) {.nimcall.} =
+  for k in 1..30: direct()
+
+proc main() {.raises.} =
+  initLock gate
+  var a, b: RawThread
+  create a, work, nil
+  create b, work, nil
+  join a
+  join b
+
+try: main()
+except: echo "no thread"
+```
+
+```
+$ lengi --lost-updates counter.nim
+lengi: error: lost-update: 8-byte write of global total of 8 bytes loses the write by thread 2, the value comes from an older one
+  at counter.nim(13, 9)
+   13 |   total = old + 1
+      |         ^
+  called from counter.nim(17, 19) in work
+  called from std/rawthreads.nim(355, 5) in threadProcWrapper
+  the write by thread 2 was at counter.nim(13, 9)
+   13 |   total = old + 1
+      |         ^
+  thread 1 had read the old value at counter.nim(10, 13)
+   10 |   let old = total
+      |             ^
+  allocated at counter.nim(6, 3)
+    6 |   total = 0
+      |   ^
+  in thread 1, created at counter.nim(22, 3)
+  this run had --seed:0
+  help: compute the new value while the lock is held. Or read the variable again after the lock was taken, and begin again if it has changed.
+```
+
+A report needs all of the following:
+
+- One thread read a number or a pointer under a lock and later writes it under the same lock, which it has released in between.
+- Another thread wrote it under this lock after the read. Another seed can show what this one does not.
+- The new value was computed from the old one. lengi follows it through local variables, arithmetic, parameters and results
+  of procs.
+- The writing thread has not read the variable again since it took the lock. A program that computes without the lock, then
+  looks whether the variable has changed and begins again if so, is correct.
+- The place was not chosen anew. If an index or a pointer that leads to it has changed, as with the top of a stack, the
+  store puts a new value there.
+
+These cases are not found: a value that was kept in memory, for example in an object or a `seq`, on its way. A write that only
+depends on a condition, such as `if old == 0`. Strings, sequences and whole objects. A lock that `wait` of a condition variable
+releases. Read-write locks.
+
+A program can lose an update on purpose, if the value is only a hint. Such a report is right, but the program needs no change.
+For this reason the check has an option of its own.
+
 ### unfinished-thread
 
 The main thread returns while another thread runs or waits. The end of the process stops that thread at an arbitrary point, so
@@ -1016,6 +1102,37 @@ lengi: error: broken-law: a == b is true, but hash(a) and hash(b) are different
 The first line says which law is broken, and `a` and `b` are the values that break it. The place after each value is where the
 program compared or hashed it. Here `hashIgnoreCase(h.name)` corrects the error.
 
+### broken-contract
+
+This kind is reported only with `--contracts`, see [Contracts](#contracts). The loop below is meant to print 0 and 100. The next value
+does not fit into an `int8`, so it becomes -56 and the loop goes on. The iterator promises with `ensures` that its values are between
+the two bounds:
+
+```nim
+import std/syncio
+
+for i in countup(0'i8, 120'i8, 100): echo i
+```
+
+```
+$ lengi --contracts steps.nim
+0
+100
+lengi: error: broken-contract: countup breaks its ensures: a <= result and result <= b
+  at steps.nim(3, 17) in the top level of steps.nim
+    3 | for i in countup(0'i8, 120'i8, 100): echo i
+      |                 ^
+    inlined from std/system/iterators.nim(88, 5)
+  a is 0
+  result is -56
+  b is 120
+  help: the proc promises this to all callers, and the compiler removes checks in the callers because of it. Correct the proc or the clause of ensures.
+```
+
+Below the place are the values in the clause: its variables, then the values of `old` and the sides of a comparison if the program has to
+compute them. A false `ensures` is an error of the proc, so the report begins there. A false `requires` is an error of the caller. The
+report begins at the call and has the place of the clause at the end.
+
 ### changed-param
 
 This kind is reported only with `--exclusive`, see [Parameters with a second name](#parameters-with-a-second-name). The program
@@ -1236,20 +1353,21 @@ What is different in C code:
 - Signed overflow is no error, because Nimony compiles C files with `-fwrapv`.
 - If a proc is declared with `importc` and its parameters or its result have another size than in the C file, the call is reported as
   `bad-call`. The names of the types are not compared.
-- All atomic operations use the strictest memory order. An error that only a weaker order allows is not found.
+- An atomic operation uses the memory order that its arguments name. Operators on `_Atomic` variables and the `__sync`
+  functions are sequentially consistent.
 - The types of variable arguments are not checked. `va_arg` or a format of `printf` that names another type than the argument has
   gives a wrong value and no report. Only a missing argument is reported.
 - A write to a local variable that is declared `const` is not reported, only one to a global or static constant.
 - A report of an uninitialised value can be about bits that the program never uses. If code shifts an uninitialised byte into a
   larger number and masks it later, the shift is already reported.
 - In a line with macros the column can be wrong, the line is right.
-- `qsort`, `bsearch`, `frexp`, `ldexp`, `modf`, `fmin` and `fmax` work in programs with C code only. Memory from `alloca` counts
-  as a heap block that is freed at the end of the function.
+- `qsort`, `bsearch`, `frexp`, `ldexp`, `modf`, `fmin`, `fmax` and `pthread_barrier_wait` work in programs with C code only.
+  Memory from `alloca` counts as a heap block that is freed at the end of the function.
 - Not supported are `long double` except for constants that are converted to another type at once, `__int128`, decimal and complex
-  numbers, operations on vector types, inline assembly, functions in functions, `setjmp`, functions with the attributes
-  `constructor`, `destructor`, `weak`, `alias` and `cleanup`, structs with an array of variable length inside, arithmetic with bit
-  fields of more than 32 bits, `sizeof` and `_Generic` of a value from a narrow bit field, `__builtin_add_overflow` and its relatives
-  with some mixtures of types, and `emit` inside of a proc or with Nim symbols. Assembly outside of functions is ignored.
+  numbers, operations on vector types, inline assembly except for `cpuid`, functions in functions, `setjmp`, functions with the
+  attributes `constructor`, `destructor`, `weak`, `alias` and `cleanup`, structs with an array of variable length inside,
+  arithmetic with bit fields of more than 32 bits, `sizeof` and `_Generic` of a value from a narrow bit field, and `emit` inside
+  of a proc or with Nim symbols. Assembly outside of functions is ignored.
 - A few rules differ between C compilers. lengi follows GCC: the values of `s.bits++` and `({ s.bits; })` with a narrow bit field `bits` are of
   type `int`. With Clang they keep the type of the field.
 
@@ -1262,7 +1380,7 @@ as `-DNAME` or `-IDIR` to the preprocessor, and the variable `CC` names the C co
 lengi --leaks --c-file:list.c --c-option:-Iinclude main.c input.txt
 ```
 
-What the list above says about C code holds here too. `--hooks`, `--laws` and `--exclusive` are for Nimony only.
+What the list above says about C code holds here too. `--hooks`, `--laws`, `--contracts` and `--exclusive` are for Nimony only.
 
 ### Programs in Nim 2
 
@@ -1299,9 +1417,15 @@ so `lengi nim --leaks --mm:orc -d:release --path:src prog.nim` works. A `config.
 
 - lengi adds `-d:useMalloc`, so that every block is an allocation of its own, and `-d:lengi`, for `when defined(lengi)`.
 - There are no columns, because the C code only has the lines of the Nim files.
-- C libraries that are linked to the program are not part of it. A call of one is reported as `unsupported`. C files that the program
-  adds with `{.compile.}` are checked.
-- `lengi test`, `--hooks`, `--laws` and `--exclusive` are for Nimony only.
+- C libraries that are linked to the program are not part of it. A call of one is reported as `unsupported`, and so is `dlopen` of a
+  library that the system has, for example for `{.dynlib.}`. C files that the program adds with `{.compile.}` are checked.
+- `--mm:orc`, `--mm:arc` and `--mm:atomicArc` work. `--mm:refc` is not supported, because its collector calls `setjmp` and
+  searches the stack of the processor.
+- With `--mm:arc`, refs that refer to each other are reported as leaks by `--leaks`.
+- Code with vector instructions works only if it also has a plain version for processors without them: `cpuid` says that there are
+  none. Code that calls functions of `emmintrin.h` without asking is not supported, and `__int128` is not either.
+- `lengi DIR` takes C files that were made before, where `DIR.final.build.nif` beside the folder names them, as in `nimcache/lengi`.
+- `lengi test`, `--hooks`, `--laws`, `--contracts` and `--exclusive` are for Nimony only.
 
 ## Failed checks
 
@@ -1631,11 +1755,24 @@ lengi: 3 of 6 lines ran, these did not:
 `--many-seeds` puts all its runs together, and processes that the program makes with `fork` or by a new start of itself are part of
 the run. With `--format:json` the list is one object of the kind `coverage`.
 
+After it come two shorter lists, if there is something for them. They name what the program takes for granted, 20 lines each at most:
+
+```
+lengi: nothing tested these assumptions, see --contracts:
+  cells.nim(14)  {.assume: n < 10.}
+lengi: these lines with `cast`, `addr` or an index into a pointer did not run:
+  cells.nim(24)  let q = addr k
+```
+
+The compiler believes an `assume` without a test. The first list is empty with `--contracts`, which tests those that run. The second one has the
+lines that lengi could not check because they did not run, and where the compiler does not help either. Both are for programs in Nimony
+that lengi compiles itself, and in JSON they are the lists `untested` and `unsafe`.
+
 - A line is one that has the start of a statement. It counts as run as soon as one statement on it has run, also in only one
   instance of a generic proc. So `if n > 9: stop()` in one line counts as run when only the condition has run.
 - The standard library is left out, and so are templates and macros that are not used. In Nim 2 the compiler also leaves out procs
   that are not used, in Nimony and C they are listed.
-- `--coverage` cannot be used with `--inputs`, `--fail-allocs`, `--fail-calls`, `--hooks`, `--all-orders`, `--order` or `lengi fuzz`.
+- `--coverage` cannot be used with `--weak-contracts`, `--inputs`, `--fail-allocs`, `--fail-calls`, `--hooks`, `--all-orders`, `--order` or `lengi fuzz`.
 
 ## Costs of heap blocks
 
@@ -1783,6 +1920,127 @@ compiler can avoid it. Some pairs are not found: a reference that a proc returns
 that is read from memory twice. `GC_ref` and `GC_unref` never cancel. For a program that was compiled with a cycle collector,
 `--mm:orc` or `--mm:yrc`, the changes are not shown.
 
+### Costs as a test
+
+`lengi test --budget tests` runs the programs `tests/t*.nim` as usual and also fails if one of them costs more than the file
+`tests/costs.txt` allows. The file is made with `--budget:accept`:
+
+```
+$ lengi test --budget:accept tests
+tests/titems.nim: ok, stored
+tests/tparser.nim: ok, stored
+2 programs: 2 ok, 0 failed, 0 unsupported
+```
+
+It belongs into the repository, so a change of the costs is seen in the diff of the change that causes it:
+
+```
+compiler: 0.6.5 [linux; amd64]
+allowed more: blocks 0 %, bytes 0 %, copied 0 %, needless 0 %, steps 5 %
+
+titems.nim: blocks 34, bytes 2538, copied 1377, needless 0, steps 830
+  blocks 29, bytes 2360, copied 1368 | titems.nim | for i in 1 .. 20: items.add Item(id: i, values: @[i, i + 1])
+  blocks 3, bytes 168 | std/syncio.nim
+  steps 540 | titems.nim | proc total
+```
+
+`blocks`, `bytes`, `copied` and `needless` are the sums of the columns of `--costs`. `steps` are the calls and jumps backwards that
+`--max-steps` counts. Only the line with the name of the program is compared. The lines below it are the ten source
+lines with the most bytes and the five procs with the most steps. They are there for the message:
+
+```
+$ lengi test --budget tests
+tests/titems.nim: costs more
+  blocks 34 -> 94, bytes 2538 -> 3498, copied 1377 -> 2337, needless 0 -> 60, steps 830 -> 1190
+  titems.nim(11)  let it = items[i]
+                    blocks 0 -> 60, bytes 0 -> 960, copied 0 -> 960, needless 0 -> 60
+  titems.nim(7)   proc total
+                    steps 540 -> 900
+tests/tparser.nim: ok
+2 programs: 1 ok, 1 failed, 0 unsupported
+```
+
+If the change is intended, `--budget:accept` stores the new numbers and prints what has changed. A program that fails keeps its
+old numbers. Without `--budget` nothing is counted and the file is not read.
+
+- The line `allowed more` can be edited, `--budget:accept` keeps it. At first, five percent more steps are allowed and nothing more
+  of the rest, because a small change of the code or of the library often changes the steps.
+- A program that costs less passes. A line at the end says so, since the old numbers would allow it to get worse again.
+- A program that is not in the file fails, or a new test would never get a limit.
+- A program with threads repeats its numbers, because the threads take turns in the same order in every run. Numbers that
+  depend on random data do not repeat. `--budget:accept` runs each program twice and writes `varies` in
+  place of a number that differs. Such a number is not compared. `varies` can also be written by hand, and stays. A
+  program that costs more is run a second time too, and the lower numbers count.
+- Numbers that depend on the folder, a variable of the environment, the date or a file differ from machine to machine without
+  a difference between two runs. `varies` has to be written by hand then.
+- Another version of the compiler or of its library, or another system, can lead to other numbers. The file names the compiler that made
+  it, and `lengi test` says so if a program costs more with another one. Then the numbers have to be accepted again. The allocator makes no
+  difference for the blocks, since lengi replaces it, and `lengi test` always compiles with `-d:useMimalloc`.
+- Another version of lengi may count the steps in another way.
+- Only the first process of a program is counted.
+- Options that run a program several times or change its code, such as `--many-seeds`, `--hooks` and `--contracts`, cannot be used with
+  `--budget`. A `-d:` option can change the numbers, so it has to be the same as with `--budget:accept`.
+
+With `--format:json` the message is one object of the kind `budget` on stderr. `costs` has the old and the new number of each count
+that is above its limit, and `places` the lines.
+
+### Growth of the steps
+
+A proc with two nested loops is fast enough for the ten items of a test and not for the ten thousand of a user. `--growth` compares
+the calls of each proc in one run and prints the procs whose steps grow clearly faster than their input:
+
+```nim
+import std/syncio
+
+proc hasTwice(s: seq[int]): bool =
+  result = false
+  for i in 0 ..< s.len:
+    for j in 0 ..< i:
+      if s[i] == s[j]: result = true
+
+proc joined(words: seq[string]): string =
+  result = ""
+  for w in words: result = result & w
+
+for n in [5, 10, 20, 40, 60, 80, 100, 120]:
+  var numbers: seq[int] = @[]
+  var words: seq[string] = @[]
+  for i in 0 ..< n:
+    numbers.add 7 * i
+    words.add "a word with number " & $i
+  echo hasTwice(numbers), " ", joined(words).len
+```
+
+```
+$ lengi --growth twice.nim
+false 100
+...
+false 2530
+lengi: procs whose steps grow faster than their input, of 3 procs, 2 had calls with enough different inputs
+   growth    calls   small input -> steps    largest input -> steps  proc
+      n^2        8            7          10           122        7140  hasTwice at twice.nim(3), called from twice.nim(19)
+      n^2        8           61         172          1441       40394  joined at twice.nim(9), called from twice.nim(19)
+```
+
+`growth` is the power that fits best, in steps of one half. The next two pairs are the average of the calls with the least input, and the call
+with the most. The last place is the one from which that call was made.
+
+- The input of a call is the number of memory cells of 8 bytes that it reads and has not written itself, together with
+  the procs it calls. So it is known for a list, a tree or a text without a hint. What comes from a file or a socket counts too. A
+  number that is passed as an argument is not memory: for `proc primes(n: int)` nothing can be said.
+- The steps are calls and jumps backwards, and one more for each cell that a copy of a block moves. That is why
+  `result = result & w` in a loop is found.
+- `n log n` is not printed.
+- A proc is only judged if its calls have at least six clearly different inputs, the largest one at least four times the
+  smallest one, and at least 1000 steps in the largest call. The first line says for how many procs this was so. A test for `--growth`
+  should therefore call the code with inputs such as 10, 20, 40, 80, 160 and 320.
+- If the steps of a proc come from one call of another proc in the table, only the other one is printed.
+- A proc that the compiler puts into its caller counts as a part of it, `{.noinline.}` prevents that. Procs of the standard library
+  are a part of their caller as well.
+- The result describes this run. Sorted or repeated values can hide a growth that other values would show.
+
+With `--format:json` the table is one object of the kind `growth`. It has the pairs of input and steps as `small` and `large`.
+
 ## Lifetime hooks
 
 A type with a custom `=destroy` follows rules that the compiler does not check. A mistake often stays hidden, because the program
@@ -1878,7 +2136,94 @@ The compiler inlines small procs. With `--laws` it is therefore started twice, i
 between so that these procs stay. If a folder with Leng files is given instead of a `.nim` file, lengi tests only the calls that are
 left there, and it needs the files `*.s.nif` two folders above.
 
-`--laws` cannot be used with `--exclusive`, `--costs`, `--track`, `--inputs`, `--all-orders`, `--order` or `lengi fuzz`.
+`--laws` cannot be used with `--contracts`, `--exclusive`, `--costs`, `--track`, `--inputs`, `--all-orders`, `--order` or `lengi fuzz`.
+
+## Contracts
+
+The compiler proves a part of the contracts. It takes the rest for granted: every `assume`, what `{.feature: "externalProofs".}` leaves to other
+tools, and contracts of C functions. It removes checks because of them, so a false clause can lead to a wrong access somewhere else.
+`--contracts` tests the clauses with the values of the run:
+
+```
+lengi --contracts prog.nim
+```
+
+| Clause | When it is tested |
+|---|---|
+| `requires` | before each call, at the start of the loop for an iterator |
+| `ensures` | after each call that returns, for an iterator before each `yield` |
+| `assume`, `assert`, `invariant` as a statement | where it is |
+
+The first false clause ends the program with the report [`broken-contract`](#broken-contract). At the end of the run lengi prints how many procs
+with contracts were tested, and which clauses were not.
+
+A few rules:
+
+- `old(x)` is the value before the call. In `ensures` a `var` or `out` parameter has its value after the call. All other parameters cannot
+  change in the proc
+- a call that ends with an error has no result, so `ensures` is not tested for it. `defer` and `finally` run before the test
+- a clause is a part of the program. If it calls a proc that writes a file or changes a variable, this happens. A clause without an end
+  is stopped by `--max-steps`
+- calls in a clause are not tested themselves, so a clause can use the proc that it belongs to
+- the contracts of the standard library are tested in the calls that the program makes. Its calls of itself are not
+
+Not tested are:
+
+- a clause that has statements or calls a proc with a `var` parameter. The end of the run lists them
+- procs of the standard library that the program calls through a variable, and iterators there that are not generic
+- the contracts of an anonymous proc
+- calls that do not happen in the run
+
+For the tests the compiler is started twice, in a folder of its own, and lengi writes them into its files in between. A program needs more
+time with them, above all in loops over a seq, because `s[i]` has a contract too. If the compiler fails on the changed files, lengi
+compiles the program without the tests and says so.
+
+`--contracts` cannot be used with `--hooks`, `--laws`, `--exclusive`, `--costs`, `--growth`, `--budget`, `--track`, or the options that let
+calls fail, such as `--fail-allocs`. It works with `lengi fuzz` and `--inputs`, which look for an input that breaks a contract, and with
+`lengi same`, where a contract that only one version breaks is a difference.
+
+### Weak contracts
+
+An `ensures` can be true and still say little. `--weak-contracts` runs the program again and again. In each run one proc with an `ensures`
+returns a wrong result at every call, and lengi shows the wrong results that nothing noticed:
+
+```nim
+import std/syncio
+{.feature: "externalProofs".}
+
+proc largest(s: seq[int]): int {.requires: s.len > 0, ensures: result >= s[0].} =
+  result = s[0]
+  for x in items(s):
+    if x > result: result = x
+
+echo largest(@[3, 9, 4])
+```
+
+```
+$ lengi --weak-contracts largest.nim
+9
+lengi: no `ensures` and no later error noticed these wrong results:
+  largest at largest.nim(4, 55): one less, s[0]
+lengi: tried 3 wrong results: 1 noticed by `ensures`, 0 by a later error, 2 not noticed, 0 without a difference
+```
+
+`largest` may return the first element, or 8 instead of 9. An `assert` or a test that compares the result would notice it.
+
+| Type | Wrong results |
+|---|---|
+| numbers, `char`, enums, `string` | the first value of the type, such as `0` or `""` |
+| `bool` | `false` and `true` |
+| integers | one less |
+| all of these, and a seq of them | each parameter of the same type, and the first element of a parameter that is a seq or an openArray of it |
+| `var` parameters of these types | the value before the call |
+
+A wrong result counts as noticed if an `ensures` is false, if lengi reports an error, or if the program ends with another exit code or does not
+end. It is without a difference if the proc gives the same value in all calls of the run anyway. Procs that the run does not call are not tried, and
+neither are iterators and procs of the standard library. The output of the first run is shown, that of the others is not. The exit code is that of
+the first run.
+
+`--runs:N` limits the number of runs, default 1000, and `--time:N` the seconds, default 60. The option includes `--contracts`. In addition to
+what is said there, it cannot be used with `lengi test`, `lengi fuzz`, `--inputs`, `--many-seeds`, `--coverage`, `--all-orders` or `--order`.
 
 ## Parameters with a second name
 
@@ -1920,7 +2265,7 @@ between so that procs with such parameters stay calls. The folder with the Leng 
 If it is given instead of a `.nim` file, it must still be in the folder where the compiler made it, and calls that are
 inlined there are missed. If the compiler fails on the changed files, lengi compiles the program without the change and says so.
 
-`--exclusive` cannot be used with `--hooks`, `--laws`, `--costs`, `--track`, `--inputs`, `--all-orders`, `--order` or `lengi fuzz`.
+`--exclusive` cannot be used with `--hooks`, `--laws`, `--contracts`, `--costs`, `--track`, `--inputs`, `--all-orders`, `--order` or `lengi fuzz`.
 
 ## Arrays in objects
 
@@ -1995,6 +2340,58 @@ that failed.
 The clock is simulated. `sleep` does not wait. When all threads sleep, the time advances to the first wake-up. After `fork` or
 while a handler for a signal is installed, waits take real time, see [Limits](#limits).
 
+### Weak memory orders
+
+A processor and the C compiler may move accesses, so a thread can see an old value of an atomic variable after another thread
+has stored a new one. lengi keeps the last 16 stores of each atomic variable, and the seed chooses
+
+- which of them a load gives, among those that the memory order allows,
+- whether a store, an update such as `atomicFetchAdd` or a compare-exchange takes a place before stores that are already there.
+  Then two threads can each have the last word on another variable, although neither order of their stores explains that. An
+  update never gets between another update and the store that it has read,
+- whether a compare-exchange sees an older value and fails for that reason,
+- whether `atomicCompareExchangeWeak` fails without a reason. One in eight does.
+
+All memory orders are supported, for the operations and for fences: relaxed, acquire, release, both, and sequentially consistent.
+`moConsume` counts as acquire. The rules are those of C++20. Only updates continue the sequence that an acquire can use to see the work
+before an older release, a later relaxed store of the same thread ends it.
+
+```nim
+{.feature: "assumeSync".}
+import std / [syncio, rawthreads, atomics]
+
+var
+  number = 7
+  message: nil ptr int
+  ready: bool
+
+proc send(arg: pointer) {.nimcall.} =
+  atomicStore message, addr number, moRelaxed
+  atomicStore ready, true, moRelaxed        # needs moRelease
+
+proc receive(arg: pointer) {.nimcall.} =
+  if atomicLoad(ready, moRelaxed):          # needs moAcquire
+    echo cast[ptr int](atomicLoad(message, moRelaxed))[]
+```
+
+With some seeds `receive` sees `ready` and still the old `message`, and lengi reports a `null-access`. On x86-64 the compiled
+program can work for years and then fail on ARM.
+
+Every result that lengi shows is allowed in C++20. These allowed results do not appear:
+
+- A load never gives a value that is stored later. So two threads that each load what the other one stores afterwards cannot
+  both see the new value. ARM processors can do that.
+- Values that are more than 15 stores old.
+- All sequentially consistent operations have one order, and here it also agrees with every order that comes from acquire and
+  release. C++20 allows rare exceptions, which exist on POWER processors.
+- A variable that is accessed with different sizes loses its history.
+- Two futex calls order everything before the first and after the second, as the kernel does.
+- With seeds, a sequentially consistent operation sees every store that was made before a time in which all threads waited or
+  slept. So a flag that is set during a `sleep` of another thread is seen after it. `--all-orders` has no such limit.
+
+A fence with sequential consistency does not make plain accesses safe. Two threads need a load that sees a store for that,
+so a program that relies on two such fences alone gets a `data-race` report.
+
 ### All orders
 
 Seeds find an error only by luck. `--all-orders` tries every order in which the threads can meet. It is for small programs
@@ -2003,7 +2400,7 @@ seed finds at once. So try some seeds first.
 
 ```
 $ lengi --all-orders cond.nim
-lengi: all 14 orders of the threads were tried without an error
+lengi: all 16 orders of the threads were tried without an error
 ```
 
 `all` in the last line means that no order gives an error, within the limits below and for the same input. If the search was
@@ -2013,8 +2410,8 @@ repeated with the option that the first line names. The text belongs to this pro
 Orders that differ only in steps that do not affect each other are the same order. Steps that count are atomic operations,
 locks, condition variables, futexes and the start and end of threads. Ordinary reads and writes do not count, because two
 that conflict without a lock between them are a data race, and every order shows that. The following results are tried as
-well: older values of atomic loads, which thread a signal wakes, the end of a `sleep` or of a wait with a time limit at any
-moment, and one failure without a reason of each weak compare-exchange in the code. So two accesses that only a `sleep`
+well: older values of atomic loads and the other choices of [weak memory orders](#weak-memory-orders), which thread a
+signal wakes, the end of a `sleep` or of a wait with a time limit at any moment, and one failure without a reason of each weak compare-exchange in the code. So two accesses that only a `sleep`
 keeps apart are reported as a data race, also if no seed shows it. A thread that waits in a loop and changes nothing stands
 still until a value that it has read changes. `acquire` and `release` of a `Lock` are one step each. How the library
 implements them is not checked.
@@ -2023,7 +2420,6 @@ Not covered are
 
 - processors that move a load behind a later store of the same thread,
 - a wait for a condition variable or a futex that ends without a reason. Only the end of a time limit is tried,
-- a compare-exchange that fails because it sees an older value. It always sees the newest one,
 - values that are more than 15 stores old. The output says so if that happened,
 - other data from files, sockets, the clock or a random number generator. The output names what the program used,
 - what threads of the library, such as those of the thread pool, do after the end of the program,
@@ -2044,6 +2440,63 @@ The number of orders grows quickly with the number of steps, so use it with two 
 that is still too much, `--max-switches:2` tries all orders with at most two switches away from a thread that could go on. It
 is no proof for the other orders, and the output names the limit. With a limit no order is
 left out as equal to another one, so it can take longer than the search without a limit.
+
+### The switches that an error needs
+
+A run that fails can have thousands of switches between threads, and most of them have nothing to do with the error.
+`--shortest` leaves out as many as it can and lists the others:
+
+```nim
+{.feature: "assumeSync".}
+import std / [syncio, rawthreads, atomics]
+
+var total: int
+
+proc count(arg: pointer) {.nimcall.} =
+  for _ in 1..60:
+    let old = atomicLoad(total)
+    atomicStore total, old + 1
+
+proc main() {.raises.} =
+  var a, b: RawThread
+  create a, count, nil
+  create b, count, nil
+  join a
+  join b
+  if total != 120: quit "an update is lost"
+
+try: main()
+except: echo "no thread"
+```
+
+```
+$ lengi --many-seeds:100 --shortest count.nim
+lengi: seed 0 fails
+lengi: the error needs 1 choice of 28, repeat with --seed:0 --switches:1.23a2
+an update is lost
+lengi: the order of the threads, choices have a number:
+       the main thread waits at count.nim(15, 3), thread 1 goes on
+    1. thread 1 stops before count.nim(9, 17), thread 2 goes on
+         atomicStore total, old + 1
+       thread 2 has ended, thread 1 goes on
+       thread 1 has ended, the main thread goes on
+```
+
+Without a choice a thread runs until it waits, ends or calls `cpuRelax` or `sched_yield`, then the next one goes on. A load
+gives the newest value, and a weak compare-exchange does not fail without a reason. The lines with a number are the places where
+the run has to leave this course. The other lines are switches that happen by themselves. They are left out if there are more
+than 40.
+
+The run that failed is repeated with all of its choices, then with fewer of them as long as the same error comes at the same
+place. A run with an exit code other than 0 needs the same exit code. At the end no single choice can be left out. Another way
+to the error with fewer choices is still possible. If several ways are found, switches are preferred to old values.
+
+The search ends after 1000 runs or 60 seconds, and then the first line says `or fewer`. If the time is long enough, the result
+is the same each time. `--switches` belongs to this program, this input, this seed and this version of lengi. It works together
+with `--costs`, `--track` and `--leaks`. After `--all-orders` the option is `--order`.
+
+If a program depends on something else, such as real time or data from a socket, the same choices may not lead to the error again.
+Then lengi says so and shows the first report.
 
 ## Sandbox
 
@@ -2184,6 +2637,43 @@ The following limits apply:
 - The start of the program up to the first call that others can notice, such as reading or writing, runs only once. Every run
   goes on from there.
 
+## Two versions
+
+After a change that should only make a program faster, `lengi same` looks for an input for which the old and the new version do not
+do the same:
+
+```
+$ lengi same old.nim new.nim
+lengi: the outputs differ in line 1
+  old.nim  "2"
+  new.nim  "1"
+lengi: found after 39 runs in 0.1 s, 148 branches
+lengi: input: ",", saved as new-2dac1cd6.input
+lengi: repeat with: lengi same --runs:1 --sandbox old.nim new.nim < new-2dac1cd6.input
+```
+
+Both programs get the same arguments and the same input. The first input is the stdin of lengi, unless that is a
+terminal or empty. The files of `--inputs:PATH` follow, and then inputs that are made up as by [`lengi fuzz`](#inputs), with the
+same limits. An input is changed further if it leads one of the two programs to something new. The first input that shows a difference is made as
+short as possible and saved.
+
+A difference is another text on stdout, another exit code, or an error, a leak or a failed check that lengi reports for only one of them. Two reports of the
+same kind are no difference, even at different places. The exit code of lengi is 101 if there is a difference, and 0 otherwise.
+
+- `lengi same --runs:1 old.nim new.nim < example` compares only this input. The options `--time:N`, `--runs:N`, `--inputs:PATH` and `--seed:N`
+  and the argument `@@` mean the same as for `lengi fuzz`.
+- If neither program reads stdin, the search ends after a few inputs.
+- stderr is not compared, nor are files that the programs write. In the sandbox the files are gone afterwards.
+- The new version may take ten times as many steps as the old one before it counts as an endless loop.
+- A program whose output depends on random numbers cannot be compared. lengi notices that when the old version writes
+  something else in a second run with the input that was found.
+- Two versions of one proc can be compared with a small program for each, which reads values from stdin, calls the proc and
+  prints the result.
+- An option such as `-d:NAME` holds for both programs. Two programs that need different options can be compiled before, and
+  `lengi same` gets the folders with their Leng files.
+- Programs in C work too, and with `lengi nim same` programs in Nim 2.
+- Linux only.
+
 ## Failing calls
 
 The code for a full memory or a broken file rarely runs in a test, so its errors stay. `--fail-allocs` runs the
@@ -2266,7 +2756,7 @@ The following limits apply:
 - Changes to files are made in every run. The input is read once and passed to every run.
 - Of a place with many calls only the first and the last fail. An error that only the fifth of ten calls shows is
   missed.
-- The options cannot be combined with `--many-seeds`, `--all-orders`, `--order`, `--hooks`, `--laws`, `--inputs`, `--costs`,
+- The options cannot be combined with `--many-seeds`, `--all-orders`, `--order`, `--hooks`, `--laws`, `--contracts`, `--inputs`, `--costs`,
   `--track` or `fuzz`.
 - The standard library does not check every allocation of its own, so a program that uses `std/json` or opens a
   file gets reports whose place is in the library.
@@ -2354,16 +2844,22 @@ A `leak` that stands for several of the same origin has their number as `count`.
 `broken-law` has the proc in `stack` and its values in `steps`, each with the place where the program compared or hashed it. For
 `==` and `hash` that do not fit together the first step is the place of `==`.
 
+`lost-update` has `conflict`, the write that is lost, and in `steps` where the thread had read the old value.
+
 `data-race` has `conflict`, the earlier access of the other thread, with `access`, `file`, `line` and `col`. `changed-param` has it for the
 write that did not go through the parameter, if its place is known, and `steps` for the calls that led there.
 
-If the program has several threads, `thread` is the number of the one with the error, `seed` is the seed of the run, and `created`
-is the place where the thread was created, except for the main thread. With `--all-orders`, `order` is the text for `--order`. In
-a process made by `fork`, `forked` is the place of that call.
+`broken-contract` has `values`, a list of texts such as `x is 5`.
 
-Seven other messages are objects too. They have `note` instead of `kind`, because they are no errors:
+If the program has several threads, `thread` is the number of the one with the error, `seed` is the seed of the run, and `created`
+is the place where the thread was created, except for the main thread. With `--all-orders`, `order` is the text for `--order`, and
+with `--switches`, `switches` is the text of that option. In a process made by `fork`, `forked` is the place of that call.
+
+Ten other messages are objects too. They have `note` instead of `kind`, because they are no errors:
 
 - `failed-check` and `stopped` have `message`, `stack`, `omitted`, and `threads`, `thread`, `seed`, `created` and `forked` as above.
+- `switches`, after a run with `--shortest`, `--switches` or `--order`, has `steps`. Each has `text`, `chosen`, which is false for
+  a switch that happened by itself, and `file`, `line` and `col` if the place is known. `waits` is the number of the latter.
 - `intended-leaks` has the number of `blocks` and their `bytes`.
 - `leaks-at-stop` follows the leaks of a program that was stopped: blocks that are still referred to are not listed.
 - `no-alloc-unchecked` has `procs`, the names of the procs with the pragma `noAlloc` that did not run as procs of their own.
@@ -2371,6 +2867,10 @@ Seven other messages are objects too. They have `note` instead of `kind`, becaus
   the number of those with a heap block or a file to release, and `skipped`, why a test did not end, or an empty text.
 - `laws`, the end of a run with `--laws`, has `tests`. Each has `procs`, their names, `type`, `values`, the number of tested values,
   and `skipped` as above.
+- `contracts`, the end of a run with `--contracts`, has `procs`, the number of tested procs, and `skipped`, the clauses that were not tested.
+  Each has `file`, `line` and `reason`.
+- `weak-contracts` has `missed`, the wrong results that were not noticed, each with `proc`, `result`, `file` and `line`, and the numbers `tried`,
+  `ensures`, `failed`, `same` and `left`: noticed by `ensures`, noticed by a later error, without a difference, not tried.
 
 All other messages of lengi, such as the result of `--many-seeds`, are lines that begin with `lengi:`. An
 event of `--track` has further lines with `  called from` below it. All of them go to stderr too, like everything the program
@@ -2422,9 +2922,8 @@ reports use the names and lines of the Nim source, and a run with threads can be
   reported as `unsupported`.
 - Threads take turns on one processor. An error that depends on their order is found only if a seed leads to it, unless
   `--all-orders` can try them all. The same
-  holds for an atomic load that sees an older value, as real processors allow.
-- Two sequentially consistent fences, or two futex calls, order everything before the first and after the second, also for
-  plain accesses. This is stricter than the rules of C and can hide a data race.
+  holds for an atomic load that sees an older value, see [Weak memory orders](#weak-memory-orders).
+- Two futex calls order everything before the first and after the second, also for plain accesses. This can hide a data race.
 - A read from a socket counts as if it could see everything that was written to any socket before. This can hide a data race.
   Each pipe and file is treated on its own, except on macOS.
 - Memory that belongs to the C library, such as the result of `localtime` and `gmtime`, is left out of the search for data races.
@@ -2484,10 +2983,17 @@ nimony c -d:useMimalloc -r tests/unit/treport.nim
 nimony c -d:useMimalloc -r tests/unit/tcommand.nim
 nimony c -d:useMimalloc -r tests/unit/tcache.nim
 nimony c -d:useMimalloc -r tests/unit/tcoverage.nim
+nimony c -d:useMimalloc -r tests/unit/tbudget.nim
+nimony c -d:useMimalloc -r tests/unit/tgrowth.nim
+nimony c -d:useMimalloc -r tests/unit/tsame.nim
+nimony c -d:useMimalloc -r tests/unit/tcontracts.nim
 nimony c -d:useMimalloc -r tests/unit/tcprogram.nim
 nimony c -d:useMimalloc -r tests/unit/torders.nim
+nimony c -d:useMimalloc -r tests/unit/tmodel.nim
+nimony c -d:useMimalloc -r tests/unit/tshortest.nim
 nimony c -d:useMimalloc -r tests/unit/tsandbox.nim
 nimony c -d:useMimalloc -r tests/unit/tinputs.nim
 ```
 
 `tcprogram.nim` tests programs in C, and programs in Nim 2 if the variable `NIM` has the path of its compiler.
+`tgrowth.nim` and `tsame.nim` have a test in Nim 2 for that case too.

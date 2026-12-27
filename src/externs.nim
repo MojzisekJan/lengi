@@ -824,7 +824,7 @@ proc callExtern*(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Sca
       result = fillBytes(m.mem, toPointer(a[2]), size, 0'u8)
       if not result.failed: result = storeScalar(m.mem, toPointer(a[2]), 8, 8, number(cast[int](h.processors)))
       touch m, toPointer(a[2]), size, true
-  of FnSin .. FnLog10f: dest = mathCall(f, a, n)
+  of FnSin .. FnFmaf: dest = mathCall(f, a, n)
   of FnSyscall:
     if a[0].bits notin 425'u64 .. 427'u64: return failure(Unsupported, "system call " & $a[0].bits)
     # io_uring: answer as a kernel without it, the library then uses epoll

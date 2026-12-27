@@ -36,9 +36,32 @@ check "an error in C", lengi(Folder & "/c/bounds.c", 3),
   "  at " & Folder & "/c/bounds.c(4, 33) in main\n" &
   "    4 |   for (int i = 0; i <= 4; i++) p[i] = i;\n"
 check "C without main", lengi(Folder & "/c/add.c", 0), "2\n"
+check "a folder with the name of the program", lengi(Folder & "/c/halve/halve.c"), "0\n7\n"
+check "overflow checks of GCC", lengi(Folder & "/c/overflow.c"), "0\nf629fb0eddd6a8f4\n"
+check "functions with float", lengi(Folder & "/c/floats.c"),
+  "0\n0.7754 0.7954 0.6107 0.7586 1.2552 0.6044 1.6245 1.0138 0.5306 0.8879 0.6527 1.1232 0.8673 " &
+  "0.6778 0.3222 1.2981 0.2609 2.0000 4.0000 0.7616 0.7000 -1.0000 1.7900 -0x1p+1 0x0p+0 0x1.0000000000001p+0 0x1p-1 0x1p-54\n"
+check "types with a lower alignment", lengi(Folder & "/c/unaligned.c", 3),
+  "101\n16 6050403 a090807 1 7\nlengi: error: out-of-bounds: 4-byte read at offset 8 of variable a of 8 bytes\n" &
+  "  at " & Folder & "/c/unaligned.c(23, 11) in last\n"
+when defined(linux):     # headers and functions that other systems do not have
+  check "a transparent union", lengi(Folder & "/c/address.c"), "0\n0 0 127.0.0.1 1 16 -1\n"
+  check "a file and a library", lengi(Folder & "/c/files.c " & Folder & "/c/files.c", 2),
+    "103\n1 1 5 -1 /dev/tty 1\nlengi: error: unsupported: a call of dlopen for libm.so.6\n"
+  check "features of the processor", lengi(Folder & "/c/cpuid.c"), "0\n0 0 0 0 0\n"
+  check "a barrier for threads", lengi("--many-seeds:20 " & Folder & "/c/barrier.c"),
+    "0\nlengi: 20 seeds without an error\n3 0 1\n"
 check "a missing file", lengi(Folder & "/c/none.c"), "2\nlengi: no file " & Folder & "/c/none.c\n"
 check "hooks in C", lengi("--hooks " & Folder & "/c/bounds.c"),
-  "2\nlengi: --hooks, --laws and --exclusive are for programs in Nimony\n"
+  "2\nlengi: --hooks, --laws, --contracts and --exclusive are for programs in Nimony\n"
+check "memory orders in C", lengi("--many-seeds:20 --c-option:-DORDERED " & Folder & "/c/publish.c"),
+  "0\nlengi: 20 seeds without an error\n42\n2\n"
+check "memory orders in C that are too weak", lengi(Folder & "/c/publish.c", 2),
+  "101\nlengi: error: data-race: read of 4 bytes of global data of 4 bytes races with the write by thread 1\n" &
+  "  at " & Folder & "/c/publish.c(28, 10) in main\n"
+check "a lost update in C", lengi("--lost-updates " & Folder & "/c/lost.c", 2),
+  "101\nlengi: error: lost-update: " & $sizeof(clong) & "-byte write of global total of " & $sizeof(clong) &
+  " bytes loses the write by thread 1, the value comes from an older one\n  at " & Folder & "/c/lost.c(13, 11) in add\n"
 
 if getEnv("NIM", "").len > 0:
   check "an error in Nim 2", lengi("nim " & Folder & "/nim2/bounds.nim", 6),
@@ -47,6 +70,10 @@ if getEnv("NIM", "").len > 0:
     "  called from " & Folder & "/nim2/bounds.nim(8) in main\n" &
     "  called from " & Folder & "/nim2/bounds.nim(10) in the top level of bounds.nim\n" &
     "  allocated at " & Folder & "/nim2/bounds.nim(7)\n"
+  check "a race in the library of Nim 2", lengi("nim " & Folder & "/nim2/pool.nim", 3),
+    "101\nlengi: error: data-race: write of 8 bytes of global readyWorker of 8 bytes races with the write by thread 1\n" &
+    "  at pure/concurrency/threadpool.nim(343) in slave\n  343 | proc slave(w: ptr Worker) {.thread.} =\n"
+  check "a short name in Nim 2", lengi("nim " & Folder & "/nim2/m.nim"), "0\nthe folder of its C files ends with this name\n"
   check "a global in Nim 2", lengi("nim " & Folder & "/nim2/global.nim"),
     "101\nlengi: error: out-of-bounds: 4-byte write at offset 12 of global plain of 12 bytes\n" &
     "  at " & Folder & "/nim2/global.nim(4) in fill\n    4 |   for i in 0 ..< n: p[i] = int32(i)\n" &
@@ -57,7 +84,7 @@ if getEnv("NIM", "").len > 0:
   check "programs that osproc starts", lengi("nim --leaks --mm:orc " & Folder & "/nim2/processes.nim"),
     "0\n(output: \"out\\nerr\\n\", exitCode: 3)\nthrough a pipe\n0\nvalue\n/\n"
   check "lines of Nim 2 that did not run", lengi("nim --coverage " & Folder & "/nim2/lines.nim"),
-    "0\nFEW\nlengi: 8 of 9 lines ran, these did not:\n  " & Folder & "/nim2/lines.nim(10)  echo \"nine\"\n"
+    "0\nFEW\nlengi: 7 of 8 lines ran, these did not:\n  " & Folder & "/nim2/lines.nim(10)  echo \"nine\"\n"
   check "a data race in Nim 2", lengi("nim " & Folder & "/nim2/race.nim", 1),
     "101\nlengi: error: data-race: read of 8 bytes of global total of 8 bytes races with the write by thread 1\n"
   check "an option that nobody knows", lengi("nim --leakz " & Folder & "/nim2/race.nim", 0), "2\n"

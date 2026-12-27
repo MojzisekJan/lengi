@@ -21,6 +21,8 @@ It is intended for testing code with `ptr`, `addr`, `cast`, `alloc` or custom `=
 - memory leaks, with `--leaks`
 - lifetime hooks such as `=destroy` and `=copy` that do not fit together, with `--hooks`
 - `==`, `hash`, `<` and procs for a sort that contradict themselves, with the values that show it, with `--laws`
+- contracts that are false in a run, such as `requires`, `ensures` and `assume`, with `--contracts`,
+  and an `ensures` that does not notice wrong results, with `--weak-contracts`
 - parameters whose location changes in another way while the call runs, with `--exclusive`
 - a wrong index that leads from an array to another field of the same object, with `--array-bounds`
 
@@ -87,6 +89,7 @@ lengi prog.nim                    # compile and run
 lengi --leaks prog.nim            # report memory leaks too
 lengi --many-seeds:100 prog.nim   # try 100 orders of the threads
 lengi --seed:24 prog.nim          # repeat one of them
+lengi --many-seeds:100 --shortest prog.nim   # list the few switches of the threads that an error needs
 lengi --all-orders prog.nim       # try all orders of the threads of a small program
 lengi --fail-allocs prog.nim      # let each allocation fail in a run of its own
 lengi --sandbox prog.nim          # keep the program from changing files, only on Linux

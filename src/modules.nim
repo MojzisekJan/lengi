@@ -134,6 +134,13 @@ proc symName*(p: Program; s: SymId): string =
   ## The name without number and module, for messages.
   result = p.pool.symBasename(s)
   if result.len == 0: result = p.pool.symString(s)
+  # The compiler splits a proc with `requires` in two and names the parameters of the second part anew. `--contracts`
+  # adds more parts.
+  while true:
+    let i = result.rfind('`')
+    if i <= 0 or result.substr(i + 1).strip(leading = false, chars = {'0'..'9'}) notin
+        ["b", "body", "plain", "checked", "entry"]: return
+    result.setLen i
 
 proc pragmasOf*(decl: Cursor): Cursor =
   ## The pragma slot of a declaration.
@@ -493,7 +500,7 @@ proc infoBefore(b: TokenBuf; c: Cursor): NifLineInfo =
       return rawLineInfo(readonlyCursorAt(b, i))
   result = NoNifLineInfo
 
-proc fileName(p: Program; f: FileId): string =
+proc fileName*(p: Program; f: FileId): string =
   let i = int(f)
   while p.files.len <= i: p.files.add ""
   if p.files[i].len == 0: p.files[i] = realFile(p.pool.filenames[f])

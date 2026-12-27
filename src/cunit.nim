@@ -33,6 +33,7 @@ type
     signed*, plainChar*: bool
     rank*: int8           ## of an integer type
     isUnion*, isComplete*: bool
+    isTransparent*: bool  ## a union that is a parameter with the type of its first field
     isVariadic*, hasPrototype*: bool
     quals*: set[Qualifier]
     plain*: TypeId        ## the same type without qualifiers and without the alignment of a typedef
@@ -286,9 +287,9 @@ proc newType*(u: CUnit; t: CType): TypeId =
 
 proc blankType*(kind: CKind; size, align: int): CType =
   CType(kind: kind, signed: false, plainChar: false, rank: 0'i8, isUnion: false, isComplete: true,
-        isVariadic: false, hasPrototype: true, quals: {}, plain: NoType, variant: NoType, size: size, align: align,
-        asked: 0, elem: NoType, count: -1, length: 0'i32, word: 0'i32, params: @[], paramWords: @[], fields: @[],
-        sym: SymId(0), isDeclared: false)
+        isTransparent: false, isVariadic: false, hasPrototype: true, quals: {}, plain: NoType,
+        variant: NoType, size: size, align: align, asked: 0, elem: NoType, count: -1, length: 0'i32, word: 0'i32,
+        params: @[], paramWords: @[], fields: @[], sym: SymId(0), isDeclared: false)
 
 proc plain*(u: CUnit; t: TypeId): TypeId {.inline.} = u.types[int(t)].plain
 proc kindOf*(u: CUnit; t: TypeId): CKind {.inline.} = u.types[int(u.plain(t))].kind
@@ -296,6 +297,9 @@ proc elemOf*(u: CUnit; t: TypeId): TypeId {.inline.} = u.types[int(u.plain(t))].
 proc sizeOf*(u: CUnit; t: TypeId): int {.inline.} = u.types[int(u.plain(t))].size
 proc alignOf*(u: CUnit; t: TypeId): int {.inline.} =
   if u.types[int(t)].asked > 0: u.types[int(t)].asked else: u.types[int(u.plain(t))].align
+proc hasLowerAlign*(u: CUnit; t: TypeId): bool {.inline.} =
+  ## A typedef asks for less than the type needs, like `__m128i_u`.
+  u.types[int(t)].asked > 0 and u.types[int(t)].asked < u.types[int(u.plain(t))].align
 proc countOf*(u: CUnit; t: TypeId): int {.inline.} = u.types[int(u.plain(t))].count
 proc isSigned*(u: CUnit; t: TypeId): bool {.inline.} = u.types[int(u.plain(t))].signed
 proc isCompleteType*(u: CUnit; t: TypeId): bool {.inline.} = u.types[int(u.plain(t))].isComplete

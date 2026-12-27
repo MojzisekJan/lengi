@@ -5,7 +5,7 @@
 ## registers hold the address.
 
 import std / [tables, sets]
-import values, memory, modules, layout, hooks, laws, faults
+import values, memory, modules, layout, hooks, laws, faults, contracts
 
 type
   TyKind* = enum
@@ -73,6 +73,8 @@ type
     OpTestHooks     ## the proc is the `=destroy` of hookChecks.types[imm]
     OpSeen          ## the statement seen[imm] runs, for `--coverage`
     OpTestLaws      ## the proc has to keep laws, it is laws.procs[imm]
+    OpCompared      ## the parameters are the result of a proc and the wrong one that takes its place
+    OpBroken        ## a contract is false, `contracts.nim` has it by the symbol of the proc
     OpLend          ## the parameter a gets a loan of imm bytes, `LoanKind` in k, `Site` in c. It ends with slot b
     OpLenStored     ## the length of a `seq` was stored at a + imm, its items have c bytes. With 1 in k: that of a long
                     ## `string`, whose characters begin c bytes behind it. The library always reads x of them
@@ -187,7 +189,8 @@ type
   ProcPtr* = ptr ProcObj     ## of a proc in `procs`, without reference counting
 
   CountOp* = enum
-    CallBegins, CountUp, CountDown, CountDownOwned, CountUnknown
+    CallBegins, CountUp, CountDown, CountDownOwned, CountUnknown,
+    ProcBegins, ProcEnds       ## for `countsCalls`
 
   HeapOp* = enum
     HeapAlloc, HeapAlloc0, HeapRealloc, HeapFree, HeapSize,
@@ -224,11 +227,13 @@ type
     traced*: bool              ## branches and comparisons are noted, see `OpTraced`
     clearsAll*: bool           ## no register keeps the value of an earlier call, see `allRoots` in eval.nim
     countsRefs*: bool          ## for `--costs`: procs begin with `OpCount`
+    countsCalls*: bool         ## for `--budget` and `--growth`: procs begin and end with `OpCount`
     hooks*: HookMap            ## for `--costs`
     hookChecks*: HookChecks    ## for `--hooks`
     notesLines*: bool          ## for `--coverage`: statements begin with `OpSeen`
     seen*: seq[SeenStatement]
     laws*: LawChecks           ## for `--laws`
+    contracts*: Contracts      ## for `--contracts`
     varParams*: HashSet[string]    ## for `--exclusive`, see varparams.nim
     streams*: array[3, Pointer]    ## the `FILE` of stdin, stdout and stderr, made for a C file that mentions them
     streamVars*: array[3, Pointer]
@@ -297,8 +302,8 @@ proc newMachine*(prog: Program; seed: int): Machine =
   Machine(prog: prog, layout: initLayout(prog), mem: initMemory(seed), heapRoom: -1, heapRefused: false,
           faults: noFaults(), procs: @[],
           procIds: initTable[SymId, int32](), globalIds: @[], environ: nilPointer(), traced: false,
-          clearsAll: false, countsRefs: false, hooks: initHookMap(), hookChecks: initHookChecks(), notesLines: false, seen: @[],
-          laws: initLawChecks(),
+          clearsAll: false, countsRefs: false, countsCalls: false, hooks: initHookMap(), hookChecks: initHookChecks(), notesLines: false, seen: @[],
+          laws: initLawChecks(), contracts: initContracts(),
           varParams: initHashSet[string](),
           streams: [nilPointer(), nilPointer(), nilPointer()], streamVars: [nilPointer(), nilPointer(), nilPointer()],
           notesTouches: false, touches: @[], trackName: "",

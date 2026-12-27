@@ -29,6 +29,9 @@ proc hostFileSystemOf(fd: int32; info: pointer): int32 {.importc: "fstatvfs", he
 proc hostUname(info: pointer): int32 {.importc: "uname", header: "<sys/utsname.h>".}
 proc hostName(name: pointer; n: uint): int32 {.importc: "gethostname", header: "<unistd.h>".}
 
+proc hostOpenLibrary(name: pointer; flags: int32): unchecked pointer {.importc: "dlopen", header: "<dlfcn.h>".}
+proc hostCloseLibrary(library: pointer): int32 {.importc: "dlclose", header: "<dlfcn.h>".}
+
 proc textSize(s: Buffer): int =
   ## With the zero.
   result = 1
@@ -188,6 +191,19 @@ proc systemNames(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure =
   keepErrno m, h
   result = if dest.bits == 0'u64: put(m, toPointer(a[0]), info, UnameSize) else: ok()
 
+proc openLibrary(m: Machine; a: Regs): Failure =
+  ## `dlopen` of a library that the system does not have gives nil. The code of any other one cannot run here.
+  if a[0].bits == 0'u64: return failure(Unsupported, "dlopen of the program itself")
+  var name: Buffer = @[]
+  result = fetchCString(m, toPointer(a[0]), name)
+  if result.failed: return
+  let library = hostOpenLibrary(data(name), 1'i32)     # RTLD_LAZY
+  if library == nil: return
+  discard hostCloseLibrary(library)
+  var text = ""
+  for i in 0 ..< textSize(name) - 1: text.add char(name[i])
+  result = failure(Unsupported, "a call of dlopen for " & text)
+
 proc infoCall*(m: Machine; h: var Host; f: CFn; a: Regs; dest: var Scalar): Failure =
   result = ok()
   var text: Buffer = @[]
@@ -216,4 +232,5 @@ proc infoCall*(m: Machine; h: var Host; f: CFn; a: Regs; dest: var Scalar): Fail
   of FnStatvfs, FnFstatvfs: result = fileSystem(m, h, f, a, dest)
   of FnGethostname: result = machineName(m, h, a, dest)
   of FnUname: result = systemNames(m, h, a, dest)
+  of FnDlopen: result = openLibrary(m, a)
   else: result = misplaced(f)

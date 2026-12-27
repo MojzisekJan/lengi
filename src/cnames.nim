@@ -39,7 +39,7 @@ type
     # the calls of stdio.nim
     FnFopen = "fopen", FnFdopen = "fdopen", FnFflush = "fflush", FnFclose = "fclose", FnFprintf = "fprintf",
     FnFputs = "fputs", FnFputc = "fputc", FnFgets = "fgets", FnFgetc = "fgetc", FnFread = "fread", FnFwrite = "fwrite",
-    FnFseek = "fseek", FnFtell = "ftell", FnRewind = "rewind", FnFeof = "feof", FnFerror = "ferror", FnFileno = "fileno",
+    FnFseek = "fseek", FnFtell = "ftell", FnRewind = "rewind", FnUngetc = "ungetc", FnFeof = "feof", FnFerror = "ferror", FnFileno = "fileno",
     FnMiStatsMerge = "mi_stats_merge", FnMiStatsGet = "mi_stats_get",
     # the calls of times.nim
     FnClockGettime = "clock_gettime", FnClockGetres = "clock_getres", FnTimespecGet = "timespec_get",
@@ -73,6 +73,7 @@ type
     FnIfNametoindex = "if_nametoindex", FnIfIndextoname = "if_indextoname",
     FnGetrlimit = "getrlimit", FnSetrlimit = "setrlimit", FnGetrusage = "getrusage",
     FnStatvfs = "statvfs", FnFstatvfs = "fstatvfs", FnGethostname = "gethostname", FnUname = "uname",
+    FnDlopen = "dlopen",
     # the calls of threads.nim
     FnPthreadCreate = "pthread_create", FnPthreadExit = "pthread_exit", FnPthreadOnce = "pthread_once",
     FnPthreadJoin = "pthread_join", FnPthreadDetach = "pthread_detach", FnPthreadSelf = "pthread_self",
@@ -130,9 +131,15 @@ type
     FnErf = "erf", FnErfc = "erfc", FnTgamma = "tgamma", FnLgamma = "lgamma",
     FnAsinh = "asinh", FnAcosh = "acosh", FnAtanh = "atanh",
     FnAtan2 = "atan2", FnPow = "pow", FnFmod = "fmod", FnHypot = "hypot", FnCopysign = "copysign",
+    FnRint = "rint", FnNearbyint = "nearbyint", FnNextafter = "nextafter", FnRemainder = "remainder", FnFma = "fma",
     FnSinf = "sinf", FnCosf = "cosf", FnTanf = "tanf", FnExpf = "expf", FnLogf = "logf", FnSqrtf = "sqrtf",
     FnFloorf = "floorf", FnCeilf = "ceilf", FnTruncf = "truncf", FnRoundf = "roundf", FnFabsf = "fabsf",
-    FnPowf = "powf", FnFmodf = "fmodf", FnAtan2f = "atan2f", FnLog2f = "log2f", FnLog10f = "log10f"
+    FnPowf = "powf", FnFmodf = "fmodf", FnAtan2f = "atan2f", FnLog2f = "log2f", FnLog10f = "log10f",
+    FnAsinf = "asinf", FnAcosf = "acosf", FnAtanf = "atanf", FnSinhf = "sinhf", FnCoshf = "coshf",
+    FnTanhf = "tanhf", FnExp2f = "exp2f", FnExpm1f = "expm1f", FnLog1pf = "log1pf", FnCbrtf = "cbrtf",
+    FnAsinhf = "asinhf", FnAcoshf = "acoshf", FnAtanhf = "atanhf", FnErff = "erff", FnErfcf = "erfcf",
+    FnTgammaf = "tgammaf", FnLgammaf = "lgammaf", FnRintf = "rintf", FnNearbyintf = "nearbyintf",
+    FnHypotf = "hypotf", FnNextafterf = "nextafterf", FnRemainderf = "remainderf", FnFmaf = "fmaf"
 
 proc within(id: int32; first, last: CFn): bool {.inline.} = id >= int32(ord(first)) and id <= int32(ord(last))
 
@@ -143,7 +150,7 @@ proc isTimeCall*(id: int32): bool {.inline.} = within(id, FnClockGettime, FnStrf
 proc isFolderCall*(id: int32): bool {.inline.} = within(id, FnOpendir, FnClosedir)
 proc isMacCall*(id: int32): bool {.inline.} = within(id, FnGetentropy, FnExecutablePath)
 proc isStringCall*(id: int32): bool {.inline.} = within(id, FnStrcmp, FnToupper)
-proc isInfoCall*(id: int32): bool {.inline.} = within(id, FnHtons, FnUname)
+proc isInfoCall*(id: int32): bool {.inline.} = within(id, FnHtons, FnDlopen)
 proc isIoCall*(id: int32): bool {.inline.} = within(id, FnEpollCreate, FnTimerGet)
 proc isProcessCall*(id: int32): bool {.inline.} = within(id, FnFork, FnSystem)
 proc isSignalCall*(id: int32): bool {.inline.} = within(id, FnSignal, FnAlarm)
@@ -173,6 +180,8 @@ proc makeNames(): Table[string, int32] =
   for f in Missing: result.del $f       # the system does not have it
   result["getc"] = int32(ord(FnFgetc))
   result["putc"] = int32(ord(FnFputc))
+  result["fseeko"] = int32(ord(FnFseek))     # `off_t` is a `long` on both systems
+  result["ftello"] = int32(ord(FnFtell))
   when defined(macosx):
     result["__error"] = int32(ord(FnErrno))
     for prefix in ["_OSSwapInt", "__DARWIN_OSSwapInt"]:   # what `htons` and `htonl` stand for

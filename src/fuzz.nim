@@ -29,13 +29,15 @@ type
 
   Fuzzer* = ref object of Batch
     corpus: seq[Entry]
+    given: string                ## the input to begin with, or ""
     seeds: seq[string]           ## files to run first
     nextSeed: int
     examples: int                ## the first entries of `corpus`, which come from `seeds`
-    current: string              ## the input of the last run
+    current*: string             ## the input of the last run
     random: uint64
-    known: seq[uint8]            ## the counts of each branch so far, see `addNew`
-    branches, runs: int
+    known*: seq[uint8]           ## the counts of each branch so far, see `addNew`
+    branches*, runs*: int
+    isNew*: bool                 ## a method `inspect` has seen something new
     words: seq[string]
     wordSet: Table[string, bool]
     consts: Table[SymId, bool]   ## those that were searched for words
@@ -53,14 +55,27 @@ const
   MaxWords = 1024
   ReduceRuns = 3000
 
-proc newFuzzer*(seeds: seq[string]; seed: int; limits: Limits; answer: int32;
-                 repeat: Repeat): Fuzzer =
-  Fuzzer(shared: nil, trace: nil, asFile: false, isRun: false,
-         corpus: @[], seeds: seeds, nextSeed: 0, examples: 0, current: "",
-         random: uint64(seed) * 0x9E3779B97F4A7C15'u64 + 0x2545F4914F6CDD1D'u64, known: newSeq[uint8](Counters),
-         branches: 0, runs: 0, words: @[], wordSet: initTable[string, bool](), consts: initTable[SymId, bool](),
-         refused: initTable[uint64, bool](), start: ticks(getMonoTime()), nextLine: 1024, limits: limits,
-         answer: answer, repeat: repeat, patience: 0)
+proc setUp*(f: Fuzzer; seeds: seq[string]; seed: int; limits: Limits; answer: int32; repeat: Repeat; given = "") =
+  ## `given` is the first input if it is not empty.
+  f.corpus = @[]
+  f.seeds = seeds
+  f.current = ""
+  f.given = given
+  f.random = uint64(seed) * 0x9E3779B97F4A7C15'u64 + 0x2545F4914F6CDD1D'u64
+  f.known = newSeq[uint8](Counters)
+  f.words = @[]
+  f.wordSet = initTable[string, bool]()
+  f.consts = initTable[SymId, bool]()
+  f.refused = initTable[uint64, bool]()
+  f.start = ticks(getMonoTime())
+  f.nextLine = 1024
+  f.limits = limits
+  f.answer = answer
+  f.repeat = repeat
+
+proc newFuzzer*(seeds: seq[string]; seed: int; limits: Limits; answer: int32; repeat: Repeat): Fuzzer =
+  result = Fuzzer(shared: nil, trace: nil)
+  setUp result, seeds, seed, limits, answer, repeat
 
 proc below(f: Fuzzer; n: int): int =
   ## 0 ..< n
@@ -223,12 +238,17 @@ proc hexName(h: uint64): string =
   result = ""
   for i in 0 .. 7: result.add "0123456789abcdef"[int((h shr uint64(60 - 4 * i)) and 15'u64)]
 
+method addPairs*(f: Fuzzer; numbers: var seq[NumberPair]; texts: var seq[TextPair]) {.base.} =
+  ## What else was compared in the last run.
+  discard
+
 proc keep(f: Fuzzer) =
   ## The last run did something new.
   var e = Entry(text: f.current, tries: 0, numbers: @[], texts: @[])
   if f.trace != nil:
     e.numbers = numbersOf(f.trace)
     e.texts = textsOf(f.trace)
+    addPairs f, e.numbers, e.texts
   f.corpus.add e
 
 proc state(f: Fuzzer): string =
@@ -236,10 +256,28 @@ proc state(f: Fuzzer): string =
   result = plural(f.runs, "run") & " in " & formatFloat(seconds, ffDecimal, 1) & " s, " & $f.branches &
     " branches"
 
+method leave*(f: Fuzzer) {.base.} =
+  ## The new process closes the files that belong to the search.
+  discard
+
+method inspect*(f: Fuzzer; text: string; r: var RunResult) {.base.} =
+  ## The program has run with the input `text`. May change the result.
+  discard
+
+method showFound*(f: Fuzzer) {.base.} = showRun f
+  ## After the last run with the input that was found.
+
+method isUseless*(f: Fuzzer): bool {.base.} = false
+  ## More inputs cannot find anything.
+
+method lastWords*(f: Fuzzer): string {.base.} = "lengi: no error. "
+
 proc start(f: Fuzzer; text: string): bool =
   ## True in the new process.
   result = startRun(f, text)
-  if result: discard hostClose(f.answer)
+  if result:
+    discard hostClose(f.answer)
+    leave f
 
 proc attempt(f: Fuzzer; text: string; key: uint64; same: var bool): bool =
   ## True in the new process. `same`: the input leads to the same error.
@@ -247,6 +285,7 @@ proc attempt(f: Fuzzer; text: string; key: uint64; same: var bool): bool =
   f.until = f.startTime + f.patience
   var r = default(RunResult)
   discard finishRun(f, r)
+  inspect f, text, r
   inc f.runs
   same = not r.stopped and r.verdict == Failing and r.key == key
   result = false
@@ -306,7 +345,7 @@ proc found(f: Fuzzer; r: RunResult): bool =
   let heapRefused = r.heapRefused
   f.patience = 2 * (ticks(getMonoTime()) - f.startTime) + 5_000_000_000'i64
   if reduce(f, r.key): return true
-  showRun f
+  showFound f
   let options = if r.key == errorKey(StepLimit, []): f.repeat.steps elif heapRefused: f.repeat.heap else: ""
   if not writeAnswer(f, options, r.key): quit "lengi: the input could not be kept"
   stderr.write "lengi: found after " & before & "\n"
@@ -325,7 +364,7 @@ proc judge(f: Fuzzer; r: RunResult): bool =
     f.refused[r.key] = true
     showRun f
   let isNew = f.trace != nil and addNew(f.known, f.trace, f.branches)
-  if isNew or (f.trace == nil and isSeed) or f.corpus.len == 0:
+  if isNew or f.isNew or (f.trace == nil and isSeed) or f.corpus.len == 0:
     keep f
     if isSeed: inc f.examples
   if f.runs == f.nextLine:
@@ -337,15 +376,21 @@ proc judge(f: Fuzzer; r: RunResult): bool =
 method runNext*(f: Fuzzer): bool =
   var r = default(RunResult)
   if finishRun(f, r):
+    f.isNew = false
+    inspect f, f.current, r
     inc f.runs
     if r.stopped:
-      stderr.write "lengi: the last run was still waiting, its input: " & shown(f.current) & "\n"
+      if ticks(getMonoTime()) - f.startTime > 1_000_000_000'i64:
+        stderr.write "lengi: the last run was still waiting, its input: " & shown(f.current) & "\n"
     elif judge(f, r): return true
-  if isDone(f):
-    stderr.write "lengi: no error. " & state(f) & "\n"
+  if isDone(f) or isUseless(f):
+    stderr.write lastWords(f) & state(f) & "\n"
     flushFile stderr
     quit(if f.refused.len > 0: 103 else: 0)
-  if f.nextSeed < f.seeds.len:
+  if f.given.len > 0:
+    f.current = f.given
+    f.given = ""
+  elif f.nextSeed < f.seeds.len:
     try: f.current = readFile(f.seeds[f.nextSeed])
     except: quit "lengi: cannot read " & f.seeds[f.nextSeed]
     inc f.nextSeed

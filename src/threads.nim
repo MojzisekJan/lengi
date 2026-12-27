@@ -4,7 +4,7 @@
 ## threads wait the clock jumps to the next one that wakes up. If none has a time limit, it is a deadlock.
 
 import std / tables
-import platform, values, memory, code, cnames, externs, races, lockorder, descriptors, signals, orders
+import platform, values, memory, code, cnames, externs, races, lockorder, descriptors, signals, orders, switches
 
 type
   Action* = enum
@@ -40,6 +40,8 @@ type
     tls*: seq[Pointer]       ## its thread variables, by the index in `Machine.threadVars`
     errno*: Pointer
     steps: int64             ## that it ran, up to its last turn
+    operations: int          ## the atomic ones, counted for `plan`
+    wakes: int               ## how often it has woken others
     creator*: Creator        ## and `creatorPc`: where it was created
     creatorPc*: int
 
@@ -74,13 +76,20 @@ type
     turns: int               ## how often a thread was chosen
     turnStart: int64         ## the step where the running thread got its turn
     skipped: int64           ## the time nobody ran, in nanoseconds
+    rests*: int32            ## how often nobody ran
     random: uint64
     mutexes: Table[uint64, Mutex]
     rwLocks: Table[uint64, RwLock]
     onces: Table[uint64, int]     ## -1: done, else the thread that runs the proc
     orders*: Orders          ## for `--all-orders`
+    plan*: Plan              ## for a run that follows the choices of another one, or writes them down
+    why*: ChoiceKind         ## the scheduler is asked for this reason
+    lets*: bool              ## the thread wants others to go on
+    again: int               ## 1 if it was stopped before a call that is counted once more
+    patientFrom: int64       ## the step from which the running thread may go on for `Patience`
 
 const
+  Patience = 20_000'i64        ## steps, see `stepsToStop`
   FirstId = 0x7000_0000        ## of `pthread_t`
   StepTime = 20'i64            ## nanoseconds
   LongestPause = 11            ## as a power of two, times 16 steps
@@ -94,17 +103,17 @@ proc newThread(creator: Creator; pc: int): Thread =
   Thread(waits: Nothing, address: 0'u64, target: -1, wakeAt: Never, phase: Fresh,
          files: @[], until: Never, retry: false, joined: false,
          detached: false, pausedUntil: 0'i64, ofLibrary: false, gone: false, result: number(0), tls: @[],
-         errno: nilPointer(), steps: 0'i64, creator: creator,
+         errno: nilPointer(), steps: 0'i64, operations: 0, wakes: 0, creator: creator,
          creatorPc: pc)
 
 proc initThreads*(seed: int; settings: OrderSettings): Threads =
   result = Threads(list: @[newThread(nil, 0)],
           current: 0, alive: 1, living: @[0], races: initRaces(), circle: @[], files: initDescriptors(),
           fromOutside: false, interrupts: @[],
-          skipped: 0'i64, turns: 0, turnStart: 0'i64,
+          skipped: 0'i64, rests: 0'i32, turns: 0, turnStart: 0'i64,
           random: uint64(seed) * 0x9e3779b97f4a7c15'u64 + 0x2545f4914f6cdd1d'u64,
           mutexes: initTable[uint64, Mutex](), rwLocks: initTable[uint64, RwLock](), onces: initTable[uint64, int](),
-          orders: initOrders(settings))
+          orders: initOrders(settings), plan: initPlan(nil), why: OnTurn, lets: false, again: 0, patientFrom: 0'i64)
   if settings.mode != Off: addThread result.orders
 
 proc below*(t: var Threads; n: int): int =
@@ -122,9 +131,43 @@ proc processorTime*(steps: int64): int64 {.inline.} =
   ## Of all threads together. Waiting does not count.
   steps * StepTime
 
+proc threadSteps*(t: Threads; steps: int64): int64 {.inline.} =
+  ## Of the running thread.
+  t.list[t.current].steps + steps - t.turnStart
+
 proc threadTime*(t: Threads; steps: int64): int64 {.inline.} =
   ## Processor time of the running thread.
-  (t.list[t.current].steps + steps - t.turnStart) * StepTime
+  threadSteps(t, steps) * StepTime
+
+proc placeOf*(t: Threads; steps: int64): int {.inline.} =
+  ## Of the running thread, for its choices.
+  int(t.list[t.current].steps + steps - t.turnStart) + t.list[t.current].operations
+
+proc countOperation*(t: var Threads) = inc t.list[t.current].operations
+
+proc decide*(t: var Threads; steps: int64; kind: ChoiceKind; bySeed: int): int =
+  ## One of several results of an operation, 0 is the usual one.
+  choose(t.plan, t.current, placeOf(t, steps), kind, 0, bySeed)
+
+proc stopsHere*(t: Threads; steps: int64): bool = stopsBefore(t.plan, t.current, placeOf(t, steps))
+
+proc stepsToStop*(t: var Threads; steps: int64): int64 =
+  ## Until the plan stops the running thread, or until it has run for so long that it may wait in a loop for others.
+  result = max(Patience - (steps - t.patientFrom), 2'i64)
+  let place = placeOf(t, steps)
+  let stop = nextStop(t.plan, t.current, place)
+  if stop >= 0: result = min(result, int64(stop - place))
+
+proc passStop*(t: var Threads; steps: int64; again: bool) =
+  ## The running thread has come to a stop at a jump, or at a call that it will do again.
+  if t.plan.way != Followed: return
+  discard nextStop(t.plan, t.current, placeOf(t, steps) + ord(again))
+
+proc stopped*(t: var Threads; steps: int64; again: bool) =
+  ## The scheduler is asked because of this stop.
+  t.why = OnStop
+  t.again = ord(again)
+  if t.plan.way == Followed and steps + int64(ord(again)) - t.patientFrom >= Patience: t.lets = true
 
 proc turn*(t: var Threads; next: int; steps: int64) =
   ## From now on `next` runs.
@@ -163,6 +206,7 @@ proc waitOutside(t: var Threads; first, now: int64) =
   if t.fromOutside and (ms < 0'i64 or ms > LookAgain): ms = LookAgain
   let before = clockNow(MonotonicClock)
   discard checkFiles(t, int32(ms))
+  inc t.rests
   t.skipped += min(clockNow(MonotonicClock) - before, first - now)
 
 proc pause*(t: var Threads; steps: int64) =
@@ -174,7 +218,16 @@ proc pause*(t: var Threads; steps: int64) =
 proc isReady(t: Threads; i: int; steps: int64): bool =
   t.list[i].waits == Nothing and t.list[i].pausedUntil <= steps
 
-proc chooseReady(t: var Threads; steps: int64): int =
+proc usualNext(t: Threads): int =
+  ## Without a choice: the running thread goes on, or the next one that can. -1 if there is none.
+  if not t.lets and t.list[t.current].waits == Nothing: return t.current
+  result = -1
+  for i in t.living:
+    if t.list[i].waits != Nothing: continue
+    if i > t.current: return i
+    if result < 0: result = i
+
+proc anyReady(t: var Threads; steps: int64): int =
   ## One of the threads that can run, or -1. A thread with a pause runs only if there is no other one.
   var limit = steps
   var ready = 0
@@ -192,6 +245,15 @@ proc chooseReady(t: var Threads; steps: int64): int =
       if k == 0: return i
       dec k
 
+proc chooseReady(t: var Threads; steps: int64): int =
+  if t.plan.way == BySeed: return anyReady(t, steps)
+  let usual = usualNext(t)
+  if usual < 0: return -1
+  let place = placeOf(t, steps) + (if t.why == OnStop: t.again else: 0)
+  let bySeed = if t.plan.way == Recorded: anyReady(t, steps) else: usual
+  result = choose(t.plan, t.current, place, t.why, usual, bySeed)
+  if result >= t.list.len or t.list[result].waits != Nothing: result = usual
+
 proc passTime(t: var Threads; steps: int64; signals: bool): bool =
   ## Nobody can run. The clock goes on to the next event. False when there is none. With `signals` a handler may still
   ## come and end the wait of a thread, but it cannot release a lock.
@@ -205,7 +267,9 @@ proc passTime(t: var Threads; steps: int64; signals: bool): bool =
       for f in t.list[i].files: outside = outside or not isInner(t.files, f.fd)
   result = outside or first != Never
   if outside or t.fromOutside and result: waitOutside t, first, elapsed(t, steps)
-  elif result: t.skipped = first - steps * StepTime
+  elif result:
+    inc t.rests
+    t.skipped = first - steps * StepTime
 
 proc nextThread*(t: var Threads; s: Signals; steps: int64): int =
   ## The thread that runs now, or -1 when all wait for each other, or SignalCame.
@@ -217,7 +281,11 @@ proc nextThread*(t: var Threads; s: Signals; steps: int64): int =
     wakeSleepers t, elapsed(t, steps)
     if runTimers(t.files, elapsed(t, steps)): discard checkFiles(t, 0'i32)
     result = chooseReady(t, steps)
-    if result >= 0: return
+    if result >= 0:
+      if t.lets or result != t.current: t.patientFrom = steps
+      t.lets = false
+      t.why = OnTurn
+      return
     if not checkFiles(t, 0'i32) and not passTime(t, steps, s.used): return
 
 proc suspend(t: var Threads; what: WaitFor; address: uint64; wakeAt = Never): Action =
@@ -245,6 +313,7 @@ proc forked*(t: var Threads; isChild: bool) =
   t.fromOutside = true
   shareAll t.files
   if not isChild: return
+  leave t.plan
   for i in t.living:
     if i != t.current:
       t.list[i].waits = Ended
@@ -306,8 +375,10 @@ proc wake(t: var Threads; what: WaitFor; address: uint64; most: int): int =
   for i in t.living:
     if t.list[i].waits == what and t.list[i].address == address: found.add i
   result = 0
+  inc t.list[t.current].wakes
   while result < most and found.len > 0:
-    let k = if t.orders.mode != Off and most - result >= found.len: 0 else: below(t, found.len)
+    var k = if t.orders.mode != Off and most - result >= found.len: 0 else: below(t, found.len)
+    if t.plan.way != BySeed: k = min(choose(t.plan, t.current, t.list[t.current].wakes, OnWake, 0, k), found.len - 1)
     let i = found[k]
     found.del k
     let hadLimit = t.list[i].wakeAt != Never
@@ -871,7 +942,9 @@ proc threadCall*(t: var Threads; m: Machine; h: var Host; f: CFn; a: Regs; n: in
     let other = if a[0].bits == 0'u64: t.current else: threadIndex(t, a[0])
     if other < 0: return failure(BadCall, "pthread_threadid_np of a thread that does not exist")
     result = storeScalar(m.mem, toPointer(a[1]), 8, 8, number(int(cGetpid()) + other))
-  of FnSchedYield: act = Pass
+  of FnSchedYield:
+    act = Pass
+    t.lets = true
   of FnNanosleep: result = sleep(t, m, h, a, now, code, act)
   of FnUsleep, FnSleep: sleepShort(t, m, h, f, a, now, code, act)
   of FnGettid:

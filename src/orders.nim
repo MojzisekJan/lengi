@@ -11,9 +11,10 @@
 ##
 ## Two points in different threads depend on each other when they touch the same bytes and one of them writes. The
 ## others can be exchanged without a difference, so one order of them is enough. The method is the dynamic partial
-## order reduction of Flanagan and Godefroid with sleep sets: for every point the last earlier one is searched that
-## depends on it and does not have to come first. There the thread gets a try too (`addTries`). A thread in the sleep
-## set of a state was tried before, and nothing that it depends on has happened since.
+## order reduction of Flanagan and Godefroid with sleep sets and the source sets of Abdulla and others: for every point
+## the earlier ones are searched that depend on it and do not have to come first. There a thread gets a try too that can
+## lead to the other order (`addTries`). A thread in the sleep set of a state was tried before, and nothing that it
+## depends on has happened since.
 ##
 ## With `bound` at 0 or more there is no such reduction, because the two together would lose orders. Every thread is
 ## tried at every point, as long as the order has at most that many switches away from a thread that could go on. With a
@@ -23,7 +24,7 @@
 ## gives, which of the waiting threads is woken. All of them are tried.
 
 import std / [syncio, strutils, tables, monotimes]
-import platform, messages, capture, values, signals
+import platform, messages, capture, values, signals, switches
 
 type
   Role* = enum
@@ -51,7 +52,6 @@ type
     failed: bool                 ## the operation has not written, for example a compare-exchange
     same: bool                   ## it has stored the value that was there already
     thread: int32
-    ready: int32                 ## the event from which on the thread waited for its turn here
     cause: int32                 ## the event that created or woke the thread before that, or -1
     chosen, options: int32       ## of a pick
     switches: int32              ## away from a thread that could go on, before this event
@@ -76,11 +76,12 @@ type
     sleeping: uint64
     count: int32                 ## of events
     ending: RunEnd
+    allChoices: bool             ## see `choicesSince`
     cut: bool                    ## an error stopped threads that could have done more
     holes: set[Hole]
     waiting: uint64              ## the threads with a point that did not come to its turn
     points: array[64, Point]
-    ready, cause: array[64, int32]
+    cause: array[64, int32]
     plan: array[20000, int32]    ## a thread or the number of an option
     events: array[20000, Event]
 
@@ -113,6 +114,7 @@ type
     bound*: int                  ## -1: with reduction
     outcomes*: bool              ## show all results instead of the first error
     plan*: string                ## for `Replay`, see `orderText`
+    notes*: NotesPtr             ## `Explore` leaves the choices of the order that failed there
 
   Where* = enum
     Running, AtPoint, Suspended, Over
@@ -145,7 +147,8 @@ type
     row: int                     ## turns of `last` without a break
     switches: int32
     sleeping: uint64
-    changes: Table[int, int32]   ## the plan of `Replay`: other choices than the usual ones
+    plan*: Plan                  ## of `Replay`
+    turns: seq[int]              ## by thread
     where*: seq[Where]           ## by thread, as all of these
     points*: seq[Point]
     ready, cause: seq[int32]
@@ -252,29 +255,45 @@ proc clockBefore(s: Search; previous, cause: int32): seq[int32] =
   if previous >= 0'i32: learn result, s.nodes[int(previous)].clock
   if cause >= 0'i32: learn result, s.nodes[int(cause)].clock
 
-proc tryBefore(s: var Search; i: int; thread: int32; clock: seq[int32]; now: int) =
-  ## Event `i` races with the point where `thread` is at event `now`. So the other order has to be tried: at `i` this
-  ## thread goes on, or if it cannot, one that has to come before it.
-  let enabled = s.nodes[i].e.enabled
-  if has(enabled, thread):
-    s.nodes[i].tries = s.nodes[i].tries or bit(thread)
-    return
-  if has(s.nodes[i].e.idle, thread): return   # it has read the value before the change already
-  var earlier = 0'u64
-  for k in i + 1 ..< now:
-    let q = s.nodes[k].e.thread
-    if not s.nodes[k].e.isPick and has(enabled, q) and seenBy(clock, q, int32(k)): earlier = earlier or bit(q)
-  if (earlier and s.nodes[i].tries) != 0'u64: return
-  s.nodes[i].tries = s.nodes[i].tries or (if earlier != 0'u64: bit(lowest(earlier)) else: enabled)
+proc firstThreads(s: Search; i: int; p: Point; thread: int32; clock: seq[int32]; now: int): uint64 =
+  ## Leave out event `i` and all that comes after it for a reason. Which threads can begin what is left up to `p`, the
+  ## point of `thread` at `now`, so that the rest can follow? `clock` is what has to come before `p` in its own thread.
+  result = 0'u64
+  var left: seq[int32] = @[]
+  var met = 0'u64            # threads with an event in `left`
+  let own = s.nodes[i].e.thread
+  for k in i + 1 .. now:
+    let q = if k == now: thread else: s.nodes[k].e.thread
+    if k < now and (s.nodes[k].e.isPick or seenBy(s.nodes[k].clock, own, int32(i))): continue
+    var free = not has(met, q)
+    for j in left:
+      let r = s.nodes[int(j)].e.thread
+      free = free and not (if k < now: seenBy(s.nodes[k].clock, r, j)
+                           else: seenBy(clock, r, j) or depend(happened(s.nodes[int(j)].e), p))
+    if free: result = result or bit(q)
+    met = met or bit(q)
+    left.add int32(k)
 
-proc addTries(s: var Search; p: Point; thread, ready, cause: int32; now: int) =
-  ## For a thread that waited from event `ready` to `now` with the point `p`.
+proc tryBefore(s: var Search; i: int; p: Point; thread: int32; clock: seq[int32]; now: int) =
+  ## Event `i` races with the point where `thread` is at event `now`. So the other order has to be tried: at `i` one of
+  ## the threads goes on that can lead to it.
+  let enabled = s.nodes[i].e.enabled
+  let first = firstThreads(s, i, p, thread, clock, now)
+  if (first and s.nodes[i].tries) != 0'u64: return
+  if has(first and s.nodes[i].e.idle, thread): return   # it has read the value before the change already
+  let able = first and enabled
+  let next = if able == 0'u64: enabled elif has(able, thread): bit(thread) else: bit(lowest(able))
+  s.nodes[i].tries = s.nodes[i].tries or next
+
+proc addTries(s: var Search; p: Point; thread, cause: int32; now: int) =
+  ## For a thread that was at the point `p` when event `now` came.
   let clock = clockBefore(s, lastOf(s, thread, now), cause)
+  var known = clock          # and what comes before `p` because of the races that were found
   for i in countdown(now - 1, 0):
-    if s.nodes[i].e.isPick or s.nodes[i].e.thread == thread or seenBy(clock, s.nodes[i].e.thread, int32(i)): continue
-    if race(happened(s.nodes[i].e), p):
-      tryBefore s, i, thread, clock, now
-      if int32(i) < ready: return
+    if s.nodes[i].e.isPick or s.nodes[i].e.thread == thread or seenBy(known, s.nodes[i].e.thread, int32(i)): continue
+    if not race(happened(s.nodes[i].e), p): continue
+    tryBefore s, i, p, thread, clock, now
+    if p.need == NoNeed: learn known, s.nodes[i].clock     # else the thread may not have been able to go on there
 
 proc allowed(e: Event; last: int32; bound: int): uint64 =
   ## For the search without reduction: the threads that the bound on switches allows.
@@ -322,11 +341,11 @@ proc learnRun(s: var Search; shared: SharedPtr; bound: int): bool =
   for i in max(planned - 1, 0) ..< count:
     let e = shared[].events[i]
     addNode s, i, e, bound
-    if bound < 0 and not e.isPick: addTries s, e.point, e.thread, e.ready, e.cause, i
+    if bound < 0 and not e.isPick: addTries s, e.point, e.thread, e.cause, i
   if bound < 0:
     for t in 0 ..< MostThreads:
       if has(shared[].waiting, int32(t)):
-        addTries s, shared[].points[t], int32(t), shared[].ready[t], shared[].cause[t], count
+        addTries s, shared[].points[t], int32(t), shared[].cause[t], count
     if shared[].cut:
       for i in 0 ..< s.nodes.len:
         if not s.nodes[i].e.isPick: s.nodes[i].tries = s.nodes[i].tries or s.nodes[i].e.enabled
@@ -358,37 +377,43 @@ proc nextPlan(s: var Search; shared: SharedPtr): bool =
       shared[].sleepAt = int32(i)
       shared[].sleeping = s.nodes[i].sleeping or (s.nodes[i].done and not bit(thread))
 
-proc orderText(shared: SharedPtr): string =
-  ## The choices that are not the usual ones, as `number=thread` or `number=option`.
-  result = ""
+proc choicesOf(shared: SharedPtr): seq[Choice] =
+  ## Those that are not the usual ones.
+  result = @[]
   var last = -1'i32
+  var turns = default(array[MostThreads, int])
+  var picks = 0
   for i in 0 ..< int(shared[].count):
     let e = shared[].events[i]
-    let want = if e.isPick: 0'i32 else: usual(last, e.enabled)
-    let have = if e.isPick: e.chosen else: e.thread
-    if have != want:
-      if result.len > 0: result.add ","
-      result.add $i & "=" & $have
-    if not e.isPick: last = e.thread
-  if result.len == 0: result = "first"
+    let before = max(last, 0'i32)
+    var c = Choice(thread: int(before), place: turns[before], round: 0, kind: OnTurn, value: int(e.thread))
+    if e.isPick:
+      c.kind = OnPick
+      c.round = picks
+      c.value = int(e.chosen)
+      inc picks
+    if c.value != (if e.isPick: 0 else: int(usual(last, e.enabled))): result.add c
+    if e.isPick: continue
+    last = e.thread
+    inc turns[last]
+    picks = 0
+
+proc orderText(shared: SharedPtr): string =
+  ## The choices as text, see switches.nim. The word `all` at the end belongs to the search without reduction, where some
+  ## operations have more options.
+  result = text(choicesOf(shared))
+  if shared[].allChoices: result.add ",all"
 
 proc orderText*(o: Orders): string =
   ## Of the running process, for a report.
   if o.mode == Off or not o.started: "" else: orderText(o.shared)
 
-proc parseOrder*(text: string; dest: var Table[int, int32]): bool =
-  dest = initTable[int, int32]()
-  result = true
-  if text == "first": return
-  for part in split(text, ','):
-    let at = part.find('=')
-    if at <= 0: return false
-    try: dest[parseInt(part.substr(0, at - 1))] = int32(parseInt(part.substr(at + 1)))
-    except: return false
+proc parseOrder*(text: string; dest: var seq[Choice]): bool =
+  parseChoices((if text.endsWith(",all"): text.substr(0, text.len - 5) else: text), dest)
 
 proc isOrder*(text: string): bool =
-  var changes = initTable[int, int32]()
-  result = parseOrder(text, changes)
+  var choices: seq[Choice] = @[]
+  result = parseOrder(text, choices)
 
 proc put(fd: int32; s: string) =
   var s = s
@@ -502,6 +527,8 @@ proc explore(o: var Orders) =
           ", repeat it with --order:" & orderText(shared)
         put 1'i32, last
         put 2'i32, lastErr
+        let kept = settings.notes
+        if kept != nil: note kept[], choicesOf(shared)
         leaveSearch ending
     close c
     if not learnRun(s, shared, settings.bound):
@@ -528,7 +555,7 @@ proc initOrders*(settings: OrderSettings): Orders =
   result = Orders(mode: settings.mode, settings: settings, shared: cast[SharedPtr](0), started: false, isChild: false,
                   granted: false, usesFilesFirst: false, stuck: false, ended: false,
                   last: -1'i32, row: 0, switches: 0'i32, sleeping: 0'u64,
-                  changes: initTable[int, int32](), where: @[], points: @[], ready: @[], cause: @[], loops: @[],
+                  plan: initPlan(nil), turns: @[], where: @[], points: @[], ready: @[], cause: @[], loops: @[],
                   results: @[], flaky: @[])
   if settings.mode != Off:
     const
@@ -537,7 +564,12 @@ proc initOrders*(settings: OrderSettings): Orders =
     let p = cMmap(nil, uint(sizeof(Shared)), ReadWrite, SharedAnonymous, -1'i32, 0)
     if cast[int](p) == -1: quit "lengi: no memory for the orders"
     result.shared = cast[SharedPtr](p)
-    if settings.mode == Replay: discard parseOrder(settings.plan, result.changes)
+    if settings.mode == Replay:
+      var choices: seq[Choice] = @[]
+      discard parseOrder(settings.plan, choices)
+      result.plan = initPlan(settings.notes)
+      follow result.plan, choices
+    result.shared[].allChoices = settings.bound >= 0 or settings.plan.endsWith(",all")
 
 proc noLoop(): Loop =
   Loop(state: @[], left: 1, length: 1, reads: @[], written: @[], stale: false, progress: true, changed: false,
@@ -554,7 +586,6 @@ proc giveUp(o: var Orders; ending: RunEnd) =
     if o.where[t] == AtPoint:
       o.shared[].waiting = o.shared[].waiting or bit(int32(t))
       o.shared[].points[t] = o.points[t]
-      o.shared[].ready[t] = o.ready[t]
       o.shared[].cause[t] = o.cause[t]
   if ending != Finished: cExitNow 0'i32
 
@@ -575,12 +606,20 @@ proc lastEvent(o: Orders): int =
   result = int(o.shared[].count) - 1
   while result >= 0 and o.shared[].events[result].isPick: dec result
 
+proc runningEvent*(o: Orders): int32 {.inline.} = int32(lastEvent(o))
+
+proc choicesSince*(o: Orders; thread: int): int32 =
+  ## The first event after the running thread came to its operation. What a place before a store that ran later would
+  ## give, another order of the threads gives with the newest value. Without the reduction all choices are tried.
+  if o.shared[].allChoices: -1'i32 else: o.ready[thread]
+
 proc addThread*(o: var Orders) =
   ## The next number. The running event has created it.
   if o.where.len == MostThreads:
     tooLong o
     quit "lengi: more than " & $MostThreads & " threads"
   o.where.add Running
+  o.turns.add 0
   o.points.add point(nowhere())
   o.ready.add 0'i32
   o.cause.add int32(lastEvent(o))
@@ -667,10 +706,12 @@ proc choose*(o: var Orders; enabled: uint64): int =
       next = usual(o.last, awake)
       let others = awake and not bit(next)
       if o.row >= Patience and others != 0'u64: next = following(next, others)   # it may wait for them without an end
-  else: next = o.changes.getOrDefault(i, normal)
+  else:
+    let before = max(o.last, 0'i32)
+    next = int32(choose(o.plan, before, o.turns[before], OnTurn, normal, normal))
   if next < 0'i32 or next >= int32(o.where.len) or not has(enabled, next): next = normal   # the parent notices it
   let t = int(next)
-  record o, Event(point: o.points[t], isPick: false, failed: false, same: false, thread: next, ready: o.ready[t],
+  record o, Event(point: o.points[t], isPick: false, failed: false, same: false, thread: next,
                   cause: o.cause[t], chosen: 0'i32, options: 0'i32, switches: o.switches, enabled: enabled, idle: idle,
                   sleeping: o.sleeping)
   o.cause[t] = -1'i32
@@ -679,6 +720,7 @@ proc choose*(o: var Orders; enabled: uint64): int =
   o.last = next
   o.sleeping = o.sleeping and not bit(next)
   o.where[t] = Running
+  inc o.turns[t]
   o.granted = true
   if o.loops[t].idle:
     let state = o.loops[t].state
@@ -692,9 +734,9 @@ proc pick*(o: var Orders; options: int): int =
   var chosen = 0'i32
   if o.isChild:
     if i < int(o.shared[].planned): chosen = o.shared[].plan[i]
-  else: chosen = o.changes.getOrDefault(i, 0'i32)
+  else: chosen = int32(choose(o.plan, o.last, o.turns[o.last], OnPick, 0, 0))
   if chosen < 0'i32 or int(chosen) >= options: chosen = 0'i32
-  record o, Event(point: point(nowhere()), isPick: true, failed: false, same: false, thread: o.last, ready: 0'i32,
+  record o, Event(point: point(nowhere()), isPick: true, failed: false, same: false, thread: o.last,
                   cause: -1'i32, chosen: chosen, options: int32(options), switches: o.switches,
                   enabled: 0'u64, idle: 0'u64, sleeping: 0'u64)
   result = int(chosen)

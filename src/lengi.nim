@@ -19,19 +19,25 @@
 ##   `crecords.nim` the layout of structs. `ctoleng.nim` writes the functions as Leng, which `lower.nim` takes.
 ##   `clibrary.nim` has some functions of the C library in C.
 ## - `threads.nim` decides which thread runs, `races.nim` and `stores.nim` what the threads see of each other.
-##   `orders.nim` tries all orders, `points.nim` says which operations matter for that.
+##   `switches.nim` writes the choices of a run down and repeats them, `shortest.nim` finds those that an error needs and
+##   `turns.nim` lists them. `strictorder.nim` keeps the order of the operations with sequential consistency.
+##   `lostupdates.nim` is for `--lost-updates`. `orders.nim` tries all orders, `points.nim` says which operations
+##   matter for that.
 ## - `leaks.nim` groups the blocks that are lost at the end. `report.nim` prints what was found, `costs.nim` the table
 ##   of `--costs`, with the changes of reference counts from `refcosts.nim`. `coverage.nim` lists the lines that did not
-##   run. `sandbox.nim` protects the files of the
-##   user.
+##   run. `budget.nim` compares the costs with stored numbers for `--budget`, `calls.nim` counts the steps of each proc.
+##   `growth.nim` compares the steps of each call with its input. `sandbox.nim` protects the files of the user.
 ## - `keephooks.nim`, `hookcheck.nim` and `hookruns.nim` are for `--hooks`: they keep the hooks of the program through the
 ##   compiler, decide what to test, and run the tests.
 ## - `keeplaws.nim`, `lawcheck.nim` and `lawruns.nim` are for `--laws`: they keep the procs that compare values through the
 ##   compiler, decide what to test, and run the tests with the values that `snapshots.nim` has copied.
+## - `keepcontracts.nim` and `contracts.nim` are for `--contracts`: the first writes tests of the contracts into the
+##   program, the second knows their clauses.
 ## - `varparams.nim` and `exclusive.nim` are for `--exclusive`: which parameters are `var`, and what happened to the
 ##   location of each of them since the call.
 ## - `parts.nim` is for `--array-bounds`: the arrays in objects that pointers were made from.
 ## - `inputs.nim` runs a program once for each input, `fuzz.nim` makes up inputs with what `trace.nim` has noted.
+##   `same.nim` compares two programs, each in a process of its own.
 ## - `marks.nim` reads the comments for lengi in the source, `noalloc.nim` finds the procs with the pragma `noAlloc`.
 ##
 ## `capture.nim` runs a program in a process of its own, for `--many-seeds`, `--all-orders` and `lengi test`.
@@ -41,7 +47,10 @@
 
 import std / [syncio, algorithm, cmdline, strutils, os, osproc, dirs, files, paths, envvars, monotimes]
 import platform, values, modules, cfiles, layout, symbols, eval, messages, capture, orders, report, processes, sandbox
-import signals, inputs, trace, fuzz, keephooks, varparams, keeplaws, faults, cprogram, sourcefiles, coverage
+import signals, inputs, trace, fuzz, keephooks, varparams, keeplaws, keepcontracts, contracts, faults
+import cprogram, sourcefiles, coverage, budget, same
+import shortest
+from switches import Choice, NotesPtr, sharedNotes, parseChoices
 
 const
   # the commits, set by build.sh
@@ -54,6 +63,7 @@ lengi nim [options] prog.nim [args]
 lengi [options] DIR [args]
 lengi test [options] FOLDER
 lengi fuzz [options] prog.nim [args]
+lengi same [options] old.nim new.nim [args]
   Runs a program in Nimony or C, or with nim one in Nim 2, in an interpreter and stops
   at the first error: use after
   free, access out of bounds, uninitialised or invalid values, misaligned access,
@@ -61,9 +71,13 @@ lengi fuzz [options] prog.nim [args]
   Only code that runs is checked. A normal run without an error adds no output.
   DIR is a folder with *.c.nif files, made by `nimony c -d:lengi`.
   test runs every program FOLDER/t*.nim and shows the output of those that fail.
+  With --budget it also compares what they cost with the file FOLDER/costs.txt.
   fuzz makes up inputs for the program, as stdin or as a file in place of the argument
   @@, until one leads to an error. It saves this input in the current folder. The program
   runs in the sandbox if there is one, see --sandbox. Linux only.
+  same runs two programs with the same inputs until they differ in stdout, the exit code
+  or an error. It begins with its own stdin and with the files of --inputs, and
+  then makes up inputs as fuzz does. It saves the input that shows the difference.
 
   Usual steps: lengi prog.nim, correct the error, repeat until there is none. Then
   lengi --leaks prog.nim, and for threads lengi --leaks --many-seeds:100 prog.nim.
@@ -86,8 +100,16 @@ lengi fuzz [options] prog.nim [args]
                  their bytes, the bytes copied, the blocks that were never read, the
                  copies that were not needed, and the blocks that were not freed.
                  Then the changes of the reference counts of ref objects by line
+  --growth       print the procs whose steps grow faster than their input, for example
+                 with its square. Needs calls with inputs of different size in one run
+  --budget       with test: a program also fails if it needs more heap blocks, bytes, copies
+                 or steps than FOLDER/costs.txt allows
+  --budget:accept
+                 with test: write what the programs cost now to that file
   --coverage     print which lines of the program did not run. With --many-seeds and
-                 test, the lines that did not run in any run
+                 test, the lines that did not run in any run. Then each `assume` that
+                 nothing tested and the lines with `cast`, `addr` or an index into a
+                 pointer that did not run
   --hooks        test the hooks =destroy, =wasMoved, =dup, =copy and =sink that the
                  program defines, with values that it destroys. Compiles it into a
                  folder of its own, where no hook is inlined or left out
@@ -95,9 +117,20 @@ lengi fuzz [options] prog.nim [args]
                  values that the program compares: equal values need equal hashes,
                  and an order has no circles. Compiles it into a folder of its own,
                  where no such proc is inlined
+  --contracts    test the contracts of the program: `requires` before a call, `ensures`
+                 after it, and `assume`, `assert` and `invariant` where they are.
+                 Contracts of the standard library are tested in calls that the program
+                 makes itself. Compiles it into a folder of its own
+  --weak-contracts
+                 run the program again for each proc with `ensures`, with a wrong result
+                 such as 0 or one less. Show which wrong results are not noticed by
+                 `ensures` or an error later. Limits: --runs:N, default 1000, and
+                 --time:N, default 60 seconds
   --exclusive    report a change of the location of a `var` parameter that is not made
                  through the parameter while the call runs. Compiles the program
                  into a folder of its own, where no such call is inlined
+  --lost-updates report a value that a thread read under a lock, changed, and wrote under the
+                 same lock later, although another thread had written there in between
   --array-bounds report an access that goes beyond an array but stays in the same
                  object, when it is made with a pointer to the array or an element
   --seed:N       another order of the threads and other addresses, default 0
@@ -111,11 +144,18 @@ lengi fuzz [options] prog.nim [args]
                  go on, but every one of them
   --outcomes     do not stop at an error, show each different result
   --order:TEXT   repeat one order of --all-orders
+  --shortest[:SECONDS]
+                 with --many-seeds or --all-orders: find the few switches of the threads
+                 that the error needs, print them and an option that repeats them.
+                 Stops after 1000 runs or 60 seconds. 0: no limit of time
+  --switches:TEXT
+                 repeat them, together with the same --seed
   --inputs:PATH  run the program once for each file in the folder PATH, with the file
                  as stdin, or with its name in place of the argument @@. Show each
                  different error once. Linux only
                  With fuzz: the files are examples of good inputs to begin with
-  --time:N       stop fuzz, --fail-allocs and --fail-calls after N seconds, default 60.
+  --time:N       stop fuzz, --fail-allocs, --fail-calls and --weak-contracts after N
+                 seconds, default 60.
                  With fuzz and --runs there is no limit
   --runs:N       stop them after N runs
   --max-steps:N  stop after N calls and jumps backwards, default 0: no limit
@@ -173,14 +213,28 @@ proc compiledFolder(cache: string): string =
       if kind == pcDir and fileExists(folder & "/" & splitFile(folder).name & ".c.nif"): result = folder
   except: discard
 
-proc compile(source, compiler, options: string; hooks, laws, exclusive: bool; dir: var string): string =
+proc compileAgain(cmd, note: string; old: seq[OldFile]; code: var int): string =
+  ## After a change of the checked sources `old`. If the compiler refuses the change, it gets the old files back. Returns
+  ## "" or the error message.
+  result = ""
+  if old.len == 0: return
+  code = execShellCmd(cmd)
+  if code == 0: return
+  result = restore(old)
+  if result.len > 0: return
+  code = execShellCmd(cmd)
+  if code == 0: writeMessage "lengi: note: " & note & " in this program\n"
+
+proc compile(source, compiler, options: string; opts: Options; dir: var string): string =
   ## Compiles a program into a folder of its own and finds its Leng files there. Returns "" or the error message. The
   ## compiler prints only if it fails.
   const
     NotFound = 127   ## exit codes of the shell
     NotExecutable = 126
   let cache = "nimcache/lengi/" & splitFile(source).name & "-" & pathKey(source) &
-              (if hooks: "-hooks" elif exclusive: "-exclusive" else: "") & (if laws: "-laws" else: "")
+              (if opts.hooks: "-hooks" elif opts.exclusive: "-exclusive" elif opts.weak: "-weak"
+               elif opts.contracts: "-contracts" else: "") &
+              (if opts.laws: "-laws" else: "")
   try: createDir(paths.path(cache))
   except: return "cannot create the folder " & cache & " here, start lengi in a folder with write permission"
   let log = cache & "/compile.log"
@@ -188,35 +242,30 @@ proc compile(source, compiler, options: string; hooks, laws, exclusive: bool; di
   let cmd = quoteShell(compiler) & " c -d:useMimalloc -d:lengi" & options & " --nimcache:" & quoteShell(cache) & " " &
             quoteShell(source) & " > " & quoteShell(log) & " 2>&1"
   forgetChanged cache
+  if opts.contracts: forgetContracts cache, lengiCommit
   var code = execShellCmd(cmd)
   noteSources cache
-  if code == 0 and laws:
-    var old: seq[OldFile] = @[]
+  var old: seq[OldFile] = @[]
+  if code == 0 and opts.laws:
     result = keepLaws(cache, old)
+    if result.len == 0: result = compileAgain(cmd, "calls that the compiler has inlined are not tested", old, code)
     if result.len > 0: return
-    if old.len > 0: code = execShellCmd(cmd)
-    if code != 0 and old.len > 0:     # it compiled before the change
-      result = restore(old)
-      if result.len > 0: return
-      code = execShellCmd(cmd)
-      if code == 0: writeMessage "lengi: note: calls that the compiler has inlined are not tested in this program\n"
+  if code == 0 and opts.contracts:
+    result = keepContracts(cache, lengiCommit, opts.weak, old)
+    if result.len == 0:
+      result = compileAgain(cmd, "the contracts are not tested, the compiler refuses the tests", old, code)
+    if result.len > 0: return
   for step in 1 .. 2:
-    if code != 0 or not hooks: break
+    if code != 0 or not opts.hooks: break
     var changed = false
     result = if step == 1: keepHooks([cache], ".s.nif", changed)
              else: keepHooks([cache & "/c", compiledFolder(cache)], ".x.nif", changed)
     if result.len > 0: return
     if changed: code = execShellCmd(cmd)
-  if code == 0 and exclusive:
-    var old: seq[OldFile] = @[]
+  if code == 0 and opts.exclusive:
     result = keepCalls(cache, old)
+    if result.len == 0: result = compileAgain(cmd, "calls that the compiler has inlined are not checked", old, code)
     if result.len > 0: return
-    if old.len > 0: code = execShellCmd(cmd)
-    if code != 0 and old.len > 0:     # it compiled before the change
-      result = restore(old)
-      if result.len > 0: return
-      code = execShellCmd(cmd)
-      if code == 0: writeMessage "lengi: note: calls that the compiler has inlined are not checked in this program\n"
   if code == NotFound or code == NotExecutable:
     return "cannot run the compiler " & compiler & ", name it with --nimony:/path/to/nimony/bin/nimony"
   if code != 0:
@@ -279,7 +328,7 @@ proc keepInput(): bool =
 proc showAll(c: Capture) =
   if not show(c): discard complain("the output of the run could not be shown completely")
 
-proc runSeeds(p: Program; args: seq[string]; opts: Options; seeds: int): Ending =
+proc runSeeds(p: Program; args: seq[string]; opts: Options; seeds, shortest: int): Ending =
   ## Runs the seeds up to the first one with an error or with an exit code that is not 0. Shows only the output of the
   ## last run. It is kept and not made by another run, because a program can depend on more than the seed.
   if not keepInput(): return refuse("cannot keep the input for several runs")
@@ -288,7 +337,10 @@ proc runSeeds(p: Program; args: seq[string]; opts: Options; seeds: int): Ending 
   if mine.style.color == AutoColor: mine.style.color = if useColor(AutoColor): AlwaysColor else: NoColor
   result = Ending(code: 0, finding: NothingFound)
   mine.seed = 0
+  let notes = if shortest >= 0: sharedNotes() else: nil
+  mine.notes = notes
   while true:
+    if notes != nil: notes.count = 0
     discard cSeek(0'i32, 0, 0'i32)
     var c = default(Capture)
     var problem = startCapture(c)
@@ -300,6 +352,11 @@ proc runSeeds(p: Program; args: seq[string]; opts: Options; seeds: int): Ending 
     let stop = passedStop()
     let isLast = result.code != 0 or stop != 0'i32 or mine.seed == seeds - 1
     if isLast:
+      if notes != nil and result.code != 0 and stop == 0'i32:
+        stderr.write "lengi: seed " & $mine.seed & " fails\n"
+        result = shorten(p, args, mine, result, notes, shortest, c)
+        close c
+        return
       stderr.write "lengi: " &
         (if stop != 0'i32: "stopped during seed " & $mine.seed
          elif result.code == 0: plural(seeds, "seed") & " without an error"
@@ -313,8 +370,12 @@ proc runSeeds(p: Program; args: seq[string]; opts: Options; seeds: int): Ending 
     if mine.coverage == AllLines: mine.coverage = RanLines
 
 type
+  BudgetUse = enum
+    NoBudget, CheckBudget, AcceptBudget
+
   Settings = object
     opts: Options
+    budget: BudgetUse
     seeds: int              ## 0: one run with `opts.seed`
     compiler: string
     compileOptions: string  ## quoted for the shell
@@ -329,10 +390,37 @@ type
     inputs: string          ## the folder with inputs, or ""
     limits: Limits          ## of fuzz, -1 seconds: not set
     fuzzing: bool
+    comparing: bool         ## `lengi same`, `fuzzing` is set too
+    oldName, newName: string   ## of the two programs in messages, if the targets are folders
     failAllocs, failCalls: bool   ## every allocation, every call of a file or socket function fails in a run of its own
     answer: int32           ## the file for the input that `fuzz` finds, -1: this is the process that waits for it
     repeat: string          ## the command for a run like this one, but with one input
+    shortest: int           ## the seconds to leave out choices of a run that fails, 0: no limit, -1: do not
     help, version: bool
+
+proc runOrders(p: Program; args: seq[string]; opts: Options; shortest: int): Ending =
+  ## --all-orders with --shortest: the search is a process of its own and leaves the choices of the order that fails.
+  parseAll p
+  var mine = opts
+  let notes = sharedNotes()
+  mine.orders.notes = notes
+  result = Ending(code: 0, finding: NothingFound)
+  if notes == nil: return refuse("cannot share memory with the runs")
+  var c = default(Capture)
+  var problem = startCapture(c)
+  if problem.len == 0 and c.pid == 0'i32: leaveCapture run(p, args, mine)
+  if problem.len == 0: problem = endCapture(c, result)
+  let stop = passedStop()
+  if problem.len > 0: result = refuse(problem)
+  elif stop != 0'i32 or not notes.isFound: showAll c
+  else:
+    mine.notes = notes
+    mine.orders.mode = Replay
+    if mine.orders.bound >= 0: mine.orders.plan = ",all"
+    mine.orders.bound = -1
+    result = shorten(p, args, mine, result, notes, shortest, c)
+  close c
+  if stop != 0'i32: endBy stop
 
 proc parseNumber(option: string; lowest: int; dest: var int): bool =
   ## Of `--name:N`.
@@ -371,9 +459,16 @@ proc parseOption(a: string; s: var Settings): bool =
   elif a.startsWith("--c-file:"): s.cFiles.add a.substr("--c-file:".len)
   elif a.startsWith("--c-option:"): s.cOptions.add a.substr("--c-option:".len)
   elif a == "--costs": s.opts.costs = true
+  elif a == "--growth": s.opts.growth = true
+  elif a == "--budget": s.budget = CheckBudget
+  elif a == "--budget:accept": s.budget = AcceptBudget
   elif a == "--coverage": s.opts.coverage = AllLines
   elif a == "--hooks": s.opts.hooks = true
   elif a == "--laws": s.opts.laws = true
+  elif a == "--contracts": s.opts.contracts = true
+  elif a == "--weak-contracts":
+    s.opts.contracts = true
+    s.opts.weak = true
   elif a == "--exclusive": s.opts.exclusive = true
   elif a == "--array-bounds": s.opts.arrayBounds = true
   elif a.startsWith("--seed:"): result = parseNumber(a, 0, s.opts.seed)
@@ -383,9 +478,18 @@ proc parseOption(a: string; s: var Settings): bool =
     if a != "--all-orders": result = parseNumber(a, 0, s.opts.orders.seconds)
   elif a.startsWith("--max-switches:"): result = parseNumber(a, 0, s.opts.orders.bound)
   elif a == "--outcomes": s.opts.orders.outcomes = true
+  elif a == "--lost-updates": s.opts.lostUpdates = true
+  elif a == "--shortest": s.shortest = 60
+  elif a.startsWith("--shortest:"): result = parseNumber(a, 0, s.shortest)
+  elif a.startsWith("--switches:"):
+    var choices: seq[Choice] = @[]
+    s.opts.switches = a.substr("--switches:".len)
+    s.opts.tellsTurns = true
+    result = parseChoices(s.opts.switches, choices)
   elif a.startsWith("--order:"):
     s.opts.orders.mode = Replay
     s.opts.orders.plan = a.substr("--order:".len)
+    s.opts.tellsTurns = true
     result = isOrder(s.opts.orders.plan)
   elif a.startsWith("--inputs:"):
     s.inputs = a.substr("--inputs:".len)
@@ -415,6 +519,8 @@ proc parseOption(a: string; s: var Settings): bool =
   # these come only from `launcher` and `enterSandbox`
   elif a == "--again": s.opts.restart.isAgain = true
   elif a.startsWith("--program-name:"): s.name = a.substr("--program-name:".len)
+  elif a.startsWith("--old-name:"): s.oldName = a.substr("--old-name:".len)
+  elif a.startsWith("--new-name:"): s.newName = a.substr("--new-name:".len)
   elif a.startsWith("--repeat:"): s.repeat = a.substr("--repeat:".len)
   elif a.startsWith("--answer:"):
     var file = 0
@@ -460,7 +566,8 @@ proc launcher(target, dir: string; options: seq[string]): string =
 proc enterSandbox(target, dir: string; args: seq[string]; s: Settings): string =
   ## Comes back only if it fails. The compiler has finished, it needs to write.
   let whole = wholePath(dir)
-  var command = if s.fuzzing: @["fuzz"] else: @[]
+  var command = if s.comparing: @["same", "--old-name:" & s.oldName, "--new-name:" & s.newName]
+                elif s.fuzzing: @["fuzz"] else: @[]
   for a in s.passed: command.add a
   if s.opts.style.color != AutoColor:
     command.add if s.opts.style.color == AlwaysColor: "--color:always" else: "--color:never"
@@ -474,8 +581,11 @@ proc enterSandbox(target, dir: string; args: seq[string]; s: Settings): string =
   for i in 1 ..< args.len: command.add args[i]
   let writable = if s.writable.len > 0: wholePath(s.writable) else: ""
   var needed = @[whole, parentDir(wholePath(target))]
+  if s.comparing:
+    needed.add wholePath(args[1])
+    needed.add parentDir(wholePath(s.newName))
   if s.inputs.len > 0: needed.add wholePath(s.inputs)
-  if s.opts.exclusive: needed.add parentDir(parentDir(whole))
+  if s.opts.exclusive or s.opts.contracts: needed.add parentDir(parentDir(whole))
   result = restartInSandbox(command, writable, needed)
 
 proc startBatch(p: Program; args: seq[string]; opts: Options; b: Batch; traced = false): Ending =
@@ -574,6 +684,26 @@ proc trialRun(p: Program; args: seq[string]; opts: Options; c: var Capture; endi
   if result.len == 0:
     result = if patience > 0'i64: endCaptureWithin(c, ending, patience, late) else: endCapture(c, ending)
 
+proc firstRun(p: Program; args: seq[string]; opts: Options; what: string; ending: var Ending;
+              patience: var int64): bool =
+  ## The run without a change, before those with one. False if there is nothing more to do. `patience`: for the other
+  ## runs, which may wait for ever.
+  var c = default(Capture)
+  var late = false
+  let before = ticks(getMonoTime())
+  let problem = trialRun(p, args, opts, c, ending, 0'i64, late)
+  if problem.len > 0:
+    close c
+    ending = refuse(problem)
+    return false
+  showAll c
+  close c
+  let stop = passedStop()
+  if stop != 0'i32: endBy stop
+  patience = 10'i64 * (ticks(getMonoTime()) - before) + 5_000_000_000'i64
+  result = ending.finding == NothingFound
+  if not result: stderr.write "lengi: the run without a " & what & " ends with a report, no " & what & " was tried\n"
+
 proc reportKey(errors: string): string =
   ## The first line of the report without its numbers, and its place. Two runs with the same key have found the same.
   result = ""
@@ -613,23 +743,14 @@ proc runFailures(p: Program; args: seq[string]; opts: Options; s: Settings): End
   var kinds: set[FaultKind] = {}
   if s.failAllocs: kinds.incl FailAlloc
   if s.failCalls: kinds.incl FailCall
-  var c = default(Capture)
   result = Ending(code: 0, finding: NothingFound)
-  var late = false
-  let before = ticks(getMonoTime())
-  var problem = trialRun(p, args, mine, c, result, 0'i64, late)
-  if problem.len > 0:
-    close c
-    return refuse(problem)
-  showAll c
-  close c
-  var stop = passedStop()
-  if stop != 0'i32: endBy stop
-  if result.finding != NothingFound:
-    stderr.write "lengi: the run without a failure ends with a report, no failure was tried\n"
-    return
+  var patience = 0'i64
+  if not firstRun(p, args, mine, "failure", result, patience): return
   let start = ticks(getMonoTime())
-  let patience = 10'i64 * (start - before) + 5_000_000_000'i64    # a run with a failure may wait for ever
+  var c = default(Capture)
+  var late = false
+  var problem = ""
+  var stop = 0'i32
   let seconds = if s.limits.seconds >= 0: s.limits.seconds else: Seconds
   let limit = if s.limits.runs > 0: s.limits.runs else: Runs
   let found = plan(mine.faults, kinds, high(int))
@@ -691,6 +812,46 @@ proc runFailures(p: Program; args: seq[string]; opts: Options; s: Settings): End
     stderr.write "lengi: " & plural(found.unnoted, "call") & " at more places were left out, there are too many\n"
   if worst != NothingFound: result = endingWith(worst)
 
+proc runChanges(p: Program; args: seq[string]; opts: Options; s: Settings): Ending =
+  ## The first run changes nothing and notes which procs with `ensures` it reaches. In each of the others one of them gives
+  ## a wrong result at every call.
+  const
+    Runs = 1000
+    Seconds = 60
+  if not keepInput(): return refuse("cannot keep the input for several runs")
+  parseAll p
+  var mine = opts
+  if not startTrials(mine.trial): return refuse("cannot share memory with the runs")
+  result = Ending(code: 0, finding: NothingFound)
+  var patience = 0'i64
+  if not firstRun(p, args, mine, "wrong result", result, patience): return
+  let contracts = readContracts(p.dir & "/../..")
+  let start = ticks(getMonoTime())
+  let seconds = if s.limits.seconds >= 0: s.limits.seconds else: Seconds
+  let limit = if s.limits.runs > 0: s.limits.runs else: Runs
+  var tried: seq[int] = @[]
+  for i in 0 ..< contracts.changes.len:
+    if isReached(mine.trial, i): tried.add i
+  var found = Weak(missed: @[], byEnsures: 0, byFailure: 0, same: 0, left: tried.len)
+  for i in tried:
+    if tried.len - found.left >= limit or ticks(getMonoTime()) - start >= int64(seconds) * 1_000_000_000'i64: break
+    dec found.left
+    mine.trial.chosen = i
+    var c = default(Capture)
+    var ending = default(Ending)
+    var late = false
+    let problem = trialRun(p, args, mine, c, ending, patience, late)
+    let errors = if problem.len == 0: errorsOf(c) else: ""
+    close c
+    if problem.len > 0: return refuse(problem)
+    let stop = passedStop()
+    if stop != 0'i32: endBy stop
+    if errors.contains("broken-contract"): inc found.byEnsures
+    elif late or ending.finding != NothingFound or ending.code != result.code: inc found.byFailure
+    elif hasDiffered(mine.trial, i): found.missed.add contracts.changes[i]
+    else: inc found.same
+  printWeak found, opts.style
+
 proc prepareC(target: string; s: Settings; dir: var string): string =
   ## Makes the folder of a program in C. Returns "" or the error message.
   var sources: seq[CFile] = @[]
@@ -725,24 +886,99 @@ proc prepareNim(target: string; s: Settings; dir: var string): string =
   dir = cache & "/c/" & name
   result = writeProgram(cache, name, getEnv("CC", "cc"), sources, libraryOf(sources))
 
+proc prepareTarget(target: string; s: Settings; dir: var string): string =
+  ## Compiles a source file, `dir` is the folder for `load`. Returns "" or the error message.
+  dir = target
+  if s.isNim and target.endsWith(".nim"): prepareNim(target, s, dir)
+  elif target.endsWith(".nim"):
+    if not fileExists(target): "no file " & target
+    else: compile(target, s.compiler, s.compileOptions, s.opts, dir)
+  elif target.endsWith(".c"): prepareC(target, s, dir)
+  else: ""
+
+proc missingFor(opts: Options; dir: string): string =
+  ## Why the program in `dir` cannot be tested with these options, or "".
+  if isCProgram(dir) and (opts.hooks or opts.exclusive or opts.laws or opts.contracts):
+    "--hooks, --laws, --contracts and --exclusive are for programs in Nimony"
+  elif (opts.exclusive or opts.laws) and not hasSources(dir & "/../.."):
+    (if opts.laws: "--laws" else: "--exclusive") & " needs the files *.s.nif of the compiler two folders above " & dir
+  elif opts.contracts and not hasContracts(dir & "/../.."):
+    "--contracts needs the source of the program and not a folder"
+  else: ""
+
+proc load(p: Program; target, dir: string): string =
+  ## Returns "" or the error message.
+  let isC = isCProgram(dir)
+  result = if isC: loadCProgram(p, dir) else: loadProgram(p, dir)
+  if result.len > 0:
+    if fileExists(target & ".nim"): result = "no folder " & target & ", for the program use " & target & ".nim"
+    return
+  if not isC: loadCFiles p, dir
+  let early = constructorOf(p)
+  if early.len > 0: return "unsupported: the C function " & early & " that runs before the program starts"
+  askHeaders p, dir, isKnownConstant
+
+proc givenInput(): string =
+  ## What the user has sent to lengi, "" from a terminal.
+  if keepInput(): contents(0'i32) else: ""
+
+proc runBoth(old, new: string; args: seq[string]; settings: Settings): Ending =
+  ## `lengi same`. This process gets the old program and the search, a second one the new program.
+  var s = settings
+  var dirs = [old, new]
+  for i, target in [old, new]:
+    var problem = prepareTarget(target, s, dirs[i])
+    if problem.len == 0: problem = missingFor(s.opts, dirs[i])
+    if problem.len > 0: return refuse(problem)
+  if s.oldName.len == 0: s.oldName = old
+  if s.newName.len == 0: s.newName = new
+  if s.repeat.len == 0:
+    s.repeat = "lengi same --runs:1" & commandLine(s, @[old, new] & args).substr("lengi".len)
+  if s.answer < 0'i32:
+    s.answer = hostMemoryFile()
+    if s.answer < 0'i32: return refuse("cannot keep the input")
+    let pid = cFork()
+    if pid < 0'i32: return refuse("cannot start a process for the search")
+    if pid > 0'i32: return endSearch(pid, new, s)
+  if s.sandbox: return refuse(enterSandbox(old, dirs[0], @[old, dirs[1]] & args, s))
+  var link = default(Link)
+  if not newLink(link): return refuse("cannot connect two processes")
+  let given = givenInput()
+  let pid = cFork()
+  if pid < 0'i32: return refuse("cannot start a process for the new program")
+  let isNew = pid == 0'i32
+  keepEnds link, isNew
+  let k = if isNew: 1 else: 0
+  let start = launcher(dirs[k], dirs[k], s.opts.restart.options)
+  let named = @[(if start.len > 0: start else: dirs[k])] & args
+  let p = newProgram()
+  let problem = load(p, dirs[k], dirs[k])
+  if problem.len > 0: return refuse((if isNew: s.newName else: s.oldName) & ": " & problem)
+  var opts = s.opts
+  opts.restart.dir = wholePath(dirs[k])
+  opts.restart.options.add "--program-name:" & named[0]
+  let repeat = limitRuns(opts)
+  if isNew:
+    # What the old program does within the limit may need some more here, that is no difference.
+    if repeat.steps.len > 0: opts.maxSteps = 10'i64 * opts.maxSteps
+    return startBatch(p, named, opts, newFollower(link))
+  var limits = s.limits
+  if limits.seconds < 0: limits.seconds = if limits.runs > 0: 0 else: 60
+  var seeds: seq[string] = @[]
+  if s.inputs.len > 0:
+    seeds = filesIn(s.inputs)
+    if seeds.len == 0: return refuse("no files in " & s.inputs)
+  let f = newComparer(link, s.oldName, s.newName)
+  setUp f, seeds, opts.seed, limits, s.answer, Repeat(steps: "", heap: ""), given
+  result = startBatch(p, named, opts, f, traced = true)
+
 proc runTarget(target: string; args: seq[string]; settings: Settings): Ending =
   var s = settings
   var dir = target
-  if s.isNim and target.endsWith(".nim"):
-    let problem = prepareNim(target, s, dir)
-    if problem.len > 0: return refuse(problem)
-  elif target.endsWith(".nim"):
-    if not fileExists(target): return refuse("no file " & target)
-    let problem = compile(target, s.compiler, s.compileOptions, s.opts.hooks, s.opts.laws, s.opts.exclusive, dir)
-    if problem.len > 0: return refuse(problem)
-  elif target.endsWith(".c"):
-    let problem = prepareC(target, s, dir)
-    if problem.len > 0: return refuse(problem)
-  if isCProgram(dir) and (s.opts.hooks or s.opts.exclusive or s.opts.laws):
-    return refuse("--hooks, --laws and --exclusive are for programs in Nimony")
-  if (s.opts.exclusive or s.opts.laws) and not hasSources(dir & "/../.."):
-    let option = if s.opts.laws: "--laws" else: "--exclusive"
-    return refuse(option & " needs the files *.s.nif of the compiler two folders above " & dir)
+  let failure = prepareTarget(target, s, dir)
+  if failure.len > 0: return refuse(failure)
+  let missing = missingFor(s.opts, dir)
+  if missing.len > 0: return refuse(missing)
   if s.repeat.len == 0 and (s.fuzzing or s.inputs.len > 0 or s.failAllocs or s.failCalls):
     s.repeat = commandLine(s, args)
   if s.fuzzing and s.answer < 0'i32:
@@ -757,15 +993,8 @@ proc runTarget(target: string; args: seq[string]; settings: Settings): Ending =
     if start.len > 0: named[0] = start
   if s.sandbox: return refuse(enterSandbox(target, dir, named, s))
   let p = newProgram()
-  let isC = isCProgram(dir)
-  let problem = if isC: loadCProgram(p, dir) else: loadProgram(p, dir)
-  if problem.len > 0:
-    if fileExists(target & ".nim"): return refuse("no folder " & target & ", for the program use " & target & ".nim")
-    return refuse(problem)
-  if not isC: loadCFiles p, dir
-  let early = constructorOf(p)
-  if early.len > 0: return refuse("unsupported: the C function " & early & " that runs before the program starts")
-  askHeaders p, dir, isKnownConstant
+  let problem = load(p, target, dir)
+  if problem.len > 0: return refuse(problem)
   var opts = s.opts
   opts.restart.dir = wholePath(dir)
   opts.restart.options.add "--program-name:" & named[0]
@@ -775,8 +1004,10 @@ proc runTarget(target: string; args: seq[string]; settings: Settings): Ending =
     if opts.style.color == AutoColor: opts.style.color = if useColor(AutoColor): AlwaysColor else: NoColor
   if s.fuzzing: result = runFuzzer(p, named, opts, s)
   elif s.inputs.len > 0: result = runInputs(p, named, opts, s)
-  elif s.seeds > 0: result = runSeeds(p, named, opts, s.seeds)
+  elif s.seeds > 0: result = runSeeds(p, named, opts, s.seeds, s.shortest)
   elif s.failAllocs or s.failCalls: result = runFailures(p, named, opts, s)
+  elif opts.weak: result = runChanges(p, named, opts, s)
+  elif s.shortest >= 0: result = runOrders(p, named, opts, s.shortest)
   else: result = run(p, named, opts)
 
 proc testFiles(folder: string; files: var seq[string]): string =
@@ -806,6 +1037,54 @@ proc hasReport(errors, kind: string): bool =
     if line.startsWith("lengi: error: " & kind & ":") or line.startsWith("{\"kind\":\"" & kind & "\""): return true
   result = false
 
+proc testProgram(file: string; s: Settings; c: var Capture; ending: var Ending): string =
+  ## In a process of its own. Returns "" or the error message.
+  c = default(Capture)
+  ending = default(Ending)
+  result = startCapture(c)
+  if result.len == 0 and c.pid == 0'i32: leaveCapture runTarget(file, @[file], s)
+  if result.len == 0: result = endCapture(c, ending)
+
+proc versionOf(compiler: string): string =
+  ## The line that the compiler prints, such as `0.6.5 [linux; amd64]`.
+  result = "unknown"
+  try:
+    let (output, code) = execCmdEx(quoteShell(compiler) & " --version")
+    if code == 0: result = output.strip()
+  except: discard
+  if result.contains('\n'): result = result.substr(0, result.find('\n') - 1)
+
+proc judgeCosts(costs: var Costs; file: string; s: Settings; first: Capture; status, details: var string;
+                cheaper: var int): bool =
+  ## Compares what the program cost, or stores it. False if it costs too much. A second run tells whether the numbers
+  ## are the same in every run.
+  let name = extractFilename(file)
+  var e = default(Entry)
+  var again = default(Entry)
+  if not entryOf(costsOf(first), name, e):
+    status = "the costs are not known"
+    return false
+  var change = compare(costs, e)
+  if s.budget == AcceptBudget or isMore(change):
+    var c = default(Capture)
+    var ending = default(Ending)
+    if testProgram(file, s, c, ending).len == 0 and entryOf(costsOf(c), name, again): repeats e, again
+    close c
+    change = compare(costs, e)
+  result = true
+  if s.budget == AcceptBudget:
+    if isNew(change): status = "ok, stored"
+    elif differs(change) != {}: details = text(change, differs(change))
+    keep costs, e
+  elif isNew(change):
+    status = "not in the file with the costs"
+    result = false
+  elif isMore(change):
+    status = "costs more"
+    result = false
+    if s.opts.style.json: stderr.write json(change, file) else: details = text(change, more(change))
+  elif isLess(change, costs): inc cheaper
+
 proc runTests(folder: string; settings: Settings): int =
   var files: seq[string] = @[]
   let unreadable = testFiles(folder, files)
@@ -814,15 +1093,23 @@ proc runTests(folder: string; settings: Settings): int =
   if s.opts.style.color == AutoColor: s.opts.style.color = if useColor(AutoColor): AlwaysColor else: NoColor
   openNull 0'i32, 0'i32
   s.linesElsewhere = s.opts.coverage != NoLines
-  var failed, unsupported, known = 0
+  var costs = default(Costs)
+  var madeWith = ""
+  s.opts.budget = s.budget != NoBudget
+  if s.opts.budget:
+    madeWith = versionOf(s.compiler)
+    costs = newCosts(folder, madeWith)
+    let problem = read(costs)
+    if problem.len > 0 and (s.budget == CheckBudget or not problem.startsWith("no file")):
+      return complain(problem & (if problem.startsWith("no file"): ", --budget:accept makes it" else: ""))
+  var names: seq[string] = @[]
+  var failed, unsupported, known, expensive, cheaper = 0
   for file in files:
     stdout.write printable(file) & ": "
     flushFile stdout
     var c = default(Capture)
     var ending = default(Ending)
-    var problem = startCapture(c)
-    if problem.len == 0 and c.pid == 0'i32: leaveCapture runTarget(file, @[file], s)
-    if problem.len == 0: problem = endCapture(c, ending)
+    let problem = testProgram(file, s, c, ending)
     if problem.len > 0:
       close c
       return complain(problem)
@@ -830,9 +1117,16 @@ proc runTests(folder: string; settings: Settings): int =
     if stop != 0'i32: ending = Ending(code: 128 + int(stop), finding: NothingFound)
     var expected = knownReport(file)
     if expected == "leak" and not s.opts.leaks or expected == "broken-hook" and not s.opts.hooks or
-        expected == "broken-law" and not s.opts.laws: expected = ""
+        expected == "broken-law" and not s.opts.laws or expected == "broken-contract" and not s.opts.contracts:
+      expected = ""
     let isKnown = expected.len > 0 and hasReport(errorsOf(c), expected)
     let isGone = expected.len > 0 and not isKnown and ending.finding != UnsupportedFound
+    var status = "ok"
+    var details = ""
+    var isAffordable = true
+    names.add extractFilename(file)
+    if s.opts.budget and ending.code == 0 and ending.finding == NothingFound and expected.len == 0:
+      isAffordable = judgeCosts(costs, file, s, c, status, details, cheaper)
     stdout.write (if isKnown: "known " & expected
                   elif isGone: "no " & expected & " report, correct the line `# lengi: known`"
                   else:
@@ -840,40 +1134,59 @@ proc runTests(folder: string; settings: Settings): int =
                     of ErrorFound: "error"
                     of LeaksFound: "leak"
                     of UnsupportedFound: "unsupported"
-                    of NothingFound: (if ending.code == 0: "ok" else: "exit code " & $ending.code)) & "\n"
+                    of NothingFound: (if ending.code == 0: status else: "exit code " & $ending.code)) & "\n"
+    stdout.write details
     flushFile stdout
     if ending.code != 0 and not isKnown: showAll c
     if stop != 0'i32: endBy stop
     if isKnown: inc known
     elif ending.finding == UnsupportedFound: inc unsupported
     elif ending.code != 0 or isGone: inc failed
+    elif not isAffordable:
+      inc failed
+      inc expensive
     close c
   stdout.write plural(files.len, "program") & ": " &
     $(files.len - failed - unsupported - known) & " ok, " & (if known > 0: $known & " known, " else: "") & $failed &
     " failed, " & $unsupported & " unsupported\n"
+  if s.budget == AcceptBudget:
+    keepOnly costs, names
+    setCompiler costs, madeWith
+    let problem = write(costs)
+    if problem.len > 0: return complain(problem)
+    return if failed > 0: 101 elif unsupported > 0: 103 else: 0
+  if cheaper > 0:
+    stdout.write plural(cheaper, "program") & (if cheaper == 1: " costs" else: " cost") &
+      " less than stored, --budget:accept keeps the lower numbers as the limit\n"
+  if expensive > 0 and not sameCompiler(costs, madeWith):
+    stdout.write "lengi: the stored costs are of the compiler " & compilerOf(costs) & ", this one is " & madeWith & "\n"
   result = if failed > 0: 101 elif unsupported > 0: 103 else: 0
 
 proc isForWholeRun(option: string): bool =
   ## Not for a program that the tested one starts.
   result = false
-  for name in ["--many-seeds:", "--coverage", "--sandbox", "--verdict:", "--inputs:", "--time:", "--runs:", "--repeat:", "--answer:",
-               "--again", "--program-name:", "--c-file:", "--c-option:", "--all-orders", "--max-switches:", "--outcomes", "--order:", "--fail-"]:
+  for name in ["--budget", "--old-name:", "--new-name:", "--many-seeds:", "--coverage", "--sandbox", "--verdict:", "--inputs:", "--time:", "--runs:", "--repeat:", "--answer:",
+               "--again", "--program-name:", "--c-file:", "--c-option:", "--all-orders", "--max-switches:", "--outcomes", "--order:",
+               "--shortest", "--switches:", "--fail-"]:
     if option.startsWith(name): return true
 
 proc main(): int =
-  var s = Settings(opts: Options(leaks: false, track: Track(heapBlock: 0, name: "", offset: -1), costs: false, coverage: NoLines,
-                                 hooks: false, laws: false, exclusive: false, arrayBounds: false, maxSteps: 0'i64, seed: 0, maxHeap: 0,
-                                 faults: noFaults(),
+  var s = Settings(opts: Options(leaks: false, track: Track(heapBlock: 0, name: "", offset: -1), costs: false,
+                                 growth: false, budget: false, coverage: NoLines,
+                                 hooks: false, laws: false, contracts: false, weak: false,
+                                 trial: noWrongResult(), exclusive: false, arrayBounds: false,
+                                 maxSteps: 0'i64, seed: 0, maxHeap: 0,
+                                 faults: noFaults(), notes: nil, switches: "", tellsTurns: false, lostUpdates: false,
                                  style: Style(json: false, color: AutoColor),
                                  restart: Restart(options: @[], dir: "", isAgain: false),
-                                 orders: OrderSettings(mode: Off, seconds: 60, bound: -1, outcomes: false, plan: "")),
-                   seeds: 0, compiler: getEnv("NIMONY", "nimony"), compileOptions: "", cFiles: @[], cOptions: @[],
+                                 orders: OrderSettings(mode: Off, seconds: 60, bound: -1, outcomes: false, plan: "", notes: nil)),
+                   budget: NoBudget, seeds: 0, compiler: getEnv("NIMONY", "nimony"), compileOptions: "", cFiles: @[], cOptions: @[],
                    isNim: false, nim: getEnv("NIM", "nim"),
                    sandbox: false,
                    writable: "", name: "", linesElsewhere: false, passed: @[], inputs: "",
-                   limits: Limits(seconds: -1, runs: 0), fuzzing: false, failAllocs: false, failCalls: false,
+                   limits: Limits(seconds: -1, runs: 0), fuzzing: false, comparing: false, oldName: "", newName: "", failAllocs: false, failCalls: false,
                    answer: -1'i32, repeat: "",
-                   help: false, version: false)
+                   shortest: -1, help: false, version: false)
   var targets: seq[string] = @[]
   var testing = false
   for i in 1 .. paramCount():
@@ -884,6 +1197,9 @@ proc main(): int =
     elif a == "test" and targets.len == 0 and not (testing or s.fuzzing): testing = true
     elif a == "nim" and targets.len == 0 and not s.isNim: s.isNim = true
     elif a == "fuzz" and targets.len == 0 and not (testing or s.fuzzing): s.fuzzing = true
+    elif a == "same" and targets.len == 0 and not (testing or s.fuzzing):
+      s.fuzzing = true
+      s.comparing = true
     else: targets.add a
   if s.help:
     stdout.write Usage & "\n"
@@ -891,7 +1207,7 @@ proc main(): int =
   if s.version:
     stdout.write "lengi " & lengiCommit & ", built with Nimony " & nimonyCommit & "\n"
     return 0
-  if targets.len == 0 or (testing and targets.len > 1):
+  if targets.len == 0 or (testing and targets.len > 1) or (s.comparing and targets.len < 2):
     stderr.write Usage & "\n"
     return 2
   when defined(macosx):
@@ -907,8 +1223,20 @@ proc main(): int =
       let file = hostMemoryFile()
       if file < 0'i32: return complain("cannot keep the lines that ran")
       keepLines file
-  if not (s.fuzzing or s.failAllocs or s.failCalls) and (s.limits.seconds >= 0 or s.limits.runs > 0):
-    return complain("--time and --runs are for fuzz, --fail-allocs and --fail-calls")
+  if not (s.fuzzing or s.failAllocs or s.failCalls or s.opts.weak) and (s.limits.seconds >= 0 or s.limits.runs > 0):
+    return complain("--time and --runs are for fuzz, --fail-allocs, --fail-calls and --weak-contracts")
+  if s.opts.growth and (testing or s.budget != NoBudget or s.fuzzing or s.inputs.len > 0 or s.opts.orders.mode != Off or
+      s.opts.hooks or s.opts.laws or s.opts.contracts or s.opts.exclusive or s.failAllocs or s.failCalls):
+    return complain("--growth is for one run, it cannot be used with test, fuzz, --inputs, --all-orders, --order, --hooks, " &
+      "--laws, --contracts, --exclusive, --fail-allocs or --fail-calls")
+  if s.budget != NoBudget:
+    if not testing and not hasResultFile(): return complain("--budget needs `lengi test FOLDER`")
+    if s.seeds > 0 or s.opts.seed != 0 or s.opts.orders.mode != Off or s.opts.hooks or s.opts.laws or
+        s.opts.contracts or s.opts.exclusive or s.failAllocs or s.failCalls or s.opts.faults.on or s.opts.costs or
+        s.opts.switches.len > 0 or tracks(s.opts.track):
+      return complain("--budget cannot be used with --seed, --many-seeds, --all-orders, --order, --switches, --hooks, --laws, " &
+        "--contracts, --exclusive, --costs, --track or calls that fail")
+    s.opts.budget = true
   if s.fuzzing and not s.sandbox and s.answer < 0'i32:
     s.sandbox = sandboxProblem("").len == 0
     if not s.sandbox: stderr.write "lengi: there is no sandbox here, the program can change files\n"
@@ -923,6 +1251,12 @@ proc main(): int =
       s.opts.orders.mode != Off):
     return complain("--exclusive cannot be used with --hooks, --laws, --costs, --track, --inputs, --all-orders, --order " &
       "or fuzz")
+  if s.opts.contracts and (s.opts.hooks or s.opts.laws or s.opts.exclusive or s.opts.costs or tracks(s.opts.track)):
+    return complain("--contracts cannot be used with --hooks, --laws, --exclusive, --costs or --track")
+  if s.opts.weak and (testing or s.fuzzing or s.inputs.len > 0 or s.seeds > 0 or s.opts.orders.mode != Off or
+      s.opts.switches.len > 0 or s.opts.coverage != NoLines):
+    return complain("--weak-contracts cannot be used with test, fuzz, --inputs, --many-seeds, --all-orders, " &
+      "--order, --switches or --coverage")
   if s.sandbox:
     let problem = sandboxProblem(s.writable)
     if problem.len > 0: return complain(problem)
@@ -934,14 +1268,18 @@ proc main(): int =
                     "or fuzz")
   if failing and s.opts.faults.on:
     return complain("--fail-allocs and --fail-calls choose the call that fails, leave out the option for one call")
-  if (failing or s.opts.faults.on) and (s.opts.hooks or s.opts.laws or s.opts.orders.mode != Off):
-    return complain("a call that fails cannot be combined with --hooks, --laws, --all-orders or --order")
+  if (failing or s.opts.faults.on) and (s.opts.hooks or s.opts.laws or s.opts.contracts or s.opts.orders.mode != Off):
+    return complain("a call that fails cannot be combined with --hooks, --laws, --contracts, --all-orders or --order")
   if s.opts.orders.mode != Off and (s.seeds > 0 or s.opts.maxHeap > 0):
     return complain("--all-orders and --order cannot be combined with --many-seeds or --max-heap")
   if s.opts.orders.mode != Off and (s.fuzzing or s.inputs.len > 0):
     return complain("--all-orders and --order cannot be combined with --inputs or fuzz")
   if s.opts.orders.mode == Explore and s.opts.costs:
     return complain("--costs cannot be used with --all-orders, use it with --order for one of them")
+  if s.shortest >= 0 and (s.seeds == 0 and s.opts.orders.mode != Explore or s.opts.orders.outcomes):
+    return complain("--shortest needs --many-seeds or --all-orders, without --outcomes")
+  if s.opts.switches.len > 0 and (s.seeds > 0 or s.fuzzing or s.inputs.len > 0 or s.opts.orders.mode != Off):
+    return complain("--switches cannot be used with --many-seeds, --all-orders, --order, --inputs or fuzz")
   let target = targets[0]
   if s.name.len > 0: targets[0] = s.name
   let prints = s.opts.coverage == AllLines and not s.linesElsewhere
@@ -949,7 +1287,7 @@ proc main(): int =
     result = runTests(target, s)
     if prints: printCoverage s.opts.style
     return
-  let ending = runTarget(target, targets, s)
+  let ending = if s.comparing: runBoth(target, targets[1], targets[2 .. ^1], s) else: runTarget(target, targets, s)
   if prints: printCoverage s.opts.style
   writeVerdict ending
   result = ending.code

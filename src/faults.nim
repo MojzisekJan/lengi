@@ -60,6 +60,14 @@ type
 proc hostMmap(address: nil pointer; size: uint; prot, flags, fd: int32; offset: int): nil pointer {.
   importc: "mmap", header: "<sys/mman.h>".}
 
+proc sharedMemory*(size: int): nil pointer =
+  ## Zeros that the processes made later share, or nil.
+  const
+    ReadWrite = 3'i32
+    SharedPages = int32(MapAnonymous or 1)
+  result = hostMmap(nil, uint(size), ReadWrite, SharedPages, -1'i32, 0)
+  if cast[int](result) == -1: result = nil
+
 proc noCounter(): Counter = Counter(seen: 0, failAt: 0, andLater: false, failed: 0, site: 0'i32, what: 0'i32)
 
 proc noFaults*(): Faults =
@@ -67,11 +75,8 @@ proc noFaults*(): Faults =
 
 proc sharePlaces*(f: var Faults): bool =
   ## Before the runs. False if there is no memory for it.
-  const
-    ReadWrite = 3'i32
-    SharedPages = int32(MapAnonymous or 1)
-  let p = hostMmap(nil, uint(sizeof(Shared)), ReadWrite, SharedPages, -1'i32, 0)
-  result = p != nil and cast[int](p) != -1
+  let p = sharedMemory(sizeof(Shared))
+  result = p != nil
   if result: f.shared = cast[unchecked ptr Shared](p)
 
 proc forget*(f: var Faults) =

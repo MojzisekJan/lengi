@@ -43,7 +43,9 @@ type
     Leak = "leak"
     BrokenHook = "broken-hook"    ## only with `--hooks`
     BrokenLaw = "broken-law"      ## only with `--laws`
+    BrokenContract = "broken-contract"    ## only with `--contracts`
     ChangedParam = "changed-param"    ## only with `--exclusive`
+    LostUpdate = "lost-update"    ## only with `--lost-updates`
     Allocates = "no-alloc"        ## a heap allocation under a proc with the pragma `noAlloc`
     Unsupported = "unsupported"
 
@@ -102,6 +104,8 @@ proc isLibraryFolder(file: string; size: int): bool =
   if result: libraryFolder = folder
   else: otherFolder = folder
 
+const Generated = "generated_not_to_break_here"     ## the file that Nim 2 names for code without a line of its own
+
 proc isMadeByNim*(file: string): bool =
   ## A C file of the compiler of Nim 2.
   nimFolder.len > 0 and file.endsWith(".nim.c")
@@ -112,7 +116,9 @@ proc libraryPart*(file: string): int =
   const Tools = "/src/lib/"
   if nimFolder.len > 0:
     if file.startsWith(nimFolder): return nimFolder.len
+    if file == Generated: return 0
     if isMadeByNim(file): return file.rfind('/') + 1
+    if file.endsWith("generated_not_to_break_here"): return 0      # for the C code at the end of a module
   let at = file.find("/lib/std/")
   if at >= 0: return if isLibraryFolder(file, at + "/lib/std/".len): at + "/lib/".len else: -1
   let tool = file.find(Tools)

@@ -34,7 +34,7 @@ type
   Batch* = ref object of RootObj
     ## What `eval.nim` asks for the next run. `runNext` belongs to the kind of the batch.
     shared*: unchecked ptr Shared
-    input, output, err: int32            ## files that all runs use in turn
+    input*, output*, err*: int32         ## files that all runs use in turn
     trace*: TracePtr                     ## nil unless inputs are made up
     asFile*: bool                        ## the input is a file and not stdin
     started: int32                       ## the running process, 0 if there is none
@@ -101,7 +101,7 @@ proc isPrivate*(id: int32): bool =
                  FnAtexit} or
     isStringCall(id) or (f >= FnPopcount and f <= FnMiSize) or (f >= FnPthreadCreate and f <= FnNanosleep) or f >= FnSin
 
-proc sharedMemory(size: int): nil pointer =
+proc sharedMemory*(size: int): nil pointer =
   ## All zero. Nil if there is none.
   const
     ReadWrite = 3'i32
@@ -163,6 +163,12 @@ proc writeAll*(fd: int32; s: string): bool =
     if n <= 0: return false
     done += n
   result = true
+
+proc replace*(fd: int32; s: string) =
+  ## The contents of the file.
+  empty fd
+  if not writeAll(fd, s): quit "lengi: no room for an input or an output"
+  discard hostSeek(fd, 0, 0'i32)
 
 proc startRun*(b: Batch; input: string): bool =
   ## Makes the process for one input. True in the new process.

@@ -4,10 +4,13 @@
 ## seed, a program of `lengi test`, or a process that the program made. So each of them adds its lines to one file in
 ## memory, see `keepLines` in messages.nim, and the first process of lengi puts them together at the end.
 ##
+## At the end there is a second list: what the program takes for granted. These are `assume` when nothing tests it, and lines
+## with `cast`, `addr` or an index into a pointer that did not run, so that nothing is known about them.
+##
 ## A line counts as one that ran as soon as one statement on it has run, in any instance of a generic proc.
 
 import std / [tables, sets, algorithm, strutils, syncio]
-import values, messages, modules, cfiles, code, emitter, report, varparams
+import values, messages, modules, cfiles, code, emitter, report, varparams, contracts
 
 type
   Line = object
@@ -26,13 +29,17 @@ type
     first, last: int
     whole: string          ## the proc, if none of its lines ran
 
+  Granted = object
+    untested: seq[Line]    ## with `assume`
+    unsafe: seq[Line]      ## that did not run
+
 const Separator = '\t'
 
-proc isOwn(file: string): bool =
+proc isOwn*(file: string): bool =
   ## Not a header of the system, and not the C code that lengi adds.
   file.len > 0 and file[0] != '<' and not file.startsWith("/usr/") and libraryPart(file) < 0
 
-proc isWritten(m: Machine; decl: Cursor; name: string): bool =
+proc isWritten*(m: Machine; decl: Cursor; name: string): bool =
   ## The compiler makes hooks such as `=destroy` for a type, with the places of its fields.
   var source = ""
   not name.startsWith("=") or sourceLine(posOf(m.prog, decl), source) and source.contains(name)
@@ -61,6 +68,41 @@ proc addSourceStatements(m: Machine; n: Cursor; places: var seq[SrcPos]) =
     addSourceStatements m, k, places
     skip k
 
+proc addGranted(m: Machine; n: Cursor; statement: SrcPos; isListed: bool; note: var string) =
+  ## `n` is a part of a checked module. `isListed`: of a list of statements.
+  if n.kind != TagLit: return
+  let tag = m.prog.tags.tagName(n.cursorTagId)
+  if tag in ["type", "template", "macro", "pragmas"]: return
+  let pos = if rawLineInfo(n).isValid: posOf(m.prog, n) else: statement
+  let own = if isListed: pos else: statement
+  if tag == "assume":
+    var source = ""      # the compiler adds more of them for loops
+    if isOwn(pos.file) and not m.contracts.on and sourceLine(pos, source) and source.contains("assume"):
+      note.add "assume" & Separator & text(pos) & "\n"
+  elif tag in ["cast", "addr", "pat"] and isOwn(pos.file) and pos.file == own.file:
+    note.add "unsafe" & Separator & $own.line & Separator & text(pos) & "\n"
+  var k = sub(n)
+  while k.hasMore:
+    addGranted m, k, own, tag in ["stmts", "scope"], note
+    skip k
+
+proc isEntry(m: Machine; symbol: string; known: HashSet[string]): bool =
+  ## The compiler splits a proc with `requires`: calls that it has proven go to the code in the second part, and the first
+  ## one may never be called. `--contracts` does it too.
+  isTester(m.contracts, symbol) or known.contains(derived(symbol, "body"))
+
+proc routines(m: Machine; root: Cursor): seq[Cursor] =
+  result = @[]
+  var n = sub(root)
+  while n.hasMore:
+    if n.kind == TagLit and m.prog.tags.tagName(n.cursorTagId) in ["proc", "func", "method", "converter", "iterator"]:
+      result.add n
+    skip n
+
+proc symbols(m: Machine; decls: seq[Cursor]): HashSet[string] =
+  result = initHashSet[string]()
+  for n in decls: result.incl m.prog.pool.symString(symId(sub(n), m.prog.pool))
+
 proc noteSources(m: Machine; folder: string; note: var string) =
   ## The compiler leaves out a proc that the program does not use. The files `*.s.nif` in the folder still have it.
   var files: seq[string] = @[]
@@ -70,17 +112,18 @@ proc noteSources(m: Machine; folder: string; note: var string) =
   for file in files:
     let root = parseSource(m.prog, file)
     if root.kind != TagLit or not isOwn(posOf(m.prog, root).file): continue
-    var n = sub(root)
-    while n.hasMore:
-      if n.kind == TagLit and m.prog.tags.tagName(n.cursorTagId) in ["proc", "func", "method", "converter", "iterator"]:
-        let name = symName(m.prog, symId(sub(n), m.prog.pool))
-        var places: seq[SrcPos] = @[]
-        if isWritten(m, n, name): addSourceStatements m, n, places
-        if places.len > 0 and isOwn(places[0].file):
-          note.add "source" & Separator & name & Separator & places[0].file & "\n"
-          for pos in places:
-            if pos.file == places[0].file: note.add "line" & Separator & text(pos) & "\n"
-      skip n
+    addGranted m, root, posOf(m.prog, root), false, note
+    let decls = routines(m, root)
+    let known = symbols(m, decls)
+    for n in decls:
+      let s = symId(sub(n), m.prog.pool)
+      let name = symName(m.prog, s)
+      var places: seq[SrcPos] = @[]
+      if not isEntry(m, m.prog.pool.symString(s), known) and isWritten(m, n, name): addSourceStatements m, n, places
+      if places.len > 0 and isOwn(places[0].file):
+        note.add "source" & Separator & name & Separator & places[0].file & "\n"
+        for pos in places:
+          if pos.file == places[0].file: note.add "line" & Separator & text(pos) & "\n"
 
 proc noteLines*(m: Machine; withAll: bool; sources: string) =
   ## At the end of a run. `withAll` also writes which lines there are, with the proc before them. `sources` is the folder
@@ -88,9 +131,11 @@ proc noteLines*(m: Machine; withAll: bool; sources: string) =
   var note = ""
   if withAll:
     parseAll m.prog
+    var known = initHashSet[string]()
+    for s in procSyms(m.prog): known.incl m.prog.pool.symString(s)
     for s in procSyms(m.prog):
       let name = symName(m.prog, s)
-      if not isWritten(m, findDecl(m.prog, s), name): continue
+      if isEntry(m, m.prog.pool.symString(s), known) or not isWritten(m, findDecl(m.prog, s), name): continue
       var decl = if m.prog.cBodies.len > 0: cBody(m.prog, s) else: default(Cursor)
       if cursorIsNil(decl): decl = findDecl(m.prog, s)
       let whole = decl
@@ -150,6 +195,25 @@ proc addUnused(notes: seq[string]; known: var Table[string, seq[int]]; lines: va
         all.add numbers[k]
     known[parts[2]] = all
 
+proc granted(notes: string; lines: seq[Line]): Granted =
+  ## Each line once, sorted.
+  result = Granted(untested: @[], unsafe: @[])
+  var ran = initTable[string, bool]()
+  for one in lines: ran[$one.line & Separator & one.file] = one.ran
+  var seen = initHashSet[string]()
+  for note in splitLines(notes):
+    if not (note.startsWith("assume") or note.startsWith("unsafe")) or seen.contains(note): continue
+    seen.incl note
+    let parts = note.split(Separator)
+    let file = parts[parts.len - 1]
+    let place = Line(file: file, line: numberIn(parts[parts.len - 2]), owner: -1, ran: false)
+    if parts.len == 3: result.untested.add place
+    elif parts.len == 4 and not ran.getOrDefault(parts[1] & Separator & file, true) and
+        not ran.getOrDefault(parts[2] & Separator & file, false) and result.unsafe.find(place) < 0:
+      result.unsafe.add place
+  sort result.untested, compareLines
+  sort result.unsafe, compareLines
+
 proc collect(notes: string; owners: var seq[Owner]): seq[Line] =
   ## Each line once, sorted.
   result = @[]
@@ -166,6 +230,7 @@ proc collect(notes: string; owners: var seq[Owner]): seq[Line] =
     if kind < 0: continue
     let rest = note.substr(kind + 1)
     let middle = rest.find(Separator)
+    if note.startsWith("assume") or note.startsWith("unsafe"): continue
     if note.startsWith("source"): isSource = true
     elif not note.startsWith("line"): isSource = false
     if isSource: unused.add note
@@ -243,7 +308,25 @@ proc table(lines: seq[Line]; missed: seq[Gap]; ran: int): string =
           break
     result.add "\n"
 
-proc json(lines: seq[Line]; missed: seq[Gap]; ran: int): string =
+proc listing(title: string; lines: seq[Line]): string =
+  const Most = 20
+  if lines.len == 0: return ""
+  result = title & "\n"
+  for i in 0 ..< min(lines.len, Most):
+    var source = ""
+    discard sourceLine(SrcPos(file: lines[i].file, line: int32(lines[i].line), col: 1'i32), source)
+    result.add "  " & shortFile(lines[i].file) & "(" & $lines[i].line & ")  " & printable(source.strip()) & "\n"
+  if lines.len > Most: result.add "  and " & $(lines.len - Most) & " more\n"
+
+proc jsonLines(lines: seq[Line]): string =
+  result = "["
+  for i in 0 ..< lines.len:
+    result.add (if i > 0: ",{\"file\":" else: "{\"file\":")
+    addJson result, lines[i].file
+    result.add ",\"line\":" & $lines[i].line & "}"
+  result.add "]"
+
+proc json(lines: seq[Line]; missed: seq[Gap]; ran: int; g: Granted): string =
   result = "{\"kind\":\"coverage\",\"lines\":" & $lines.len & ",\"ran\":" & $ran & ",\"missed\":["
   for i in 0 ..< missed.len:
     result.add (if i > 0: ",{\"file\":" else: "{\"file\":")
@@ -252,7 +335,7 @@ proc json(lines: seq[Line]; missed: seq[Gap]; ran: int): string =
     if missed[i].whole.len > 0: addJson result, missed[i].whole
     else: result.add "null"
     result.add "}"
-  result.add "]}\n"
+  result.add "],\"untested\":" & jsonLines(g.untested) & ",\"unsafe\":" & jsonLines(g.unsafe) & "}\n"
 
 proc printCoverage*(style: Style) =
   var owners: seq[Owner] = @[]
@@ -262,5 +345,10 @@ proc printCoverage*(style: Style) =
     if one.ran: inc ran
   if lines.len == 0: return      # no program ran
   let missed = gaps(lines, owners)
+  let g = granted(keptLines(), lines)
   flushFile stdout
-  stderr.write (if style.json: json(lines, missed, ran) else: table(lines, missed, ran))
+  if style.json: stderr.write json(lines, missed, ran, g)
+  else:
+    stderr.write table(lines, missed, ran)
+    stderr.write listing("lengi: nothing tested these assumptions, see --contracts:", g.untested)
+    stderr.write listing("lengi: these lines with `cast`, `addr` or an index into a pointer did not run:", g.unsafe)

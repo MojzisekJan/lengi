@@ -55,6 +55,7 @@ type
     capture*: CaptureNote   ## of a cycle of `leak`
     count*: int            ## leaks of the same origin that this report stands for, or 0
     hookOrder*: string     ## for `broken-hook`: the calls that show it, or ""
+    values*: seq[string]   ## for `broken-contract`: `x is 5`
     valuePos*: SrcPos      ## and where the program destroys `x`
     help*: string          ## "" for that of the kind
     threads*: seq[ThreadStack]   ## all of them for a deadlock of several threads, `stack` is empty then
@@ -64,6 +65,7 @@ type
     threaded*: bool        ## the program has started threads, so the seed matters
     seed*: int
     order*: string         ## for `--order` when all orders are tried, else ""
+    switches*: string      ## the text of `--switches`, or ""
 
   ColorMode* = enum
     AutoColor, AlwaysColor, NoColor
@@ -126,8 +128,12 @@ const
       "its copy must be independent: each is destroyed once, in any order. =copy(x, x) must keep the value.",
     BrokenLaw: "a table loses keys or stores them twice when `==` and hash contradict each other. Compute the hash " &
       "only from what `==` compares, and in the same way.",
+    BrokenContract: "the compiler relies on contracts and removes checks because of them, also on those that it could " &
+      "not prove.",
     ChangedParam: "a `var` parameter needs its location for itself until the call ends, and any other parameter keeps " &
       "its value. Copy the value to a variable and pass that, or make the change through the parameter.",
+    LostUpdate: "compute the new value while the lock is held. Or read the variable again after the lock was taken, and " &
+      "begin again if it has changed.",
     Allocates: "a proc with the pragma noAlloc and the procs it calls must not take memory from the heap. Reserve it " &
       "before the call, or use a buffer of a fixed size.",
     Unsupported: "this is a limit of lengi and says nothing about your program. Other code for lengi can be " &
@@ -152,6 +158,12 @@ const
   OwnClosureHelp* = "a closure that another closure of the same proc captures is stored with the variables it uses " &
     "itself, and reference counting never frees such a block. Declare the captured one as a nested proc and call " &
     "it by its name, or make the variable nilable and set it to nil after the last call."
+
+  RequiresHelp* = "the caller has to make sure that the clause of requires is true. The proc may rely on it, and the " &
+    "compiler removes checks because of it."
+
+  EnsuresHelp* = "the proc promises this to all callers, and the compiler removes checks in the callers because of it. " &
+    "Correct the proc or the clause of ensures."
 
   LostRefHelp* = "A ref was overwritten or freed without =destroy, for example by zeroMem, copyMem or dealloc, or " &
     "`GC_unref` was not called after `GC_ref`."
@@ -244,7 +256,7 @@ proc stateName(owner, part: string): string =
   elif part.len > 1 and part[0] == 's' and part[1] in {'0'..'9'}: owner & " (part " & part.substr(1) & ")"
   else: owner
 
-proc nimName(name: string): string =
+proc nimName*(name: string): string =
   ## The name in the source for one like `total_u2__module` that the compiler of Nim 2 has made, else "".
   const Signs = [("backslash", '\\'), ("percent", '%'), ("dollar", '$'), ("emark", '!'), ("qmark", '?'), ("minus", '-'),
                  ("slash", '/'), ("tilde", '~'), ("colon", ':'), ("roof", '^'), ("star", '*'), ("plus", '+'),
@@ -383,6 +395,8 @@ proc snippetSite(stack: seq[Place]): int =
     if not isLibrary(stack[i]): return i
   result = 0
 
+proc placeInProgram*(stack: seq[Place]): SrcPos = (if stack.len > 0: stack[snippetSite(stack)].pos else: noPos())
+
 proc roundsAt(stack: seq[Place]; at: int; size: var int): int =
   ## How often a group of calls follows itself, as in procs that call each other. Inlined ones make it longer. `size` is that of the group.
   result = 0
@@ -519,6 +533,7 @@ proc text*(r: Report; color: bool): string =
   result = if r.note.len > 0: "lengi: " & r.msg & "\n"
            else: red(p, "lengi: error: " & $r.kind) & ": " & printable(prettyMessage(r.msg)) & "\n"
   addStack result, p, r.stack, r.omitted
+  for value in r.values: result.add "  " & printable(value) & "\n"
   if r.other.len > 0:
     result.add "  the " & r.other & " was at " & show(r.otherPos) & "\n"
     addSnippet result, p, r.otherPos
@@ -542,7 +557,9 @@ proc text*(r: Report; color: bool): string =
   if r.forkedAt.file.len > 0: result.add "  in the child process made by fork at " & show(r.forkedAt) & "\n"
   if r.order.len > 0 and r.seed == 0: result.add "  this run had --order:" & r.order & "\n"
   elif r.order.len > 0: result.add "  this run had --seed:" & $r.seed & " --order:" & r.order & "\n"
-  elif r.threaded: result.add "  this run had --seed:" & $r.seed & "\n"
+  elif r.threaded:
+    let choices = if r.switches.len > 0: " --switches:" & r.switches else: ""
+    result.add "  this run had --seed:" & $r.seed & choices & "\n"
   if r.place.len > 0: result.add "  see who wrote the value with --track:" & r.place & "\n"
   if r.heapBlock > 0 and not r.showsHistory: result.add "  see its history with --track:" & $r.heapBlock & "\n"
   if r.note.len == 0: result.add "  " & cyan(p, "help:") & " " & helpOf(r) & "\n"
@@ -566,7 +583,7 @@ proc addJson*(s: var string; value: string) =
       else: s.add c
   s.add '"'
 
-proc addPos(s: var string; pos: SrcPos) =
+proc addPos*(s: var string; pos: SrcPos) =
   s.add "\"file\":"
   addJson s, pos.file
   s.add ",\"line\":" & $pos.line & ",\"col\":" & $pos.col
@@ -662,6 +679,12 @@ proc json*(r: Report): string =
   result.add ",\"message\":"
   addJson result, prettyMessage(r.msg)
   addStackJson result, r.stack, r.omitted
+  if r.values.len > 0:
+    result.add ",\"values\":["
+    for i in 0 ..< r.values.len:
+      if i > 0: result.add ','
+      addJson result, r.values[i]
+    result.add ']'
   addConflict result, r
   addSteps result, r
   addThreads result, r
@@ -673,6 +696,9 @@ proc json*(r: Report): string =
   if r.order.len > 0:
     result.add ",\"order\":"
     addJson result, r.order
+  if r.switches.len > 0:
+    result.add ",\"switches\":"
+    addJson result, r.switches
   if r.created.file.len > 0: addPlace result, "created", r.created
   if r.forkedAt.file.len > 0: addPlace result, "forked", r.forkedAt
   if r.unset.len > 0:

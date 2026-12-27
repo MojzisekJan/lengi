@@ -10,7 +10,7 @@ const
   Moves* = {OpMov, OpSext8, OpSext16, OpSext32, OpZext8, OpZext16, OpZext32}
   Loads* = {OpLoad8, OpLoadU, OpLoadS, OpLoadValid}
 
-proc changes(i: Instr; r: int32): bool =
+proc changes*(i: Instr; r: int32): bool =
   ## The register may have another value after the instruction.
   case i.op
   of OpNop, OpStore, OpStoreI, OpStoreBits, OpCopy, OpZero, OpBound, OpSwitch, OpLock, OpTrack, OpCount, OpSeen, OpRet,
@@ -20,7 +20,7 @@ proc changes(i: Instr; r: int32): bool =
   of OpJmpOut, OpRelease: r >= i.b and r < i.c
   else: not isJump(i.op) and i.a == r
 
-proc jumpsTo(m: Machine; i: Instr; target: int): bool =
+proc jumpsTo*(m: Machine; i: Instr; target: int): bool =
   if isJump(i.op): return int(i.a) == target
   result = false
   if i.op == OpSwitch:

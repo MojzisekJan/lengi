@@ -1,16 +1,13 @@
 ## Which operations are points for `--all-orders`, and what they touch. See orders.nim.
 
 import "../compiler/src/lib" / intrinsics
-import values, code, cnames, orders, threads
+import values, code, cnames, orders, threads, races
 
 type
   Effect* = enum
     Own,          ## no other thread notices the call
     Shared,       ## it has a `Point`
     Refused       ## not supported while all orders are tried
-
-const
-  SeqCst = 5
 
 proc isPrinted(f: CFn; a: Regs): bool =
   ## Output, which is the same in every run.
@@ -32,7 +29,7 @@ proc effectOf*(o: var Orders; f: CFn; a: Regs): Effect =
      FnMiCollect, FnMiOption, FnMiStatsMerge, FnMiStatsGet, FnClockGetres, FnTzset .. FnGmtimeR, FnMktime .. FnStrftime,
      FnEnviron, FnExecutablePath, FnMachTimebase, FnSysctl, FnIsatty, FnSyscall, FnGetpagesize, FnMemalign,
      FnAlignedAlloc, FnStrcmp .. FnStrnlen, FnStrtokR .. FnStrndup, FnAtoi .. FnToupper, FnHtons .. FnInetAddr, FnUname,
-     FnSin .. FnLog10f: result = Own
+     FnSin .. FnFmaf: result = Own
   of FnMmap:
     result = if (a[3].bits and 0x1020'u64) != 0'u64: Own else: Shared
     if result == Shared: hole o, UsesFiles

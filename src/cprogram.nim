@@ -11,9 +11,7 @@ type
     path*: string
     options*: seq[string]
 
-const
-  Mark = "(cprogram)"      ## in the build file
-  NimMark = "(nim "
+const NimMark = "(nim "
 
 proc escaped(s: string): string =
   ## As a NIF string.
@@ -26,7 +24,7 @@ proc escaped(s: string): string =
 
 proc writeProgram*(folder, name, compiler: string; sources: seq[CFile]; library = ""): string =
   ## Makes `folder/c/name`. `library` is the folder with the library of Nim. Returns "" or the error message.
-  var text = "(.nif27)\n(stmts\n " & Mark & "\n (cmd :cc "
+  var text = "(.nif27)\n(stmts\n " & ProgramMark & "\n (cmd :cc "
   for part in compiler.splitWhitespace(): text.add escaped(part) & " "
   text.add "\"-c\"(args)(input))\n"
   if library.len > 0: text.add " " & NimMark & escaped(library) & ")\n"
@@ -41,7 +39,7 @@ proc writeProgram*(folder, name, compiler: string; sources: seq[CFile]; library 
     result = ""
   except: result = "cannot write to the folder " & folder
 
-proc isCProgram*(dir: string): bool = buildFile(dir).contains(Mark)
+proc isCProgram*(dir: string): bool = buildFile(dir).contains(ProgramMark)
 
 proc loadCProgram*(p: Program; dir: string): string =
   ## Returns "" or the error message.

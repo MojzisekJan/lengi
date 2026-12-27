@@ -11,7 +11,7 @@ type
     align: int            ## 0 if none is given
     vector: int           ## the size of a vector type in bytes, or 0
     mode: int             ## the size of an integer type in bytes, or 0
-    isConstructor: bool
+    isConstructor, isTransparent: bool
     odd: string           ## an attribute that changes what the program does and is not supported
 
   Specifiers = object
@@ -160,6 +160,7 @@ proc attribute(u: CUnit; a: var Attributes) =
     of "DI", "__DI__", "word", "__word__", "pointer", "__pointer__": a.mode = 8
     else: a.odd = "the mode " & wanted
   of "constructor", "destructor": a.isConstructor = true
+  of "transparent_union": a.isTransparent = true
   of "cleanup", "alias", "ifunc", "weakref", "weak", "scalar_storage_order", "ms_struct":
     a.odd = "the attribute " & plain
   else: discard
@@ -233,7 +234,7 @@ proc structFields(u: CUnit; fields: var seq[RawField]) =
       var f = RawField(word: d.word, typ: d.typ, width: -1, align: 0, packed: false)
       if u.accept(Colon): f.width = int(u.constant)
       var a = Attributes(packed: s.attributes.packed, align: s.attributes.align, vector: 0, mode: 0, isConstructor: false,
-                         odd: "")
+                         isTransparent: false, odd: "")
       u.attributes a
       f.align = a.align
       f.packed = a.packed
@@ -502,6 +503,8 @@ proc parameters(u: CUnit; elem: TypeId): TypeId =
     if u.isVariableArray(typ) and u.nodes[int(u.types[int(u.plain(typ))].length)].emits: u.fail "this parameter"
     if u.kindOf(typ) == ArrayC: typ = u.pointerTo(u.elemOf(typ))
     elif u.kindOf(typ) == FunctionC: typ = u.pointerTo(typ)
+    elif u.kindOf(typ) == RecordC and u.types[int(u.plain(typ))].isTransparent:
+      typ = u.types[int(u.plain(typ))].fields[0].typ       # a call may give a value for any field, all are pointers
     t.params.add typ
     t.paramWords.add d.word
     # the length of a later array may use it
@@ -580,8 +583,10 @@ proc declarator(u: CUnit; base: TypeId; d: var Declared): TypeId =
   if u.word == AttributeW:
     let mark = u.pos
     u.attributes a
-    if a.vector == 0: u.pos = mark     # the caller wants to see it
-  if a.vector > 0: result = u.vectorOf(result, a.vector)
+    if a.vector == 0:                  # the caller wants to see it
+      u.pos = mark
+      a.align = 0
+  if a.vector > 0: result = u.alignedType(u.vectorOf(result, a.vector), a.align)     # `__m128i_u` asks for both
 
 # Expressions
 
@@ -1183,6 +1188,8 @@ proc oneDeclarator(u: CUnit; all: Specifiers; isFile: bool; stmts: var seq[NodeI
     if u.failed: return
   u.holdLength d.typ, d.token, stmts
   if s.isTypedef:
+    if s.attributes.isTransparent and u.kindOf(d.typ) == RecordC and u.types[int(u.plain(d.typ))].fields.len > 0:
+      u.types[int(u.plain(d.typ))].isTransparent = true
     d.typ = u.alignedType(d.typ, s.attributes.align)
     let n = u.newName(blankName(TypeName, d.word, d.typ, d.token))
     u.declare d.word, n
@@ -1193,6 +1200,7 @@ proc oneDeclarator(u: CUnit; all: Specifiers; isFile: bool; stmts: var seq[NodeI
     if isFile:
       if old and u.word notin {Semicolon, Comma, LBrace}: u.oldParameters d.typ
       if u.word == LBrace and not u.failed:
+        u.names[int(n)].token = int32(d.token)     # reports name this place and not that of an earlier declaration
         u.functionDefinition n, d.typ, s
         isFunction = true
   elif isFile or s.isExtern: u.globalVariable d, s, isFile
@@ -1243,6 +1251,30 @@ proc caseLabel(u: CUnit; isDefault: bool): NodeId =
   u.cases.add c
   result = u.add(LabelS, NoType, token, val = int64(c.label))
 
+proc noFeatures(u: CUnit; token: int): NodeId =
+  ## `asm("cpuid" : "=a"(x), ... : ...)`: all results are 0, as if the processor had nothing special. The macros for vector
+  ## instructions are not defined either.
+  var last = 0'i32
+  result = 0'i32
+  u.expect Colon
+  while u.now.kind == TextToken or u.word == LBracket:
+    if u.word == LBracket: u.skipBalanced      # a name for the operand
+    discard u.textValue
+    u.expect LParen
+    let place = u.expression
+    u.expect RParen
+    if u.failed: return
+    let n = u.add(ExprS, NoType, token, u.assign(place, u.numberNode(0'i64, IntT, token), token))
+    if last == 0'i32: result = n
+    else: u.nodes[int(last)].next = n
+    last = n
+    if not u.accept(Comma): break
+  while not u.atEnd and u.word != RParen:
+    if u.word == LParen: u.skipBalanced
+    else: u.advance
+  u.expect RParen
+  discard u.accept(Semicolon)
+
 proc asmStatement(u: CUnit): NodeId =
   ## Only one without instructions, such as a barrier for the compiler, or a pause can be left out.
   let token = u.pos - 1
@@ -1251,6 +1283,7 @@ proc asmStatement(u: CUnit): NodeId =
   u.expect LParen
   let code = u.textValue
   if u.failed: return 0'i32
+  if code.strip() == "cpuid" and u.word == Colon: return u.noFeatures(token)
   u.pos = start
   u.skipBalanced
   discard u.accept(Semicolon)

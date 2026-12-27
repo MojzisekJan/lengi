@@ -15,6 +15,7 @@ proc hostFflush(f: nil pointer): int32 {.importc: "fflush", header: "<stdio.h>".
 proc hostFclose(f: pointer): int32 {.importc: "fclose", header: "<stdio.h>".}
 proc hostFputc(c: int32; f: pointer): int32 {.importc: "fputc", header: "<stdio.h>".}
 proc hostFgetc(f: pointer): int32 {.importc: "fgetc", header: "<stdio.h>".}
+proc hostUngetc(c: int32; f: pointer): int32 {.importc: "ungetc", header: "<stdio.h>".}
 proc hostFread(buf: pointer; size, n: uint; f: pointer): uint {.importc: "fread", header: "<stdio.h>".}
 proc hostFwrite(buf: pointer; size, n: uint; f: pointer): uint {.importc: "fwrite", header: "<stdio.h>".}
 proc hostFseek(f: pointer; offset: int; origin: int32): int32 {.importc: "fseek", header: "<stdio.h>".}
@@ -47,7 +48,7 @@ proc openFile(m: Machine; h: var Host; f: CFn; a: Regs; dest: var Scalar): Failu
 proc fileArg(f: CFn): int =
   ## Where the function takes its `FILE`.
   case f
-  of FnFputs, FnFputc: 1
+  of FnFputs, FnFputc, FnUngetc: 1
   of FnFgets: 2
   of FnFread, FnFwrite: 3
   else: 0
@@ -143,6 +144,7 @@ proc callStdio(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Scala
   of FnFputc: dest = writeText(@[uint8(a[0].bits and 0xff'u64)], file)
   of FnFgets: result = readLine(m, a, file, dest)
   of FnFgetc: dest = number(int(hostFgetc(file)))
+  of FnUngetc: dest = number(int(hostUngetc(int32Of(a[0]), file)))
   of FnFread, FnFwrite: result = moveBlocks(m, f, a, file, dest)
   of FnFseek: dest = number(int(hostFseek(file, cast[int](a[1].bits), int32Of(a[2]))))
   of FnFtell: dest = number(hostFtell(file))

@@ -125,16 +125,19 @@ proc close*(c: Capture) =
   for file in [c.output, c.err, c.verdict]:
     if file >= 0'i32: discard cClose(file)
 
-proc contents(fd: int32): string =
+proc contents(fd: int32; start = 0): string =
   result = ""
   var part = newString(65536)
   while true:
-    let n = cPread(fd, cast[pointer](part.toCString), part.len, result.len)
+    let n = cPread(fd, cast[pointer](part.toCString), part.len, start + result.len)
     if n <= 0: return
     result.add part.substr(0, n - 1)
 
 proc outputOf*(c: Capture): string = contents(c.output)
 proc errorsOf*(c: Capture): string = contents(c.err)
+
+proc costsOf*(c: Capture): string = contents(c.verdict, 1)
+  ## What the run has left with `writeCosts`.
 
 proc show*(c: Capture): bool =
   ## False when not all of the output could be written.

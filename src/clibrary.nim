@@ -1,6 +1,7 @@
 ## Functions of the C library that are easier to write in C than to call: they get a function of the program, or they need
 ## no host. A program with C files has this file too. It does not go through the preprocessor, so it has no comments.
 ## `qsort` is stable, like the one of glibc. `flockfile` has one lock for all files.
+## `pthread_barrier_wait` counts the threads that came and the groups that are complete, 202 is the futex call.
 
 const
   FileLockSign = when defined(macosx): "850045863" else: "0"    ## `PTHREAD_MUTEX_INITIALIZER` begins with it
@@ -77,6 +78,75 @@ unsigned long multiply_and_fold(unsigned long a, unsigned long b) {
   unsigned long middle = a1 * b0 + (a0 * b0 >> 32);
   unsigned long other = a0 * b1 + (middle & 0xFFFFFFFF);
   return a1 * b1 + (middle >> 32) + (other >> 32) ^ a * b;
+}
+
+int lengi_overflow(int op, unsigned long a, int a_below, unsigned long b, int b_below, int bits, int is_signed,
+                   unsigned long *low) {
+  unsigned long size, limit = 1ul << (bits - 1);
+  int below = a_below, more = 0;
+  if (a_below) a = -a;
+  if (b_below) b = -b;
+  if (op == 1) b_below = !b_below;
+  if (op == 2) {
+    more = __builtin_mul_overflow(a, b, &size);
+    below = a_below != b_below;
+  } else if (a_below == b_below) {
+    size = a + b;
+    more = size < a;
+  } else if (a >= b) size = a - b;
+  else {
+    size = b - a;
+    below = b_below;
+  }
+  *low = below ? -size : size;
+  if (more) return 1;
+  if (is_signed) return below ? size > limit : size >= limit;
+  return below ? size != 0 : bits < 64 && size >> bits != 0;
+}
+
+char *strcpy(char *, const char *);
+
+char *ctermid(char *name) {
+  static char terminal[] = "/dev/tty";
+  return name ? strcpy(name, terminal) : terminal;
+}
+
+void *memset(void *, int, size_t);
+void explicit_bzero(void *to, size_t size) { memset(to, 0, size); }
+
+const char *inet_ntop(int, const void *, char *, unsigned);
+struct lengi_address { unsigned number; };
+char *inet_ntoa(struct lengi_address a) {
+  static char text[16];
+  return (char *)inet_ntop(2, &a, text, 16);
+}
+
+int setvbuf(void *f, char *buffer, int mode, unsigned long size) { return 0; }
+
+int fallocate(int, int, long, long);
+int *__errno_location(void);
+int posix_fallocate(int file, long from, long size) { return fallocate(file, 0, from, size) ? *__errno_location() : 0; }
+
+long syscall(long, ...);
+
+int pthread_barrier_init(int *b, const void *attributes, unsigned count) {
+  if (count == 0) return 22;
+  b[0] = count;
+  b[1] = b[2] = 0;
+  return 0;
+}
+
+int pthread_barrier_destroy(int *b) { return 0; }
+
+int pthread_barrier_wait(int *b) {
+  unsigned number = __atomic_fetch_add(b + 1, 1, 5), group = number / b[0], done;
+  if ((number + 1) % b[0] == 0) {
+    __atomic_fetch_add(b + 2, 1, 5);
+    syscall(202, b + 2, 129, 2147483647, 0, 0, 0);
+    return -1;
+  }
+  while ((done = __atomic_load_n(b + 2, 5)) <= group) syscall(202, b + 2, 128, done, 0, 0, 0);
+  return 0;
 }
 
 static long file_lock[8] = {""" & FileLockSign & """};

@@ -30,6 +30,11 @@ proc duplicate(fd: int32): int32 =
     result = hostFcntl(fd, DupFdCloexec, least)
     if result >= 0'i32: return
 
+proc highFile*(fd: int32): int32 =
+  ## Moves the file to a high number, where the program does not meet it. -1 if that fails.
+  result = if fd >= 0'i32: duplicate(fd) else: -1'i32
+  if fd >= 0'i32: discard hostClose(fd)
+
 proc keepMessages(fd: int32) =
   let copy = duplicate(fd)
   messageFile = if copy >= 0'i32: copy else: 2'i32
@@ -53,6 +58,13 @@ proc passResult*(): int32 =
 proc writeResult*(finding: uint8): bool =
   var value = finding
   result = resultFile < 0'i32 or hostPwrite(resultFile, addr value, 1, 0) == 1
+
+proc hasResultFile*(): bool = resultFile >= 0'i32
+
+proc writeCosts*(text: string): bool =
+  ## What the run cost goes behind the kind of the error, see budget.nim.
+  var text = text
+  result = hostPwrite(resultFile, cast[pointer](text.toCString), text.len, 1) == text.len
 
 proc keepLines*(fd: int32) =
   ## The file for the lines that ran, see coverage.nim. All processes share its end, so nobody writes over another one.

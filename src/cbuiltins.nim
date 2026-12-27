@@ -99,6 +99,32 @@ proc fitsIn(u: CUnit; n: NodeId; wide: TypeId): bool =
   if u.isNumber(n): return u.nodes[int(n)].val >= 0'i64 or u.isSigned(t) == u.isSigned(wide)
   if u.isSigned(wide): u.isSigned(t) or u.sizeOf(t) < 8 else: not u.isSigned(t)
 
+proc isBelow(u: CUnit; n: NodeId; token: int): NodeId =
+  if u.isSigned(u.plain(u.typeOf(n))): u.binary(Less, n, u.number(0'i64, token), token) else: u.number(0'i64, token)
+
+proc mixedOverflow(u: CUnit; op: Word; args: seq[NodeId]; t: TypeId; token: int): NodeId =
+  ## For all types: `lengi_overflow` in clibrary.nim computes with signs and sizes.
+  let n = u.newLocal(0'i32, "result", UlongT, token)
+  if u.scope >= 0'i32: u.blocks[int(u.scope)].hoisted.add n
+  var start = 0'i32
+  let x = u.keep(u.value(args[0]), token, start)
+  let y = u.keep(u.value(args[1]), token, start)
+  let place = u.keep(args[2], token, start)
+  var f = blankType(FunctionC, 1, 1)
+  f.elem = IntT
+  f.params = @[IntT, UlongT, IntT, UlongT, IntT, IntT, IntT, u.pointerTo(UlongT)]
+  for i in 0 ..< f.params.len: f.paramWords.add 0'i32
+  let callee = u.functionNamed(wordId(u.w, "lengi_overflow"), newType(u, f), token)
+  let code = case op
+             of Plus: 0'i64
+             of Minus: 1'i64
+             else: 2'i64
+  let flag = u.keep(u.call(u.nameNode(callee, token), @[u.number(code, token), u.convert(x, UlongT, token),
+    u.isBelow(x, token), u.convert(y, UlongT, token), u.isBelow(y, token), u.number(int64(8 * u.sizeOf(t)), token),
+    u.number(int64(ord(u.isSigned(t))), token), u.addressOf(u.nameNode(n, token), token)], token), token, start)
+  start = u.comma(start, u.assign(u.deref(place, token), u.convert(u.nameNode(n, token), t, token), token), token)
+  result = u.comma(start, flag, token)
+
 proc wideOverflow(u: CUnit; op: Word; args: seq[NodeId]; t: TypeId; token: int): NodeId =
   ## With 64 bits, if a result that does not fit in them does not fit in the type `t` either.
   let a = u.value(args[0])
@@ -106,7 +132,7 @@ proc wideOverflow(u: CUnit; op: Word; args: seq[NodeId]; t: TypeId; token: int):
   var wide = NoType
   if (u.sizeOf(t) < 8 or u.isSigned(t)) and u.fitsIn(a, LongT) and u.fitsIn(b, LongT): wide = LongT
   elif u.fitsIn(a, UlongT) and u.fitsIn(b, UlongT) and (op != Minus or not u.isSigned(t)): wide = UlongT
-  if wide == NoType: return u.oddNode("an overflow check with these types", IntT, token)
+  if wide == NoType: return u.mixedOverflow(op, args, t, token)
   let n = u.newLocal(0'i32, "result", wide, token)
   if u.scope >= 0'i32: u.blocks[int(u.scope)].hoisted.add n
   var start = 0'i32
@@ -259,15 +285,21 @@ proc plainBuiltin(u: CUnit; name: string; args: seq[NodeId]; token: int): NodeId
 
 proc atomicType(u: CUnit; place: NodeId): TypeId = u.plain(u.elemOf(u.typeOf(place)))
 
-proc exchange(u: CUnit; place, value: NodeId; token: int): NodeId =
-  let t = u.atomicType(place)
-  u.atomicNode(AtomicExchangeC, t, [place, u.convert(u.value(value), t, token), u.orderNode(token)], token)
+proc orderIn(u: CUnit; args: seq[NodeId]; i, token: int): NodeId =
+  ## The memory order that an argument gives. The numbers are the same as in lengi.
+  if i < args.len: u.convert(u.value(args[i]), IntT, token) else: u.orderNode(token)
 
-proc compareSwap(u: CUnit; place, expected, value: NodeId; token: int): NodeId =
-  ## `expected` is an address. The result is a `_Bool`.
+proc exchange(u: CUnit; place, value, order: NodeId; token: int): NodeId =
   let t = u.atomicType(place)
-  let args = [place, expected, u.convert(u.value(value), t, token), u.numberNode(0'i64, BoolT, token),
-              u.orderNode(token), u.orderNode(token)]
+  u.atomicNode(AtomicExchangeC, t, [place, u.convert(u.value(value), t, token), order], token)
+
+proc compareSwap(u: CUnit; place, expected, value: NodeId; args: seq[NodeId]; token: int): NodeId =
+  ## `expected` is an address. The result is a `_Bool`. The arguments from the fourth on say whether it is the weak kind,
+  ## and the orders.
+  let t = u.atomicType(place)
+  let weak = if args.len > 3: u.convert(u.value(args[3]), BoolT, token) else: u.numberNode(0'i64, BoolT, token)
+  let args = [place, expected, u.convert(u.value(value), t, token), weak, u.orderIn(args, 4, token),
+              u.orderIn(args, 5, token)]
   result = u.add(CompareSwapN, BoolT, token, b = u.list(args))
 
 proc oldSwap(u: CUnit; place, expected, value: NodeId; givesOld: bool; token: int): NodeId =
@@ -276,7 +308,7 @@ proc oldSwap(u: CUnit; place, expected, value: NodeId; givesOld: bool; token: in
   let n = u.newLocal(0'i32, "expected", t, token)
   if u.scope >= 0'i32: u.blocks[int(u.scope)].hoisted.add n
   let start = u.assign(u.nameNode(n, token), expected, token)
-  let swap = u.compareSwap(place, u.addressOf(u.nameNode(n, token), token), value, token)
+  let swap = u.compareSwap(place, u.addressOf(u.nameNode(n, token), token), value, @[], token)
   result = u.comma(start, swap, token)
   if givesOld: result = u.comma(result, u.nameNode(n, token), token)
 
@@ -289,7 +321,7 @@ proc operationNamed(name: string): Word =
   of "xor": Caret
   else: NoWord
 
-proc combine(u: CUnit; op: Word; givesNew: bool; place, value: NodeId; token: int): NodeId =
+proc combine(u: CUnit; op: Word; givesNew: bool; place, value, order: NodeId; token: int): NodeId =
   let t = u.atomicType(place)
   let v = u.convert(u.value(value), t, token)
   let code = case op
@@ -298,44 +330,45 @@ proc combine(u: CUnit; op: Word; givesNew: bool; place, value: NodeId; token: in
              of Amp: AtomicFetchAndC
              of Pipe: AtomicFetchOrC
              else: AtomicFetchXorC
-  result = u.atomicNode(code, t, [place, v, u.orderNode(token)], token,
+  result = u.atomicNode(code, t, [place, v, order], token,
                         (if givesNew and op in {Amp, Pipe, Caret}: op else: NoWord))
 
 proc atomicCall(u: CUnit; name: string; args: seq[NodeId]; token: int): NodeId =
-  ## Without the prefix `__atomic_`. The orders of the program do not count, see the guide.
+  ## Without the prefix `__atomic_`.
   result = 0'i32
   case name
-  of "thread_fence", "signal_fence":
-    return u.atomicNode(AtomicFenceC, VoidT, [u.orderNode(token)], token)
+  of "thread_fence": return u.atomicNode(AtomicFenceC, VoidT, [u.orderIn(args, 0, token)], token)
+  of "signal_fence": return u.numberNode(0'i64, VoidT, token)
   of "always_lock_free", "is_lock_free": return u.number(1'i64, token)
   else: discard
   let place = u.value(args[0])
   if u.kindOf(u.typeOf(place)) != PointerC: return
   let t = u.atomicType(place)
   let flag = u.convert(place, VoidPtrT, token)
-  if name == "test_and_set": return u.atomicNode(AtomicTestAndSetC, BoolT, [flag, u.orderNode(token)], token)
-  if name == "clear": return u.atomicNode(AtomicClearC, VoidT, [flag, u.orderNode(token)], token)
+  if name == "test_and_set": return u.atomicNode(AtomicTestAndSetC, BoolT, [flag, u.orderIn(args, 1, token)], token)
+  if name == "clear": return u.atomicNode(AtomicClearC, VoidT, [flag, u.orderIn(args, 1, token)], token)
   if not u.isScalarType(t): return u.oddNode("an atomic operation on " & u.describe(t), t, token)
-  let load = u.atomicNode(AtomicLoadC, t, [place, u.orderNode(token)], token)
+  let load = u.atomicNode(AtomicLoadC, t, [place, u.orderIn(args, (if name == "load": 2 else: 1), token)], token)
   case name
   of "load_n": result = load
   of "load": result = u.convert(u.assign(u.deref(args[1], token), load, token), VoidT, token)
   of "store_n", "store":
     let v = if name == "store": u.deref(args[1], token) else: args[1]
-    result = u.atomicNode(AtomicStoreC, VoidT, [place, u.convert(u.value(v), t, token), u.orderNode(token)], token)
-  of "exchange_n": result = u.exchange(place, args[1], token)
+    let value = u.convert(u.value(v), t, token)
+    result = u.atomicNode(AtomicStoreC, VoidT, [place, value, u.orderIn(args, 2, token)], token)
+  of "exchange_n": result = u.exchange(place, args[1], u.orderIn(args, 2, token), token)
   of "exchange":
-    result = u.convert(u.assign(u.deref(args[2], token), u.exchange(place, u.deref(args[1], token), token), token),
-                       VoidT, token)
-  of "compare_exchange_n": result = u.compareSwap(place, u.value(args[1]), args[2], token)
-  of "compare_exchange": result = u.compareSwap(place, u.value(args[1]), u.deref(args[2], token), token)
+    let old = u.exchange(place, u.deref(args[1], token), u.orderIn(args, 3, token), token)
+    result = u.convert(u.assign(u.deref(args[2], token), old, token), VoidT, token)
+  of "compare_exchange_n": result = u.compareSwap(place, u.value(args[1]), args[2], args, token)
+  of "compare_exchange": result = u.compareSwap(place, u.value(args[1]), u.deref(args[2], token), args, token)
   else:
     let line = name.find('_')
     if line > 0:
       let first = name.substr(0, line - 1)
       let givesNew = first != "fetch"
       let op = operationNamed(if givesNew: first else: name.substr(line + 1))
-      if op != NoWord: result = u.combine(op, givesNew, place, args[1], token)
+      if op != NoWord: result = u.combine(op, givesNew, place, args[1], u.orderIn(args, 2, token), token)
 
 proc syncCall(u: CUnit; name: string; args: seq[NodeId]; token: int): NodeId =
   ## Without the prefix `__sync_`.
@@ -348,17 +381,17 @@ proc syncCall(u: CUnit; name: string; args: seq[NodeId]; token: int): NodeId =
   case name
   of "bool_compare_and_swap": result = u.oldSwap(place, args[1], args[2], false, token)
   of "val_compare_and_swap": result = u.oldSwap(place, args[1], args[2], true, token)
-  of "lock_test_and_set": result = u.exchange(place, args[1], token)
+  of "lock_test_and_set": result = u.exchange(place, args[1], u.orderNode(token), token)
   of "lock_release":
     let zero = u.convert(u.number(0'i64, token), t, token)
     result = u.atomicNode(AtomicStoreC, VoidT, [place, zero, u.orderNode(token)], token)
   else:
     if name.startsWith("fetch_and_"):
       let op = operationNamed(name.substr("fetch_and_".len))
-      if op != NoWord: result = u.combine(op, false, place, args[1], token)
+      if op != NoWord: result = u.combine(op, false, place, args[1], u.orderNode(token), token)
     elif name.endsWith("_and_fetch"):
       let op = operationNamed(name.substr(0, name.len - 1 - "_and_fetch".len))
-      if op != NoWord: result = u.combine(op, true, place, args[1], token)
+      if op != NoWord: result = u.combine(op, true, place, args[1], u.orderNode(token), token)
 
 proc leastArguments(name: string): int =
   ## Of the functions that look at their arguments here. A file that compiles gives enough.

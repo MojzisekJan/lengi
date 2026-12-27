@@ -420,7 +420,7 @@ proc writeExpr(o: var Out; n: NodeId) =
     o.close
   of AddressN: o.writeAddress x
   of DerefN:
-    if u.isScalarType(x.typ) and u.alignOf(x.typ) < u.sizeOf(x.typ): o.writeLoose x
+    if u.isScalarType(x.typ) and u.alignOf(x.typ) < u.sizeOf(x.typ) or u.hasLowerAlign(x.typ): o.writeLoose x
     else:
       o.open "deref", token
       o.writeExpr x.a

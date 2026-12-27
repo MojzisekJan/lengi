@@ -50,6 +50,34 @@ proc cLog10f(x: float32): float32 {.importc: "log10f", header: "<math.h>".}
 proc cPowf(x, y: float32): float32 {.importc: "powf", header: "<math.h>".}
 proc cFmodf(x, y: float32): float32 {.importc: "fmodf", header: "<math.h>".}
 proc cAtan2f(x, y: float32): float32 {.importc: "atan2f", header: "<math.h>".}
+proc cRint(x: float64): float64 {.importc: "rint", header: "<math.h>".}
+proc cNearbyint(x: float64): float64 {.importc: "nearbyint", header: "<math.h>".}
+proc cNextafter(x, y: float64): float64 {.importc: "nextafter", header: "<math.h>".}
+proc cRemainder(x, y: float64): float64 {.importc: "remainder", header: "<math.h>".}
+proc cFma(x, y, z: float64): float64 {.importc: "fma", header: "<math.h>".}
+proc cAsinf(x: float32): float32 {.importc: "asinf", header: "<math.h>".}
+proc cAcosf(x: float32): float32 {.importc: "acosf", header: "<math.h>".}
+proc cAtanf(x: float32): float32 {.importc: "atanf", header: "<math.h>".}
+proc cSinhf(x: float32): float32 {.importc: "sinhf", header: "<math.h>".}
+proc cCoshf(x: float32): float32 {.importc: "coshf", header: "<math.h>".}
+proc cTanhf(x: float32): float32 {.importc: "tanhf", header: "<math.h>".}
+proc cExp2f(x: float32): float32 {.importc: "exp2f", header: "<math.h>".}
+proc cExpm1f(x: float32): float32 {.importc: "expm1f", header: "<math.h>".}
+proc cLog1pf(x: float32): float32 {.importc: "log1pf", header: "<math.h>".}
+proc cCbrtf(x: float32): float32 {.importc: "cbrtf", header: "<math.h>".}
+proc cAsinhf(x: float32): float32 {.importc: "asinhf", header: "<math.h>".}
+proc cAcoshf(x: float32): float32 {.importc: "acoshf", header: "<math.h>".}
+proc cAtanhf(x: float32): float32 {.importc: "atanhf", header: "<math.h>".}
+proc cErff(x: float32): float32 {.importc: "erff", header: "<math.h>".}
+proc cErfcf(x: float32): float32 {.importc: "erfcf", header: "<math.h>".}
+proc cTgammaf(x: float32): float32 {.importc: "tgammaf", header: "<math.h>".}
+proc cLgammaf(x: float32): float32 {.importc: "lgammaf", header: "<math.h>".}
+proc cRintf(x: float32): float32 {.importc: "rintf", header: "<math.h>".}
+proc cNearbyintf(x: float32): float32 {.importc: "nearbyintf", header: "<math.h>".}
+proc cHypotf(x, y: float32): float32 {.importc: "hypotf", header: "<math.h>".}
+proc cNextafterf(x, y: float32): float32 {.importc: "nextafterf", header: "<math.h>".}
+proc cRemainderf(x, y: float32): float32 {.importc: "remainderf", header: "<math.h>".}
+proc cFmaf(x, y, z: float32): float32 {.importc: "fmaf", header: "<math.h>".}
 
 proc unaryMath(f: CFn; x: float64): float64 =
   case f
@@ -83,9 +111,11 @@ proc unaryMath(f: CFn; x: float64): float64 =
   of FnAsinh: result = cAsinh(x)
   of FnAcosh: result = cAcosh(x)
   of FnAtanh: result = cAtanh(x)
+  of FnRint: result = cRint(x)
+  of FnNearbyint: result = cNearbyint(x)
   else: quit "lengi: unaryMath does not know " & $f
 
-proc smallMath(f: CFn; x, y: float32): float32 =
+proc smallMath(f: CFn; x, y, z: float32): float32 =
   case f
   of FnSinf: result = cSinf(x)
   of FnCosf: result = cCosf(x)
@@ -103,6 +133,29 @@ proc smallMath(f: CFn; x, y: float32): float32 =
   of FnTruncf: result = float32(cTrunc(float64(x)))
   of FnRoundf: result = float32(cRound(float64(x)))
   of FnFabsf: result = float32(cFabs(float64(x)))
+  of FnAsinf: result = cAsinf(x)
+  of FnAcosf: result = cAcosf(x)
+  of FnAtanf: result = cAtanf(x)
+  of FnSinhf: result = cSinhf(x)
+  of FnCoshf: result = cCoshf(x)
+  of FnTanhf: result = cTanhf(x)
+  of FnExp2f: result = cExp2f(x)
+  of FnExpm1f: result = cExpm1f(x)
+  of FnLog1pf: result = cLog1pf(x)
+  of FnCbrtf: result = cCbrtf(x)
+  of FnAsinhf: result = cAsinhf(x)
+  of FnAcoshf: result = cAcoshf(x)
+  of FnAtanhf: result = cAtanhf(x)
+  of FnErff: result = cErff(x)
+  of FnErfcf: result = cErfcf(x)
+  of FnTgammaf: result = cTgammaf(x)
+  of FnLgammaf: result = cLgammaf(x)
+  of FnRintf: result = cRintf(x)
+  of FnNearbyintf: result = cNearbyintf(x)
+  of FnHypotf: result = cHypotf(x, y)
+  of FnNextafterf: result = cNextafterf(x, y)
+  of FnRemainderf: result = cRemainderf(x, y)
+  of FnFmaf: result = cFmaf(x, y, z)
   else: quit "lengi: smallMath does not know " & $f
 
 proc asF64*(s: Scalar): float64 {.inline.} = cast[float64](s.bits)
@@ -111,7 +164,8 @@ proc ofF64*(x: float64): Scalar {.inline.} = Scalar(bits: cast[uint64](x), prov:
 proc ofF32*(x: float32): Scalar {.inline.} = Scalar(bits: uint64(cast[uint32](x)), prov: NoAlloc, init: true)
 
 proc mathCall*(f: CFn; a: Regs; n: int): Scalar =
-  if f >= FnSinf: return ofF32(smallMath(f, asF32(a[0]), (if n > 1: asF32(a[1]) else: 0'f32)))
+  if f >= FnSinf:
+    return ofF32(smallMath(f, asF32(a[0]), (if n > 1: asF32(a[1]) else: 0'f32), (if n > 2: asF32(a[2]) else: 0'f32)))
   let x = asF64(a[0])
   case f
   of FnAtan2: result = ofF64(cAtan2(x, asF64(a[1])))
@@ -119,4 +173,7 @@ proc mathCall*(f: CFn; a: Regs; n: int): Scalar =
   of FnFmod: result = ofF64(cFmod(x, asF64(a[1])))
   of FnHypot: result = ofF64(cHypot(x, asF64(a[1])))
   of FnCopysign: result = ofF64(cCopysign(x, asF64(a[1])))
+  of FnNextafter: result = ofF64(cNextafter(x, asF64(a[1])))
+  of FnRemainder: result = ofF64(cRemainder(x, asF64(a[1])))
+  of FnFma: result = ofF64(cFma(x, asF64(a[1]), asF64(a[2])))
   else: result = ofF64(unaryMath(f, x))
