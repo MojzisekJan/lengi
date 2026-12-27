@@ -1364,10 +1364,10 @@ What is different in C code:
 - `qsort`, `bsearch`, `frexp`, `ldexp`, `modf`, `fmin`, `fmax` and `pthread_barrier_wait` work in programs with C code only.
   Memory from `alloca` counts as a heap block that is freed at the end of the function.
 - Not supported are `long double` except for constants that are converted to another type at once, decimal and complex
-  numbers, vector types with other sizes than 16 bytes in calls of `immintrin.h`, inline assembly except for `cpuid`, functions in functions, `setjmp`, functions with the
-  attributes `weak`, `alias` and `cleanup`, structs with an array of variable length inside,
-  arithmetic with bit fields of more than 32 bits, `sizeof` and `_Generic` of a value from a narrow bit field, and `emit` inside
-  of a proc or with Nim symbols. Assembly outside of functions is ignored.
+  numbers, vector types with other sizes than 16 bytes in calls of `immintrin.h`, inline assembly except for `cpuid`,
+  functions in functions, `setjmp`, functions with the attributes `weak`, `alias` and `cleanup`, structs with an array
+  of variable length inside, arithmetic with bit fields of more than 32 bits, `sizeof` and `_Generic` of a value from a
+  narrow bit field, and `emit` inside of a proc or with Nim symbols. Assembly outside of functions is ignored.
 - A few rules differ between C compilers. lengi follows GCC: the values of `s.bits++` and `({ s.bits; })` with a narrow bit field `bits` are of
   type `int`. With Clang they keep the type of the field.
 
@@ -1419,8 +1419,10 @@ so `lengi nim --leaks --mm:orc -d:release --path:src prog.nim` works. A `config.
 - There are no columns, because the C code only has the lines of the Nim files.
 - C libraries that are linked to the program are not part of it. A call of one is reported as `unsupported`, and so is `dlopen` of a
   library that the system has, for example for `{.dynlib.}`. C files that the program adds with `{.compile.}` are checked.
-- `--mm:orc`, `--mm:arc` and `--mm:atomicArc` work. `--mm:refc` is not supported, because its collector calls `setjmp` and
-  searches the stack of the processor.
+- `--mm:orc`, `--mm:arc`, `--mm:atomicArc` and `--mm:refc` work. With `--mm:refc` the memory manager of Nim gets whole pages and
+  divides them itself, so lengi finds an error in a page only if it goes beyond the page, and `--leaks` knows the pages only.
+  Use `--mm:orc` to find errors with memory. lengi adds `--exceptions:goto` if `--mm:refc` is in the command, because `setjmp`
+  is not supported. If a file like `nim.cfg` chooses `refc`, write the option there too.
 - With `--mm:arc`, refs that refer to each other are reported as leaks by `--leaks`.
 - Vector types work, and so do the functions of `xmmintrin.h` and `emmintrin.h` for 16 bytes, except for `_mm_rcp_ps`, `_mm_rsqrt_ps`
   and the control register. Of the newer functions only `_mm_extract_epi8`, `_mm_extract_epi32` and `_mm_extract_epi64` are

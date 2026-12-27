@@ -119,6 +119,9 @@ if getEnv("NIM", "").len > 0:
     "0\nFEW\nlengi: 7 of 8 lines ran, these did not:\n  " & Folder & "/nim2/lines.nim(10)  echo \"nine\"\n"
   check "a data race in Nim 2", lengi("nim " & Folder & "/nim2/race.nim", 1),
     "101\nlengi: error: data-race: read of 8 bytes of global total of 8 bytes races with the write by thread 1\n"
+  for seed in 0 .. 2:
+    check "the collector of refc", lengi("nim --mm:refc --warnings:off --seed:" & $seed & " " & Folder & "/nim2/collector.nim"),
+      "0\n" & "aaa-bbb-ccc-ddd-eee56\ntrue\n2754\n4/1 5/2\ninvalid integer: zz\ntrue\n"
   check "an option that nobody knows", lengi("nim --leakz " & Folder & "/nim2/race.nim", 0), "2\n"
 else: echo "tcprogram: NIM is not set, no tests of Nim 2"
 echo "tcprogram: ", errors, " errors"

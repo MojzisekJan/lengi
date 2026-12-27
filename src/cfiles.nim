@@ -169,6 +169,33 @@ proc headerFunction*(p: Program; name, header: string): SymId =
   result = findExport(p, name)
   if result != NoSymId and not p.cBodies.hasKey(result): result = NoSymId
 
+proc insertInto(text: var string; name, first: string) =
+  ## Puts code at the begin of the body of a function of Nim. NAME stands for its last parameter.
+  const Letters = {'a'..'z', 'A'..'Z', '0'..'9', '_'}
+  var at = text.find(name)
+  while at >= 0:
+    let close = text.find(')', at)
+    if close < 0: return
+    if (at == 0 or text[at-1] notin Letters) and close + 2 < text.len and text[close+1] == ' ' and text[close+2] == '{':
+      var start = close
+      while start > at and text[start-1] in Letters: dec start
+      let param = text.substr(start, close - 1)
+      text = text.substr(0, close + 2) & first.replace("NAME", param) & text.substr(close + 3)
+      return
+    at = text.find(name, close)
+
+proc forCollector(text: var string) =
+  ## The collector of `--mm:refc` searches the stack of the processor for pointers. lengi knows the variables, so it
+  ## gives the collector their values. What stands behind the `return` never runs.
+  const Marker = "markStackAndRegisters_"
+  if not text.contains(Marker): return
+  let call = text.find(" gcMark_")
+  let mark = if call < 0: -1 else: text.find('(', call)
+  if mark < 0: return
+  insertInto text, Marker, " int lengi_stack_word(long, void**); void* word; for (long i = 0; lengi_stack_word(i, &word); i++) " &
+    text.substr(call + 1, mark - 1) & "(NAME, word); return; "
+  insertInto text, "isOnStack_", " int lengi_is_variable(void*); return lengi_is_variable(NAME); "
+
 proc withoutWideProduct(text: string): string =
   ## The hash of Nim 2 is the only place in its library with integers of 128 bits. A function of `clibrary.nim` does the same.
   const
@@ -212,7 +239,8 @@ proc loadCFiles*(p: Program; dir: string) =
     root = callFolder(folder, sources[0].path)
   for source in sources:
     var problem = ""
-    let text = preprocessed(source, command, root, temporary, problem)
+    var text = preprocessed(source, command, root, temporary, problem)
+    if p.hasNim: forCollector text
     if problem.len > 0: p.cProblems.add problem
     else: addUnit p, source.path, (if p.hasNim: withoutWideProduct(text) else: text), root
   addLibrary p

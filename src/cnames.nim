@@ -76,6 +76,8 @@ type
     FnDlopen = "dlopen",
     # the calls of threads.nim
     FnPthreadCreate = "pthread_create", FnPthreadExit = "pthread_exit", FnPthreadOnce = "pthread_once",
+    FnStackWord = "lengi_stack_word", FnIsVariable = "lengi_is_variable",      # see `forCollector` in cfiles.nim
+   
     FnPthreadJoin = "pthread_join", FnPthreadDetach = "pthread_detach", FnPthreadSelf = "pthread_self",
     FnPthreadEqual = "pthread_equal", FnPthreadAffinity = "pthread_setaffinity_np",
     FnSchedAffinity = "sched_setaffinity", FnAttrInit = "pthread_attr_init", FnAttrDestroy = "pthread_attr_destroy",

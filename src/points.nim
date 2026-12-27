@@ -40,7 +40,7 @@ proc effectOf*(o: var Orders; f: CFn; a: Regs): Effect =
   of FnGetrandom, FnGetentropy:
     hole o, UsesRandom
     result = Own
-  of FnPthreadExit, FnPthreadSelf, FnPthreadEqual, FnPthreadAffinity .. FnMutexAttrType, FnCondAttrInit,
+  of FnPthreadExit, FnStackWord, FnIsVariable, FnPthreadSelf, FnPthreadEqual, FnPthreadAffinity .. FnMutexAttrType, FnCondAttrInit,
      FnCondAttrDestroy, FnThreadNumber, FnGettid, FnSchedYield .. FnNanosleep: result = Own
   of FnFork .. FnAlarm: result = Refused
   else:

@@ -127,6 +127,7 @@ type
     lost: Lost           ## for the report `lost-update`
     turns: Turns         ## for `tellsTurns`
     lastTurn: int        ## the thread that had the last one
+    stackWords: seq[seq[Pointer]]   ## of each thread, for `lengi_stack_word`
     raced: Failure       ## found while variables were released
     writes: seq[Writes]
     refCosts: RefCosts   ## for `--costs`
@@ -1235,6 +1236,10 @@ proc blockingCall(vm: var Vm; fn: CCall; a: Regs; n, pc: int; dest: var Scalar; 
     result = createThread(vm, a, pc)
     act = Pass
   of FnPthreadOnce: result = runOnce(vm, a, pc, act)
+  of FnStackWord: result = stackCall(vm, f, a, dest)
+  of FnIsVariable:
+    result = ok()
+    dest = number(int(isVariable(vm.m.mem, toPointer(a[0]))))
   of FnPthreadExit: result = exitThread(vm, a, pc, act)
   else:
     result = checkArgs(f, a, checkedArgCount(f))
@@ -3045,6 +3050,21 @@ proc addRoots(frames: Frames; regs: Regs; exits: bool; roots: var seq[Pointer]) 
     for k in 0 ..< usedRegisters(frames, i, exits):
       if r[k].prov != NoAlloc: roots.add toPointer(r[k])
 
+proc stackCall(vm: var Vm; f: CFn; a: Regs; dest: var Scalar): Failure =
+  ## What the collector of `--mm:refc` asks about the stack. The first word of a search has the number 0.
+  result = checkArgs(f, a, 2)
+  if result.failed: return
+  let i = cast[int](a[0].bits)
+  let me = vm.threads.current
+  if i == 0:
+    var roots: seq[Pointer] = @[]
+    addRoots vm.frames, vm.regs, false, roots
+    while vm.stackWords.len <= me: vm.stackWords.add @[]
+    vm.stackWords[me] = pointersFrom(vm.m.mem, roots)
+  if i < vm.stackWords[me].len:
+    dest = number(1)
+    result = storeScalar(vm.m.mem, toPointer(a[1]), 8, 8, toScalar(vm.stackWords[me][i]))
+
 include hookruns
 include lawruns
 
@@ -3355,7 +3375,7 @@ proc newVm(prog: Program; opts: Options; regs: Regs): Vm =
               stoppedBy: 0'i32, refCalls: noCalls(), unrefCalls: noCalls(), unclearCalls: false, releasedLast: false,
               failedCheck: default(Report), divided: false,
               ordered: opts.orders.mode != Off, quiet: 0, quietProc: nil, parked: -1,
-              updates: initLostUpdates(), lost: default(Lost), turns: initTurns(), lastTurn: 0)
+              updates: initLostUpdates(), lost: default(Lost), turns: initTurns(), lastTurn: 0, stackWords: @[])
   # all of them look for pointers in registers
   result.m.clearsAll = opts.leaks or opts.exclusive or opts.arrayBounds or tracks(opts.track)
   if opts.notes != nil: result.threads.plan = initPlan(opts.notes)

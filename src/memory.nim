@@ -1602,6 +1602,23 @@ proc follow(m: var Memory; id: AllocId; seen: var seq[bool]; todo: var seq[Alloc
   eachPointer m, id, p, at:
     reach(m, p, seen, todo)
 
+proc isVariable*(m: var Memory; p: Pointer): bool =
+  ## It points to a variable of a function.
+  let id = settled(m, p).prov
+  result = known(m, id) and m.allocs[int(id)].class == StackVar
+
+proc pointersFrom*(m: var Memory; roots: seq[Pointer]): seq[Pointer] =
+  ## The pointers in the variables of functions that the roots refer to, and the roots themselves.
+  result = roots
+  var seen = initTable[int, bool]()
+  var i = 0
+  while i < result.len:
+    let id = settled(m, result[i]).prov
+    if known(m, id) and m.allocs[int(id)].class == StackVar and not seen.hasKey(int(id)):
+      seen[int(id)] = true
+      eachPointer m, id, p, at: result.add p
+    inc i
+
 proc offsetOfPointer(m: var Memory; id, target: AllocId): int =
   ## Where the allocation refers to `target`.
   result = 0

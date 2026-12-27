@@ -873,7 +873,7 @@ proc prepareNim(target: string; s: Settings; dir: var string): string =
   let log = cache & "/compile.log"
   # `useMalloc` makes every request a block of its own. Without -f the list of the C files is not complete.
   let code = execShellCmd(quoteShell(s.nim) & " c -f --compileOnly --cc:gcc --lineDir:on --stackTrace:off --hints:off " &
-    "-d:useMalloc -d:noSignalHandler -d:lengi" & s.compileOptions & " --nimcache:" & quoteShell(cache & "/nim") & " " &
+    "-d:useMalloc -d:noSignalHandler -d:lengi" & (if s.compileOptions.contains(":refc"): " --exceptions:goto" else: "") & s.compileOptions & " --nimcache:" & quoteShell(cache & "/nim") & " " &
     quoteShell(target) & " > " & quoteShell(log) & " 2>&1")
   if code != 0:
     try: stderr.write readFile(log)
