@@ -106,12 +106,12 @@ proc writeType(o: var Out; typ: TypeId) =
     o.writeParams u.plain(typ), @[]
     o.dot
     o.close
-  of ArrayC, VectorC:
+  of ArrayC:
     o.open(if t.count >= 0: "array" else: "flexarray")
     o.writeType t.elem
     if t.count >= 0: o.b.addIntLit int64(t.count)
     o.close
-  of RecordC:
+  of RecordC, VectorC:
     declareRecord o, u.plain(typ)
     o.b.addSymUse t.sym
   of OddC:      # only the size counts
@@ -361,6 +361,14 @@ proc writeIndex(o: var Out; x: Node) =
     o.writeType o.u.pointerTo(o.u.elemOf(o.u.typeOf(x.a)))
     o.writeExpr x.a
     o.close
+  elif o.u.kindOf(o.u.typeOf(x.a)) == VectorC:
+    let typ = o.u.typeOf(x.a)
+    declareRecord o, o.u.plain(typ)
+    o.open "dot", int(x.token)
+    o.writeExpr x.a
+    o.b.addSymUse o.u.fieldAt(typ, 0).sym
+    o.b.addIntLit 0'i64
+    o.close
   else: o.writeExpr x.a
   o.writeExpr x.b
   o.close
@@ -455,7 +463,7 @@ proc writeZero(o: var Out; typ: TypeId) =
   let u = o.u
   case u.kindOf(typ)
   of ArrayC, VectorC, RecordC:
-    o.open(if u.kindOf(typ) == RecordC: "oconstr" else: "aconstr")
+    o.open(if u.kindOf(typ) == ArrayC: "aconstr" else: "oconstr")
     o.writeType typ
     o.close
   of FloatC: o.writeReal 0.0, typ
@@ -479,8 +487,14 @@ proc writeRecord(o: var Out; n: NodeId) =
   let u = o.u
   let typ = u.typeOf(n)
   let isRecord = u.kindOf(typ) == RecordC
+  let isVector = u.kindOf(typ) == VectorC
+  if isVector:
+    o.open "oconstr", int(u.nodes[int(n)].token)
+    o.writeType typ
+    o.open "kv"
+    o.b.addSymUse u.fieldAt(typ, 0).sym
   o.open (if isRecord: "oconstr" else: "aconstr"), int(u.nodes[int(n)].token)
-  o.writeType typ
+  o.writeType(if isVector: u.fieldAt(typ, 0).typ else: typ)
   var slot = u.nodes[int(n)].a
   var at = 0'i64
   while slot != 0'i32:
@@ -499,6 +513,9 @@ proc writeRecord(o: var Out; n: NodeId) =
       inc at
     slot = x.next
   o.close
+  if isVector:
+    o.close
+    o.close
 
 proc writeInit(o: var Out; n: NodeId; typ: TypeId) =
   let u = o.u
@@ -582,14 +599,14 @@ proc declareName(o: Out; name: NameId) =
   else: declareVariable o, name
 
 proc declareUnit*(p: Program; u: CUnit) =
-  ## What other files can see. Everything else is declared when a function uses it.
+  ## What other files can see and what runs around `main`. Everything else is declared when a function uses it.
   u.firstNode = u.nodes.len
   u.firstText = u.texts.len
   let o = newOut(p, u)
   for i in 0 ..< u.globals.len:
     let name = u.globals[i]
     let x = u.names[int(name)]
-    if isOpen(u, x): declareName o, name
+    if isOpen(u, x) or x.isDefined and x.first + x.last > 0'i32: declareName o, name
 
 # Effects
 

@@ -59,9 +59,18 @@ proc valueFor(u: CUnit; typ: var TypeId; raw: NodeId): NodeId =
       if u.nodeKind(raw) == CompoundN or u.nodeKind(raw) == NameN: return raw
       u.fail "a value for an array", token
       return raw
+    let v = u.value(raw)
+    if u.isWide(typ) and u.isNumber(v):      # also outside of functions
+      result = u.add(RecordN, u.plain(typ), token)
+      let x = u.nodes[int(v)].val
+      let sign = if u.isSigned(u.typeOf(v)) and x < 0'i64: -1'i64 else: 0'i64
+      u.setSlot result, 0'i64, u.numberNode(x, UlongT, token), token
+      u.setSlot result, 1'i64, u.numberNode(sign, UlongT, token), token
+      u.finishRecord result
+      return
     return u.assignable(raw, typ, token)
   let items = u.nodes[int(raw)].a
-  if u.kindOf(typ) notin {ArrayC, RecordC, VectorC}:
+  if u.kindOf(typ) notin {ArrayC, RecordC, VectorC} or u.isWide(typ):
     if items == 0'i32: return u.convert(u.numberNode(0'i64, IntT, token), u.plain(typ), token)
     return u.valueFor(typ, u.nodes[int(items)].a)
   if items != 0'i32 and u.nodes[int(items)].next == 0'i32 and u.isTextFor(typ, u.nodes[int(items)].a):
@@ -106,7 +115,7 @@ proc findField(u: CUnit; typ: TypeId; word: int32; path: var seq[int64]): bool =
 
 proc isWhole(u: CUnit; typ: TypeId; value: NodeId): bool =
   ## The value is for the whole element, not for its first part.
-  if u.nodeKind(value) == ListN or u.isTextFor(typ, value): return true
+  if u.nodeKind(value) == ListN or u.isTextFor(typ, value) or u.isWide(typ): return true
   case u.kindOf(typ)
   of RecordC: result = u.plain(u.typeOf(value)) == u.plain(typ)
   of VectorC: result = u.kindOf(u.typeOf(value)) == VectorC

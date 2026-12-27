@@ -1363,9 +1363,9 @@ What is different in C code:
 - In a line with macros the column can be wrong, the line is right.
 - `qsort`, `bsearch`, `frexp`, `ldexp`, `modf`, `fmin`, `fmax` and `pthread_barrier_wait` work in programs with C code only.
   Memory from `alloca` counts as a heap block that is freed at the end of the function.
-- Not supported are `long double` except for constants that are converted to another type at once, `__int128`, decimal and complex
-  numbers, operations on vector types, inline assembly except for `cpuid`, functions in functions, `setjmp`, functions with the
-  attributes `constructor`, `destructor`, `weak`, `alias` and `cleanup`, structs with an array of variable length inside,
+- Not supported are `long double` except for constants that are converted to another type at once, decimal and complex
+  numbers, vector types with other sizes than 16 bytes in calls of `immintrin.h`, inline assembly except for `cpuid`, functions in functions, `setjmp`, functions with the
+  attributes `weak`, `alias` and `cleanup`, structs with an array of variable length inside,
   arithmetic with bit fields of more than 32 bits, `sizeof` and `_Generic` of a value from a narrow bit field, and `emit` inside
   of a proc or with Nim symbols. Assembly outside of functions is ignored.
 - A few rules differ between C compilers. lengi follows GCC: the values of `s.bits++` and `({ s.bits; })` with a narrow bit field `bits` are of
@@ -1422,8 +1422,9 @@ so `lengi nim --leaks --mm:orc -d:release --path:src prog.nim` works. A `config.
 - `--mm:orc`, `--mm:arc` and `--mm:atomicArc` work. `--mm:refc` is not supported, because its collector calls `setjmp` and
   searches the stack of the processor.
 - With `--mm:arc`, refs that refer to each other are reported as leaks by `--leaks`.
-- Code with vector instructions works only if it also has a plain version for processors without them: `cpuid` says that there are
-  none. Code that calls functions of `emmintrin.h` without asking is not supported, and `__int128` is not either.
+- Vector types work, and so do the functions of `xmmintrin.h` and `emmintrin.h` for 16 bytes, except for `_mm_rcp_ps`, `_mm_rsqrt_ps`
+  and the control register. Of the newer functions only `_mm_extract_epi8`, `_mm_extract_epi32` and `_mm_extract_epi64` are
+  there. `cpuid` says that the processor has none of these features, so a program that asks takes its plain version.
 - `lengi DIR` takes C files that were made before, where `DIR.final.build.nif` beside the folder names them, as in `nimcache/lengi`.
 - `lengi test`, `--hooks`, `--laws`, `--contracts` and `--exclusive` are for Nimony only.
 

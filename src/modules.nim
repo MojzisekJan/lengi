@@ -54,6 +54,7 @@ type
     emitProblem*: string           ## why the program cannot start with them, or ""
     dir*: string                   ## the folder with the Leng files
     cHeaders*: Table[string, bool]          ## those that were read for an inline function
+    cVectors*: bool      ## a C file uses the functions of cvectors.nim
     answers*: Answers              ## of the C compiler about headers
     placed: Table[int, PlacedObject]        ## by `toUniqueId` of the body of the type
     cUnits*: seq[CUnit]            ## the C files of the program
@@ -73,7 +74,7 @@ proc newProgram*(): Program =
   Program(pool: newPool(), tags: createLengTagPool(), readers: @[], roots: @[], bufs: @[], chunks: @[],
           decls: @[], lazy: initTable[SymId, LazyProc](),
           enumBases: initTable[SymId, Cursor](), exports: initTable[string, SymId](), init: @[],
-          main: NoSymId, hasNim: false, emits: @[], emitProblem: "", dir: "", cHeaders: initTable[string, bool](),
+          main: NoSymId, hasNim: false, emits: @[], emitProblem: "", dir: "", cHeaders: initTable[string, bool](), cVectors: false,
           answers: initTable[string, Answer](),
           placed: initTable[int, PlacedObject](), cUnits: @[], cBodies: initTable[SymId, CFunction](), cProblems: @[],
           files: @[])

@@ -26,7 +26,7 @@ type
     FnChmod = "chmod", FnSymlink = "symlink", FnLink = "link", FnMkstemp = "mkstemp",
     FnMkdir = "mkdir", FnRmdir = "rmdir", FnRename = "rename", FnAccess = "access", FnGetcwd = "getcwd",
     FnFtruncate = "ftruncate", FnFsync = "fsync", FnChdir = "chdir", FnReadlink = "readlink", FnRemove = "remove",
-    FnFallocate = "fallocate", FnGetdents = "getdents64", FnGetrandom = "getrandom",
+    FnFallocate = "fallocate", FnGetdents = "getdents64", FnGetrandom = "getrandom", FnGetentropy = "getentropy",
     FnReadv = "readv", FnWritev = "writev", FnRealpath = "realpath", FnMkdtemp = "mkdtemp", FnTruncate = "truncate",
     FnSetenv = "setenv", FnUnsetenv = "unsetenv", FnGetenv = "getenv", FnGetpagesize = "getpagesize",
     FnRand = "rand", FnSrand = "srand", FnMemalign = "posix_memalign", FnAlignedAlloc = "aligned_alloc",
@@ -48,8 +48,8 @@ type
     FnMktime = "mktime", FnTimegm = "timegm", FnStrftime = "strftime",
     # the calls of folders.nim
     FnOpendir = "opendir", FnReaddir = "readdir", FnClosedir = "closedir",
+    FnGlob = "glob", FnGlobfree = "globfree",
     # the calls of macos.nim
-    FnGetentropy = "getentropy",
     FnMachTime = "mach_absolute_time", FnMachTimebase = "mach_timebase_info", FnSysctl = "sysctlbyname",
     FnEnviron = "_NSGetEnviron", FnExecutablePath = "_NSGetExecutablePath",
     # the calls of cstrings.nim
@@ -147,8 +147,8 @@ proc within(id: int32; first, last: CFn): bool {.inline.} = id >= int32(ord(firs
 proc isListCall*(id: int32): bool {.inline.} = within(id, FnVprintf, FnVsnprintf)
 proc isStdioCall*(id: int32): bool {.inline.} = within(id, FnFopen, FnFileno)
 proc isTimeCall*(id: int32): bool {.inline.} = within(id, FnClockGettime, FnStrftime)
-proc isFolderCall*(id: int32): bool {.inline.} = within(id, FnOpendir, FnClosedir)
-proc isMacCall*(id: int32): bool {.inline.} = within(id, FnGetentropy, FnExecutablePath)
+proc isFolderCall*(id: int32): bool {.inline.} = within(id, FnOpendir, FnGlobfree)
+proc isMacCall*(id: int32): bool {.inline.} = within(id, FnMachTime, FnExecutablePath)
 proc isStringCall*(id: int32): bool {.inline.} = within(id, FnStrcmp, FnToupper)
 proc isInfoCall*(id: int32): bool {.inline.} = within(id, FnHtons, FnDlopen)
 proc isIoCall*(id: int32): bool {.inline.} = within(id, FnEpollCreate, FnTimerGet)
@@ -171,7 +171,7 @@ when defined(macosx):
                    FnSchedAffinity, FnFutex, FnGettid, FnEpollCreate, FnEpollCreate1, FnEpollCtl, FnEpollWait,
                    FnEventFd, FnAccept4, FnPipe2, FnTimerCreate, FnTimerSet, FnTimerGet, FnExecvpe]
 else:
-  const Missing = [FnGetentropy, FnMachTime, FnMachTimebase, FnSysctl,
+  const Missing = [FnMachTime, FnMachTimebase, FnSysctl,
                    FnEnviron, FnExecutablePath, FnUlockWait, FnUlockWake, FnThreadNumber, FnKqueue, FnKevent]
 
 proc makeNames(): Table[string, int32] =

@@ -8,7 +8,6 @@ when defined(macosx):
     ENOENT = 2
     ENOMEM = 12
 
-  proc hostGetentropy(buf: pointer; n: int): int32 {.importc: "getentropy", header: "<sys/random.h>".}
   proc hostTimebase(info: pointer): int32 {.importc: "mach_timebase_info", header: "<mach/mach_time.h>".}
   proc hostExecutablePath(buf: pointer; size: ptr uint32): int32 {.
     importc: "_NSGetExecutablePath", header: "<mach-o/dyld.h>".}
@@ -63,12 +62,6 @@ when defined(macosx):
   proc macCall*(m: Machine; h: var Host; f: CFn; a: Regs; dest: var Scalar): Failure =
     result = ok()
     case f
-    of FnGetentropy:
-      let size = cast[int](a[1].bits)
-      var s = buffer(max(0, min(size, 257)))
-      dest = number(int(hostGetentropy(data(s), size)))
-      keepErrno m, h
-      if dest.bits == 0'u64: result = put(m, toPointer(a[0]), s, size)
     of FnEnviron: dest = toScalar(m.environ)
     of FnMachTime: dest = number(ticksNow(h))
     of FnMachTimebase:

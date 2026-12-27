@@ -15,7 +15,7 @@ import switches, turns, lostupdates
 import laws, lawcheck, keeplaws, snapshots, contracts
 from stores import Kept, AtomicUse, Loading, Storing, Updating, Swapping
 from emitter import startOfBody, isLibFile
-from cfiles import cBody, definedAt
+from cfiles import cBody, definedAt, callsAround
 from parts import start, wantsFree
 
 type
@@ -3291,12 +3291,33 @@ proc exitProcs(vm: var Vm): Outcome =
     result = callFromHost(vm, id, freeRegister(vm))
     if result != Done: return
 
+proc destructors(vm: var Vm): Outcome =
+  ## They come behind everything from `atexit`.
+  result = Done
+  if vm.m.prog.cUnits.len == 0: return
+  for s in callsAround(vm.m.prog, atEnd = true):
+    vm.host.exited = false
+    result = callFromHost(vm, procId(vm.m, s), freeRegister(vm))
+    if result != Done: return
+
 proc start(vm: var Vm; args: seq[string]): Outcome =
   vm.m.environ = allocate(vm.m.mem, 8, 8, Global, newSite(vm.m.mem, "environ", noPos()))
   let envp = fillEnviron(vm.m)
   if vm.m.prog.emitProblem.len > 0: refuseEmit vm.m, moduleEmits(vm.m.prog)[0]
   result = startGlobals(vm)
   if result != Done: return
+  if vm.m.prog.cUnits.len > 0:
+    for s in callsAround(vm.m.prog, atEnd = false):
+      let early = procId(vm.m, s)
+      prepare vm.m, early
+      result = runPending(vm, 16)
+      if result != Done: return
+      let count = vm.m.procs[early].sig.params.len      # they get the same as `main`
+      if count > 0: vm.regs[0] = number(args.len)
+      if count > 1: vm.regs[1] = toScalar(cStrings(vm.m, args))
+      if count > 2: vm.regs[2] = toScalar(envp)
+      result = callFromHost(vm, early, 0)
+      if result != Done: return
   let id = procId(vm.m, mainProc(vm.m.prog))
   let p = vm.m.procs[id]
   prepare vm.m, id
@@ -3431,7 +3452,8 @@ proc finish(vm: var Vm; outcome: Outcome): Outcome =
     vm.failure = failure(Panic, "a check in the program failed")
     return Failed
   if result == Done or (result == Exited and not vm.host.atOnce):
-    let last = exitProcs(vm)
+    var last = exitProcs(vm)
+    if last == Done: last = destructors(vm)
     if last != Done: result = last
   let ordered = vm.ordered and vm.threads.races.active
   if ordered and result == Done: result = comeToTheEnd(vm)

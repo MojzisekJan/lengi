@@ -914,8 +914,6 @@ proc load(p: Program; target, dir: string): string =
     if fileExists(target & ".nim"): result = "no folder " & target & ", for the program use " & target & ".nim"
     return
   if not isC: loadCFiles p, dir
-  let early = constructorOf(p)
-  if early.len > 0: return "unsupported: the C function " & early & " that runs before the program starts"
   askHeaders p, dir, isKnownConstant
 
 proc givenInput(): string =

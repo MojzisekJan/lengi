@@ -16,7 +16,7 @@ type
 
   CKind* = enum
     VoidC, BoolC, IntC, FloatC, PointerC, ArrayC, FunctionC, RecordC, VectorC,
-    OddC          ## `long double`, `__int128` and others that only have a size here
+    OddC          ## `long double` and others that only have a size here
 
   Qualifier* = enum
     ConstQ, VolatileQ, AtomicQ
@@ -33,6 +33,7 @@ type
     signed*, plainChar*: bool
     rank*: int8           ## of an integer type
     isUnion*, isComplete*: bool
+    isWide*: bool         ## an integer of 128 bits, a record with the lower and the upper half
     isTransparent*: bool  ## a union that is a parameter with the type of its first field
     isVariadic*, hasPrototype*: bool
     quals*: set[Qualifier]
@@ -69,6 +70,7 @@ type
     body*: int32          ## the token `{` of a function, or -1
     token*: int32         ## where it is declared
     scope*: int32         ## the block of a local variable
+    first*, last*: int32  ## the priority as a constructor and as a destructor, or 0
 
   NodeKind* = enum
     NoNode,
@@ -201,7 +203,7 @@ type
     globals*: seq[NameId]     ## what the file declares outside of functions
     isShared*: bool           ## its static functions can be called from outside, it is an `emit` or a header
     lost*: seq[Lost]
-    constructors*: seq[NameId]
+    constructors*, destructors*: seq[NameId]        ## the functions with these attributes, in the order of the file
     pointed*: seq[int32]      ## the labels whose address the function takes
     pointerJumps*: seq[int32]     ## the blocks of the jumps to such a label
     allocas*: NameId          ## the list of the blocks from `alloca` in this function, or 0
@@ -237,6 +239,7 @@ const
   VaRecordT* = 19'i32
   VoidPtrT* = 20'i32
   CharPtrT* = 21'i32
+  Uint128T* = 22'i32
 
 proc fail*(u: CUnit; what: string; token = -1) =
   ## The first problem counts. The parser goes to the end, where every loop stops.
@@ -286,7 +289,7 @@ proc newType*(u: CUnit; t: CType): TypeId =
     u.types[int(plain)].variant = result
 
 proc blankType*(kind: CKind; size, align: int): CType =
-  CType(kind: kind, signed: false, plainChar: false, rank: 0'i8, isUnion: false, isComplete: true,
+  CType(kind: kind, signed: false, plainChar: false, rank: 0'i8, isUnion: false, isComplete: true, isWide: false,
         isTransparent: false, isVariadic: false, hasPrototype: true, quals: {}, plain: NoType,
         variant: NoType, size: size, align: align, asked: 0, elem: NoType, count: -1, length: 0'i32, word: 0'i32,
         params: @[], paramWords: @[], fields: @[], sym: SymId(0), isDeclared: false)
@@ -307,6 +310,7 @@ proc fieldAt*(u: CUnit; t: TypeId; i: int): CField = u.types[int(u.plain(t))].fi
 proc fieldCount*(u: CUnit; t: TypeId): int = u.types[int(u.plain(t))].fields.len
 proc hasQualifier*(u: CUnit; t: TypeId; q: Qualifier): bool {.inline.} = u.types[int(t)].quals.contains(q)
 
+proc isWide*(u: CUnit; t: TypeId): bool {.inline.} = u.types[int(u.plain(t))].isWide
 proc isInteger*(u: CUnit; t: TypeId): bool = u.kindOf(t) in {IntC, BoolC}
 proc isArithmetic*(u: CUnit; t: TypeId): bool = u.kindOf(t) in {IntC, BoolC, FloatC}
 proc isScalarType*(u: CUnit; t: TypeId): bool = u.kindOf(t) in {IntC, BoolC, FloatC, PointerC}
@@ -335,6 +339,17 @@ proc arrayOf*(u: CUnit; elem: TypeId; count: int): TypeId =
   a.count = count
   a.isComplete = count >= 0
   result = newType(u, a)
+
+proc newSym*(u: CUnit; name: string; isLocal = false): SymId
+
+proc vectorType*(u: CUnit; elem: TypeId; size: int): TypeId =
+  ## For the program it is a struct with an array.
+  var t = blankType(VectorC, size, size)
+  t.elem = elem
+  t.count = size div u.sizeOf(elem)
+  t.sym = newSym(u, "vector")
+  t.fields.add CField(word: 0'i32, typ: u.arrayOf(elem, t.count), bit: 0, width: 0, sym: newSym(u, "elements"))
+  result = newType(u, t)
 
 proc qualified*(u: CUnit; t: TypeId; quals: set[Qualifier]): TypeId =
   ## An array gets the qualifiers of its elements.
@@ -412,7 +427,7 @@ proc isTagHere*(u: CUnit; word: int32; mark: int): bool =
 proc blankName*(kind: NameKind; word: int32; typ: TypeId; token: int): CName =
   CName(kind: kind, word: word, typ: typ, sym: SymId(0), cname: "", value: 0'i64, isGlobal: false, isStatic: false,
         isDefined: false, isInline: false, isThread: false, isDeclared: false, isParam: false, isKept: false,
-        initial: 0'i32, body: -1'i32, token: int32(token), scope: -1'i32)
+        initial: 0'i32, body: -1'i32, token: int32(token), scope: -1'i32, first: 0'i32, last: 0'i32)
 
 proc newName*(u: CUnit; n: CName): NameId =
   result = int32(u.names.len)
@@ -542,6 +557,14 @@ proc integerType(u: CUnit; size: int; signed: bool; rank: int8) =
   t.rank = rank
   discard newType(u, t)
 
+proc wideType(u: CUnit; name: string; signed: bool): TypeId =
+  var t = blankType(RecordC, 16, 16)
+  t.isWide = true
+  t.signed = signed
+  for i in 0 .. 1: t.fields.add CField(word: 0'i32, typ: UlongT, bit: i * 64, width: 0, sym: newSym(u, "half"))
+  t.sym = newSym(u, name)
+  result = newType(u, t)
+
 proc oddType*(u: CUnit; name: string; size, align: int): TypeId =
   var t = blankType(OddC, size, align)
   t.word = wordId(u.w, name)
@@ -566,7 +589,7 @@ proc newUnit*(path: string; number: int; pool: Pool): CUnit =
                 switches: @[], switchTypes: @[], switchScopes: @[], switchCount: 0'i32, loops: 0,
                 function: -1'i32, counter: 0, pack: 0, packs: @[], packNames: @[], problem: "", problemToken: 0,
                 globals: @[], isShared: false, lost: @[],
-                constructors: @[], pointed: @[], pointerJumps: @[], allocas: 0'i32, root: "",
+                constructors: @[], destructors: @[], pointed: @[], pointerJumps: @[], allocas: 0'i32, root: "",
                 fileIds: @[], intrinsics: initTable[string, SymId](),
                 looseTypes: initTable[TypeId, TypeId](), firstNode: 0, firstText: 0, nesting: 0)
   discard newType(u, blankType(OddC, 0, 1))
@@ -579,7 +602,7 @@ proc newUnit*(path: string; number: int; pool: Pool): CUnit =
   discard newType(u, blankType(FloatC, 4, 4))
   discard newType(u, blankType(FloatC, 8, 8))
   discard oddType(u, "long double", 16, 16)
-  discard oddType(u, "__int128", 16, 16)
+  discard wideType(u, "int128", true)
   var list = blankType(ArrayC, 24, 8)
   list.elem = VaRecordT
   list.count = 1
@@ -593,12 +616,14 @@ proc newUnit*(path: string; number: int; pool: Pool): CUnit =
   discard newType(u, rec)
   discard pointerTo(u, VoidT)
   discard pointerTo(u, CharT)
+  discard wideType(u, "uint128", false)
   # number 0 means that there is none
   discard newName(u, blankName(TypeName, 0'i32, NoType, 0))
   discard newNode(u, blankNode(NoNode, NoType, 0))
   u.texts.add ""
   declareType u, "__builtin_va_list", VaListT
   declareType u, "__int128", Int128T
+  declareType u, "__uint128_t", Uint128T
   for (name, size) in items([("_Float128", 16), ("__float128", 16), ("_Float64x", 16)]):
     declareType u, name, oddType(u, name, size, size)
   declareType u, "_Float32", FloatT

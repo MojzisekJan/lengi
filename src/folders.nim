@@ -1,4 +1,4 @@
-## The C functions that list a folder: `opendir`, `readdir` and `closedir`.
+## The C functions that list a folder: `opendir`, `readdir` and `closedir`, and `glob`, which finds files by a pattern.
 
 import std / tables
 import values, memory, code, cnames, transfer, externs
@@ -8,10 +8,21 @@ const
   EntryPlace = 24        ## a part of it that lengi uses for the address of the last entry
   EntrySize = when defined(macosx): 1048 else: 280   ## of a `struct dirent`
   LengthPlace = 16       ## `d_reclen`, the size of the part that is in use
+  # of a `glob_t`
+  GlobSize = when defined(macosx): 88 else: 72
+  FlagsPlace = 24
+  ListPlace = when defined(macosx): 32 else: 8
+  GlobAppend = when defined(macosx): 1'i32 else: 32'i32
+  GlobOffsets = when defined(macosx): 2'i32 else: 8'i32
+  GlobOwnCalls = when defined(macosx): 64'i32 else: 512'i32
 
 proc hostOpendir(path: pointer): unchecked pointer {.importc: "opendir", header: "<dirent.h>".}
 proc hostReaddir(dir: pointer): unchecked pointer {.importc: "readdir", header: "<dirent.h>".}
 proc hostClosedir(dir: pointer): int32 {.importc: "closedir", header: "<dirent.h>".}
+
+proc hostGlob(pattern: pointer; flags: int32; onError: nil pointer; found: pointer): int32 {.importc: "glob", header: "<glob.h>".}
+proc hostGlobfree(found: pointer) {.importc: "globfree", header: "<glob.h>".}
+proc hostStrlen(s: pointer): int {.importc: "strlen", header: "<string.h>".}
 
 proc openFolder(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure =
   var path: Buffer = @[]
@@ -42,11 +53,69 @@ proc nextEntry(m: Machine; h: Host; dir: Pointer; hostDir: pointer; dest: var Sc
   for i in 0 ..< size: s[i] = bytes[i]
   result = put(m, toPointer(dest), s, size)
 
+proc copyPaths(m: Machine; h: Host; found: Buffer; dest: Pointer): Failure =
+  ## Each path and the list of them are heap blocks of the program, `globfree` frees them.
+  let fields = cast[ptr UncheckedArray[uint64]](addr found[0])
+  let paths = cast[ptr UncheckedArray[pointer]](fields[ListPlace div 8])
+  let count = int(fields[0])
+  result = put(m, dest, found, FlagsPlace + 4)
+  if result.failed: return
+  var list = number(0)
+  if fields[ListPlace div 8] != 0'u64:
+    result = heapAlloc(m, 8 * (count + 1), true, h.site, list)
+    for i in 0 ..< count:
+      if result.failed: return
+      let size = hostStrlen(paths[i]) + 1
+      let bytes = cast[ptr UncheckedArray[uint8]](paths[i])
+      var text = buffer(size)
+      for k in 0 ..< size: text[k] = bytes[k]
+      var path = number(0)
+      result = heapAlloc(m, size, false, h.site, path)
+      if not result.failed: result = put(m, toPointer(path), text, size)
+      if not result.failed: result = storeScalar(m.mem, toPointer(list) + 8 * i, 8, 8, path)
+  if not result.failed: result = storeScalar(m.mem, dest + ListPlace, 8, 8, list)
+  touch m, dest + ListPlace, 8, true
+
+proc findPaths(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure =
+  let flags = int32Of(a[1])
+  if (flags and (GlobAppend or GlobOffsets or GlobOwnCalls)) != 0'i32:
+    return failure(Unsupported, "glob with the flags " & $flags)
+  if a[2].bits != 0'u64: return failure(Unsupported, "glob with a function for errors")
+  var pattern: Buffer = @[]
+  result = fetchCString(m, toPointer(a[0]), pattern)
+  if result.failed: return
+  var found = buffer(GlobSize)
+  dest = number(int(hostGlob(data(pattern), flags, nil, data(found))))
+  keepErrno m, h
+  result = copyPaths(m, h, found, toPointer(a[3]))
+  hostGlobfree data(found)
+
+proc forgetPaths(m: Machine; h: Host; found: Pointer): Failure =
+  var count = number(0)
+  var list = number(0)
+  result = loadScalar(m.mem, found, 8, 8, count)
+  if not result.failed: result = loadScalar(m.mem, found + ListPlace, 8, 8, list)
+  if result.failed: return
+  if not count.init or not list.init:
+    return failure(UninitUse, "globfree reads a glob_t without a value", found.prov)
+  if list.bits == 0'u64: return
+  for i in 0 ..< int(count.bits):
+    var path = number(0)
+    result = loadScalar(m.mem, toPointer(list) + 8 * i, 8, 8, path)
+    if not result.failed: result = heapFree(m, toPointer(path), h.site)
+    if result.failed: return
+  result = heapFree(m, toPointer(list), h.site)
+  if not result.failed: result = storeScalar(m.mem, found, 8, 8, number(0))
+  if not result.failed: result = storeScalar(m.mem, found + ListPlace, 8, 8, number(0))
+  touch m, found, GlobSize, true
+
 proc folderCall*(m: Machine; h: var Host; f: CFn; a: Regs; dest: var Scalar): Failure =
   if f == FnOpendir:
     result = openFolder(m, h, a, dest)
     keepErrno m, h
     return
+  if f == FnGlob: return findPaths(m, h, a, dest)
+  if f == FnGlobfree: return forgetPaths(m, h, toPointer(a[0]))
   let p = settled(m.mem, toPointer(a[0]))
   var dir: nil pointer = nil
   result = openHandle(m, h, f, p, DirSize, "DIR", dir)

@@ -2,7 +2,7 @@
 ## with another name become calls of these, the others become expressions.
 
 import std / [tables, strutils]
-import ctokens, cunit, cnodes
+import ctokens, cunit, cnodes, cvectors
 
 const
   # result and parameters: v void, p void*, c char*, s size_t, i int, u unsigned, l long, L long long, U unsigned long
@@ -153,6 +153,8 @@ proc overflow(u: CUnit; op: Word; args: seq[NodeId]; token: int): NodeId =
   ## `__builtin_add_overflow` and so on. The operation has to fit into the type of the result.
   let place = u.value(args[2])
   let t = u.plain(u.elemOf(u.typeOf(place)))
+  if u.isWide(t) or u.isWide(u.typeOf(args[0])) or u.isWide(u.typeOf(args[1])):
+    return u.oddNode("a check for overflow with 128 bits", IntT, token)
   var operands: seq[NodeId] = @[]
   for i in 0 .. 1:
     let v = u.value(args[i])
@@ -221,6 +223,37 @@ proc stackBlock(u: CUnit; size: NodeId; token: int): NodeId =
   let n = u.functionNamed(wordId(u.w, "lengi_alloca"), newType(u, f), token)
   result = u.call(u.nameNode(n, token), @[u.addressOf(u.nameNode(u.allocas, token), token), size], token)
 
+proc vectorOfName(u: CUnit; name: string): TypeId =
+  u.vectorType((case name
+                of "V16qi": CharT
+                of "V8hi": ShortT
+                of "V4si": IntT
+                of "V2di": LongLongT
+                of "V4sf": FloatT
+                else: DoubleT), 16)
+
+proc vectorCall(u: CUnit; name: string; args: seq[NodeId]; token: int): NodeId =
+  ## A function of `cvectors.nim`. The name has no prefix.
+  if name in ["mfence", "sfence", "lfence"]: return u.atomicNode(AtomicFenceC, VoidT, [u.orderNode(token)], token)
+  if name == "clflush": return u.convert(u.value(args[0]), VoidT, token)
+  if not hasVectorCall(name): return 0'i32
+  var values: seq[NodeId] = @[]
+  for a in args:
+    let v = u.value(a)
+    let t = u.typeOf(v)
+    values.add(case u.kindOf(t)
+               of PointerC: u.convert(v, VoidPtrT, token)
+               of IntC, BoolC: u.convert(v, (if u.sizeOf(t) == 8: LongT else: IntT), token)
+               else: v)
+  let made = vectorResult(name)
+  let typ = case made
+            of "": u.plain(u.typeOf(values[0]))
+            of "int": IntT
+            of "long": LongT
+            of "void": VoidT
+            else: u.vectorOfName(made)
+  result = u.helperCall("lengi_" & name, typ, values, token)
+
 proc plainBuiltin(u: CUnit; name: string; args: seq[NodeId]; token: int): NodeId =
   ## Those with the prefix `__builtin_`, which `name` does not have.
   result = 0'i32
@@ -274,10 +307,12 @@ proc plainBuiltin(u: CUnit; name: string; args: seq[NodeId]; token: int): NodeId
   of "va_copy":
     result = u.convert(u.assign(u.deref(u.vaList(args[0], token), token), u.deref(u.vaList(args[1], token), token),
                                 token), VoidT, token)
+  of "shuffle": result = u.shuffled(args, token)
   of "bswap16", "bswap32", "bswap64": result = u.swapCall(name, args, token)
   else:
     let op = overflowOf(name)
     if op != NoWord and args.len == 3: result = u.overflow(op, args, token)
+    if name.startsWith("ia32_") and args.len > 0 or name.endsWith("fence"): result = u.vectorCall(name.substr(5), args, token)
     if result == 0'i32 and args.len == 1: result = u.bitCall(name, args, token)
     if result == 0'i32: result = u.libraryCall(name, args, token)
 

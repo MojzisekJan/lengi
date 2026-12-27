@@ -256,3 +256,5 @@ else:
   proc hostKqueue*(): int32 = -1'i32
   proc hostKevent*(kq: int32; changes: pointer; n: int32; events: pointer; most: int32): int32 = -1'i32
   proc hostEventFd*(first: uint32; flags: int32): int32 {.importc: "eventfd", header: "<sys/eventfd.h>".}
+
+proc hostGetentropy*(buf: pointer; n: int): int32 {.importc: "getentropy", header: "<sys/random.h>".}

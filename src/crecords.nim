@@ -61,7 +61,4 @@ proc vectorOf*(u: CUnit; elem: TypeId; size: int): TypeId =
   if u.sizeOf(elem) <= 0 or size mod u.sizeOf(elem) != 0 or not u.isArithmetic(elem):
     u.fail "this vector type"
     return elem
-  var t = blankType(VectorC, size, size)
-  t.elem = u.plain(elem)
-  t.count = size div u.sizeOf(elem)
-  result = newType(u, t)
+  result = u.vectorType(u.plain(elem), size)

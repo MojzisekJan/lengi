@@ -46,18 +46,25 @@ proc oddOperand(u: CUnit; t: TypeId): bool = u.kindOf(t) in {OddC, VectorC}
 
 proc fitsLong(v: float64): bool = v >= -9223372036854775808.0 and v < 9223372036854775808.0
 
+proc wideConversion(u: CUnit; n: NodeId; typ: TypeId; token: int): NodeId
+proc sameBits(u: CUnit; n: NodeId; typ: TypeId; token: int): NodeId
+
 proc convert*(u: CUnit; n: NodeId; typ: TypeId; token: int): NodeId =
   ## A cast, explicit or not. Constants are converted at once.
   let source = u.typeOf(n)
   if u.plain(source) == u.plain(typ): return n
   let to = u.kindOf(typ)
   let was = u.kindOf(source)
+  if (to == VectorC or was == VectorC) and u.sizeOf(source) == u.sizeOf(typ) and u.nodeKind(n) != OddN and
+      (to in {VectorC, RecordC} and was in {VectorC, RecordC}) and u.scope >= 0'i32:
+    return u.sameBits(n, typ, token)
   if to == VoidC: return u.add(CastN, VoidT, token, n)
   if u.nodeKind(n) == OddN and u.nodes[int(n)].a != 0'i32 and to in {IntC, BoolC, FloatC}:
     return u.convert(u.nodes[int(n)].a, typ, token)      # `((double)1.5L)`
   if oddOperand(u, source) or oddOperand(u, typ):
     if to == was and u.sizeOf(source) == u.sizeOf(typ): return u.add(CastN, typ, token, n)
     return u.oddNode(u.describe(if oddOperand(u, source): source else: typ), typ, token)
+  if u.isWide(source) or u.isWide(typ): return u.wideConversion(n, typ, token)
   if to == RecordC or was == RecordC or was == VoidC:
     u.fail "a conversion between these types", token
     return n
@@ -170,6 +177,11 @@ proc commonType(u: CUnit; a, b: NodeId): TypeId =
   let y = u.promotedType(b)
   if u.kindOf(x) == OddC: return x
   if u.kindOf(y) == OddC: return y
+  if u.isWide(x) or u.isWide(y):
+    if u.kindOf(x) == FloatC: return x
+    if u.kindOf(y) == FloatC: return y
+    let isUnsigned = u.isWide(x) and not u.isSigned(x) or u.isWide(y) and not u.isSigned(y)
+    return if isUnsigned: Uint128T else: Int128T
   if u.kindOf(x) == FloatC or u.kindOf(y) == FloatC:
     return if u.kindOf(x) == FloatC and u.kindOf(y) == FloatC: (if u.sizeOf(x) >= u.sizeOf(y): x else: y)
            elif u.kindOf(x) == FloatC: x
@@ -238,6 +250,13 @@ proc foldReal(u: CUnit; op: Word; x, y: float64; typ: TypeId; token: int): NodeI
 const Comparisons* = {Less, LessEq, Greater, GreaterEq, EqEq, NotEq}
 
 proc binary*(u: CUnit; op: Word; left, right: NodeId; token: int): NodeId
+proc wideBinary(u: CUnit; op: Word; left, right: NodeId; token: int): NodeId
+
+proc vectorBinary(u: CUnit; op: Word; left, right: NodeId; token: int): NodeId
+proc vectorUnary(u: CUnit; op: Word; operand: NodeId; token: int): NodeId
+
+proc isNumeric(u: CUnit; n: NodeId): bool =
+  u.kindOf(u.typeOf(n)) in {IntC, BoolC, FloatC, OddC} or u.isWide(u.typeOf(n))
 
 proc sizeNode*(u: CUnit; t: TypeId; token: int): NodeId =
   ## The size of a type, also of a variable array.
@@ -270,8 +289,9 @@ proc binary*(u: CUnit; op: Word; left, right: NodeId; token: int): NodeId =
   let tb = u.kindOf(u.typeOf(b))
   let word = int32(ord(op))
   if ta == VectorC or tb == VectorC:
-    let typ = u.plain(if ta == VectorC: u.typeOf(a) else: u.typeOf(b))
-    return u.add(VectorN, typ, token, b = u.list([a, b]), word = word)
+    return u.vectorBinary(op, a, b, token)
+  if (u.isWide(u.typeOf(a)) or u.isWide(u.typeOf(b))) and u.isNumeric(a) and u.isNumeric(b):
+    return u.wideBinary(op, a, b, token)
   if ta == PointerC or tb == PointerC:
     if op in Comparisons:
       if ta == PointerC and tb != PointerC: b = u.convert(b, u.typeOf(a), token)
@@ -321,6 +341,7 @@ proc condition*(u: CUnit; n: NodeId; token: int): NodeId =
   result = u.value(n)
   let t = u.typeOf(result)
   if u.kindOf(t) == OddC: result = u.oddNode(u.describe(t), IntT, token)
+  elif u.isWide(t): result = u.convert(result, BoolT, token)
   elif not u.isScalarType(t): u.fail "a condition of this type", token
 
 proc logic*(u: CUnit; isAnd: bool; left, right: NodeId; token: int): NodeId =
@@ -340,7 +361,12 @@ proc unary*(u: CUnit; op: Word; operand: NodeId; token: int): NodeId =
   let a = u.promoted(v, token)
   let t = u.plain(u.typeOf(a))
   if u.kindOf(t) == OddC: return u.oddNode(u.describe(t), t, token)
-  if u.kindOf(t) == VectorC: return u.add(VectorN, t, token, b = u.list([a]), word = int32(ord(op)))
+  if u.isWide(t):
+    return case op
+           of Plus: a
+           of Minus: u.binary(Minus, u.numberNode(0'i64, IntT, token), a, token)
+           else: u.binary(Caret, a, u.numberNode(-1'i64, IntT, token), token)
+  if u.kindOf(t) == VectorC: return u.vectorUnary(op, a, token)
   if not u.isArithmetic(t) or (op == Tilde and u.kindOf(t) == FloatC):
     u.fail "an operation on this type", token
     return a
@@ -364,7 +390,12 @@ proc deref*(u: CUnit; operand: NodeId; token: int): NodeId =
 
 proc index*(u: CUnit; left, right: NodeId; token: int): NodeId =
   if u.kindOf(u.typeOf(left)) == VectorC:
-    return u.oddNode("an element of a vector", u.elemOf(u.typeOf(left)), token)
+    if u.scope < 0'i32: return u.oddNode("an element of a vector", u.elemOf(u.typeOf(left)), token)
+    var start = 0'i32
+    let vector = if u.isPlace(left): left else: u.keep(left, token, start)
+    result = u.add(IndexN, u.elemOf(u.typeOf(left)), token, vector, u.convert(u.value(right), LongT, token))
+    if start != 0'i32: result = u.comma(start, result, token)
+    return
   let isArray = u.kindOf(u.typeOf(left)) == ArrayC and u.nodeKind(left) notin {TextN, WideTextN} and
     not (u.isVariableArray(u.typeOf(left)) and
          (u.nodeKind(left) == DerefN or u.isVariableArray(u.elemOf(u.typeOf(left)))))
@@ -401,7 +432,7 @@ proc assignable*(u: CUnit; n: NodeId; typ: TypeId; token: int): NodeId =
   ## The value of `n` for a variable or parameter of the type.
   let v = u.value(n)
   let t = u.typeOf(v)
-  if u.kindOf(t) == RecordC and u.kindOf(typ) == RecordC:
+  if u.kindOf(t) == RecordC and u.kindOf(typ) == RecordC and not (u.isWide(t) and u.isWide(typ)):
     if u.plain(t) != u.plain(typ): u.fail "an assignment of another struct", token
     return v
   result = u.convert(v, u.plain(typ), token)
@@ -417,6 +448,29 @@ proc assign*(u: CUnit; dest, source: NodeId; token: int): NodeId =
   result = u.add(AssignN, u.plain(t), token, dest, v)
 
 proc comma*(u: CUnit; a, b: NodeId; token: int): NodeId
+proc conditional*(u: CUnit; cond, yes, no: NodeId; token: int): NodeId
+
+proc hiddenLocal*(u: CUnit; typ: TypeId; token: int): NameId =
+  result = u.newLocal(0'i32, "value", typ, token)
+  if u.scope >= 0'i32: u.blocks[int(u.scope)].hoisted.add result
+
+proc half(u: CUnit; wide: NodeId; i: int; token: int): NodeId =
+  ## The lower or the upper 64 bits.
+  u.add(MemberN, UlongT, token, wide, val = int64(i))
+
+proc call*(u: CUnit; callee: NodeId; args: seq[NodeId]; token: int): NodeId
+
+proc helperCall*(u: CUnit; name: string; typ: TypeId; args: openArray[NodeId]; token: int): NodeId =
+  ## A call of a function of clibrary.nim. Its parameters have the types of the arguments.
+  var f = blankType(FunctionC, 1, 1)
+  f.elem = typ
+  var values: seq[NodeId] = @[]
+  for a in args:
+    f.params.add u.plain(u.typeOf(a))
+    f.paramWords.add 0'i32
+    values.add a
+  let callee = u.functionNamed(wordId(u.w, name), newType(u, f), token)
+  result = u.call(u.nameNode(callee, token), values, token)
 
 proc keep*(u: CUnit; value: NodeId; token: int; start: var NodeId): NodeId =
   ## A hidden variable for a value that is used more than once. `start` gets the assignment.
@@ -429,6 +483,174 @@ proc keep*(u: CUnit; value: NodeId; token: int; start: var NodeId): NodeId =
   let set = u.assign(u.nameNode(n, token), v, token)
   start = if start == 0'i32: set else: u.comma(start, set, token)
   result = u.nameNode(n, token)
+
+proc wideConversion(u: CUnit; n: NodeId; typ: TypeId; token: int): NodeId =
+  ## From or to an integer of 128 bits.
+  let source = u.typeOf(n)
+  if u.scope < 0'i32: return u.oddNode("an integer of 128 bits outside of a function", typ, token)
+  var start = 0'i32
+  if not u.isWide(source):
+    if u.kindOf(source) notin {IntC, BoolC, FloatC}:
+      u.fail "a conversion between these types", token
+      return n
+    let place = u.nameNode(u.hiddenLocal(u.plain(typ), token), token)
+    if u.kindOf(source) == FloatC:
+      let call = u.helperCall("lengi_wide_from", VoidT, [u.convert(n, DoubleT, token), u.addressOf(place, token)], token)
+      return u.comma(call, place, token)
+    let x = u.keep(n, token, start)
+    let low = u.assign(u.half(place, 0, token), u.convert(x, UlongT, token), token)
+    let isBelow = u.isSigned(source) and not (u.isNumber(x) and u.nodes[int(x)].val >= 0'i64)
+    let sign = if isBelow: u.binary(ShrW, u.convert(x, LongT, token), u.numberNode(63'i64, IntT, token), token)
+               else: u.numberNode(0'i64, IntT, token)
+    let high = u.assign(u.half(place, 1, token), u.convert(sign, UlongT, token), token)
+    start = if start == 0'i32: low else: u.comma(start, low, token)
+    return u.comma(u.comma(start, high, token), place, token)
+  let x = u.keep(n, token, start)
+  let low = u.half(x, 0, token)
+  let high = u.half(x, 1, token)
+  case u.kindOf(typ)
+  of RecordC:
+    if not u.isWide(typ):
+      u.fail "a conversion between these types", token
+      return n
+    result = u.deref(u.convert(u.addressOf(x, token), u.pointerTo(u.plain(typ)), token), token)
+  of BoolC: result = u.convert(u.binary(Pipe, low, high, token), typ, token)
+  of IntC, PointerC: result = u.convert(low, typ, token)
+  of FloatC:
+    let isShort = u.sizeOf(typ) == 4
+    let sign = u.numberNode(int64(ord(u.isSigned(source))), IntT, token)
+    result = u.helperCall(if isShort: "lengi_wide_to_float" else: "lengi_wide_to_double",
+                          if isShort: FloatT else: DoubleT, [low, high, sign], token)
+  else:
+    u.fail "a conversion between these types", token
+    return n
+  if start != 0'i32: result = u.comma(start, result, token)
+
+proc sameBits(u: CUnit; n: NodeId; typ: TypeId; token: int): NodeId =
+  ## A cast between two vectors of the same size.
+  var start = 0'i32
+  let x = u.keep(n, token, start)
+  result = u.deref(u.convert(u.addressOf(x, token), u.pointerTo(u.plain(typ)), token), token)
+  if start != 0'i32: result = u.comma(start, result, token)
+
+proc element(u: CUnit; vector: NodeId; i, token: int): NodeId =
+  u.add(IndexN, u.elemOf(u.typeOf(vector)), token, vector, u.numberNode(int64(i), LongT, token))
+
+proc vectorBinary(u: CUnit; op: Word; left, right: NodeId; token: int): NodeId =
+  ## One element after the other. A number is the same for all of them.
+  let isLeft = u.kindOf(u.typeOf(left)) == VectorC
+  let isRight = u.kindOf(u.typeOf(right)) == VectorC
+  let typ = u.plain(u.typeOf(if isLeft: left else: right))
+  let count = u.countOf(typ)
+  if isLeft and isRight and u.countOf(u.typeOf(right)) != count:
+    u.fail "an operation on vectors of different types", token
+    return left
+  if u.scope < 0'i32: return u.oddNode("vector operations outside of a function", typ, token)
+  let elem = u.elemOf(typ)
+  var made = typ
+  if op in Comparisons:
+    made = u.vectorType((case u.sizeOf(elem)
+                         of 1: ScharT
+                         of 2: ShortT
+                         of 4: IntT
+                         else: LongT), u.sizeOf(typ))
+  var start = 0'i32
+  let a = u.keep(if isLeft: left else: u.convert(left, elem, token), token, start)
+  let b = u.keep(if isRight: right else: u.convert(right, elem, token), token, start)
+  let place = u.nameNode(u.hiddenLocal(made, token), token)
+  for i in 0 ..< count:
+    let x = if isLeft: u.element(a, i, token) else: a
+    let y = if isRight: u.element(b, i, token) else: b
+    var v = 0'i32
+    if u.kindOf(elem) == IntC and u.isSigned(elem) and op in {Plus, Minus, Star}:     # they wrap around
+      v = u.binary(op, u.convert(x, UlongT, token), u.convert(y, UlongT, token), token)
+    else: v = u.binary(op, x, y, token)
+    if op in Comparisons: v = u.unary(Minus, v, token)
+    let set = u.assign(u.element(place, i, token), v, token)
+    start = if start == 0'i32: set else: u.comma(start, set, token)
+  result = u.comma(start, place, token)
+
+proc vectorUnary(u: CUnit; op: Word; operand: NodeId; token: int): NodeId =
+  let typ = u.plain(u.typeOf(operand))
+  if op == Plus: return operand
+  if u.scope < 0'i32: return u.oddNode("vector operations outside of a function", typ, token)
+  if op == Tilde: return u.vectorBinary(Caret, operand, u.numberNode(-1'i64, IntT, token), token)
+  var start = 0'i32
+  let a = u.keep(operand, token, start)
+  let place = u.nameNode(u.hiddenLocal(typ, token), token)
+  for i in 0 ..< u.countOf(typ):
+    let x = u.element(a, i, token)
+    let v = if u.kindOf(u.elemOf(typ)) == FloatC: u.unary(Minus, x, token) else: u.unary(Minus, u.convert(x, UlongT, token), token)
+    let set = u.assign(u.element(place, i, token), v, token)
+    start = if start == 0'i32: set else: u.comma(start, set, token)
+  result = u.comma(start, place, token)
+
+proc shuffled*(u: CUnit; args: seq[NodeId]; token: int): NodeId =
+  ## `__builtin_shuffle` with one or two vectors and the places of the elements.
+  let typ = u.plain(u.typeOf(args[0]))
+  let count = u.countOf(typ)
+  var start = 0'i32
+  let a = u.keep(args[0], token, start)
+  let b = if args.len == 3: u.keep(args[1], token, start) else: a
+  let mask = u.keep(args[args.len - 1], token, start)
+  let place = u.nameNode(u.hiddenLocal(typ, token), token)
+  for i in 0 ..< count:
+    let at = u.keep(u.binary(Amp, u.element(mask, i, token), u.numberNode(int64(args.len - 1) * int64(count) - 1'i64, IntT, token),
+                             token), token, start)
+    let inner = u.binary(Amp, at, u.numberNode(int64(count) - 1'i64, IntT, token), token)
+    let x = u.add(IndexN, u.elemOf(typ), token, a, u.convert(inner, LongT, token))
+    let y = u.add(IndexN, u.elemOf(typ), token, b, u.convert(inner, LongT, token))
+    let isFirst = u.binary(Less, at, u.numberNode(int64(count), IntT, token), token)
+    let set = u.assign(u.element(place, i, token), u.conditional(isFirst, x, y, token), token)
+    start = if start == 0'i32: set else: u.comma(start, set, token)
+  result = u.comma(start, place, token)
+
+proc wideBinary(u: CUnit; op: Word; left, right: NodeId; token: int): NodeId =
+  ## An operation where one operand has 128 bits: `lengi_wide` in clibrary.nim does it.
+  let isShift = op in {ShlW, ShrW}
+  if isShift and not u.isWide(u.typeOf(left)): return u.binary(op, left, u.convert(right, IntT, token), token)
+  let t = if isShift: u.plain(u.typeOf(left)) else: u.commonType(left, right)
+  if not u.isWide(t):
+    if u.kindOf(t) == OddC: return u.oddNode(u.describe(t), if op in Comparisons: IntT else: t, token)
+    return u.binary(op, u.convert(left, t, token), u.convert(right, t, token), token)
+  if u.scope < 0'i32: return u.oddNode("an integer of 128 bits outside of a function", if op in Comparisons: IntT else: t, token)
+  var start = 0'i32
+  var a = u.keep(u.convert(left, t, token), token, start)
+  var b = u.keep(u.convert(right, if isShift: Int128T else: t, token), token, start)
+  if op in {Greater, LessEq}: swap a, b
+  let code = case op
+             of Plus: 0
+             of Minus: 1
+             of Star: 2
+             of Slash: 3
+             of Percent: 4
+             of ShlW: 5
+             of ShrW: 6
+             of Amp: 7
+             of Pipe: 8
+             of Caret: 9
+             of EqEq, NotEq: 10
+             else: 11
+  let place = u.nameNode(u.hiddenLocal(t, token), token)
+  let call = u.helperCall("lengi_wide", IntT,
+    [u.numberNode(int64(code), IntT, token), u.half(a, 0, token), u.half(a, 1, token), u.half(b, 0, token),
+     u.half(b, 1, token), u.numberNode(int64(ord(u.isSigned(t))), IntT, token),
+     u.addressOf(u.half(place, 0, token), token), u.addressOf(u.half(place, 1, token), token)], token)
+  result = if op in {NotEq, LessEq, GreaterEq}: u.unary(Bang, call, token)
+           elif op in Comparisons: call
+           else: u.comma(call, place, token)
+  if start != 0'i32: result = u.comma(start, result, token)
+
+proc wideUpdate(u: CUnit; op: Word; dest, right: NodeId; isPost: bool; token: int): NodeId =
+  ## `dest op= right` where one of the two has 128 bits. The value comes first, then the place is read.
+  var start = 0'i32
+  let r = u.keep(right, token, start)
+  let address = u.keep(u.addressOf(dest, token), token, start)
+  let place = u.deref(address, token)
+  let old = if isPost: u.keep(place, token, start) else: place
+  result = u.assign(place, u.binary(op, old, r, token), token)
+  if start != 0'i32: result = u.comma(start, result, token)
+  if isPost: result = u.comma(result, old, token)
 
 proc update*(u: CUnit; op: Word; dest, right: NodeId; token: int): NodeId =
   ## `dest op= right`. The operation is `a op b` in its common type, its first operand is filled in later: a `NameN`
@@ -450,6 +672,8 @@ proc update*(u: CUnit; op: Word; dest, right: NodeId; token: int): NodeId =
     of Caret: return u.atomicNode(AtomicFetchXorC, plain, [place, v, order], token, op)
     else: return u.oddNode("this assignment to an _Atomic variable", plain, token)
   if not u.isPlace(dest) and u.nodeKind(dest) != OddN: u.fail "an assignment to a value", token
+  if (u.isWide(t) or u.isWide(u.typeOf(r))) and u.nodeKind(dest) != OddN and u.isNumeric(dest):
+    return u.wideUpdate(op, dest, r, false, token)
   if u.kindOf(t) == VectorC: return u.assign(dest, u.binary(op, dest, right, token), token)
   if u.nodes[int(r)].emits or u.nodes[int(r)].calls:
     # like GCC: the value first, then the place is read
@@ -468,6 +692,7 @@ proc step*(u: CUnit; op: Word; dest: NodeId; isPost: bool; token: int): NodeId =
   if u.hasQualifier(t, AtomicQ) and isPost and u.isInteger(t):
     return u.atomicNode((if op == Plus: AtomicFetchAddC else: AtomicFetchSubC), u.plain(t),
                         [u.addressOf(dest, token), u.convert(one, u.plain(t), token), u.orderNode(token)], token)
+  if isPost and u.isWide(t): return u.wideUpdate(op, dest, one, true, token)
   result = u.update(op, dest, one, token)
   if isPost and u.nodeKind(result) == UpdateN:
     u.nodes[int(result)].kind = StepN
@@ -484,7 +709,7 @@ proc conditional*(u: CUnit; cond, yes, no: NodeId; token: int): NodeId =
   let kb = u.kindOf(u.typeOf(b))
   var typ = u.plain(u.typeOf(a))
   if ka == VoidC or kb == VoidC: typ = VoidT
-  elif ka in {IntC, BoolC, FloatC, OddC} and kb in {IntC, BoolC, FloatC, OddC}: typ = u.commonType(a, b)
+  elif u.isNumeric(a) and u.isNumeric(b): typ = u.commonType(a, b)
   elif ka == PointerC and kb == PointerC:
     if u.isNullPointer(a): typ = u.plain(u.typeOf(b))
     elif not u.isNullPointer(b):

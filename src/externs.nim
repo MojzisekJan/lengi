@@ -754,6 +754,13 @@ proc randomBytes(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure =
   keepErrno m, h
   dest = number(r)
 
+proc entropy(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure =
+  let size = cast[int](a[1].bits)
+  var s = buffer(max(0, min(size, 257)))      # more than 256 is an error of the system
+  dest = number(int(hostGetentropy(data(s), size)))
+  keepErrno m, h
+  result = if dest.bits == 0'u64: put(m, toPointer(a[0]), s, size) else: ok()
+
 proc allocatorStatistics(m: Machine; p: Pointer; size: int): Failure =
   ## `mi_stats_t`: a version, then counters of 24 bytes with the current value last. Number 2 is `committed`,
   ## number 8 `malloc_normal`.
@@ -784,6 +791,7 @@ proc callExtern*(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Sca
   of FnMmap: result = mapMemory(m, h, a, dest)
   of FnMunmap: result = unmapMemory(m, h, a)
   of FnGetrandom: result = randomBytes(m, h, a, dest)
+  of FnGetentropy: result = entropy(m, h, a, dest)
   of FnWrite, FnRead, FnClose, FnLseek, FnPread, FnPwrite, FnIsatty, FnFstat, FnFtruncate, FnFsync,
      FnGetdents, FnFallocate, FnDup, FnDup2, FnFileChmod, FnFlock, FnIoctl, FnReadv, FnWritev:
     result = fileCall(m, h, f, a, dest)

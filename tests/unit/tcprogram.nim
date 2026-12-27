@@ -44,10 +44,41 @@ check "functions with float", lengi(Folder & "/c/floats.c"),
 check "types with a lower alignment", lengi(Folder & "/c/unaligned.c", 3),
   "101\n16 6050403 a090807 1 7\nlengi: error: out-of-bounds: 4-byte read at offset 8 of variable a of 8 bytes\n" &
   "  at " & Folder & "/c/unaligned.c(23, 11) in last\n"
+check "functions before and after main", lengi(Folder & "/c/around.c"), "3\n" &
+  "both 10\n" &
+  "first 11 1\n" &
+  "second 12 5\n" &
+  "main 13 0\n" &
+  "1 -1\n" &
+  "registered 14\n" &
+  "early 15\n" &
+  "late 16\n" &
+  "both 17\n"
+check "integers of 128 bits", lengi(Folder & "/c/wide.c"), "0\n" &
+  "e6b0cc0bd3523abe\n" &
+  "0 ffffffffffffffff\n" &
+  "field 000000bfffffffffffffffffffffffff\n" &
+  "post 000000bfffffffffffffffffffffffff\n" &
+  "pre 000000c0000000000000000000000001\n" &
+  "minus fffffffffffffffffffffffffffffffe\n" &
+  "mixed ffffffffffffffffffffffffffffffff\n" &
+  "twice fffffffffffffffffffffffffffffffc\n" &
+  "real fffffff360d3632fb98b000000000000\n" &
+  "choice fffffffffffffffffffffffffffffffe\n" &
+  "0 0 1 4 16 32\n" &
+  "many 00000000000000000000000000000007\n" &
+  "2\n" &
+  "global ffffffffffffffffffffffffffffe4a8\n" &
+  "second 00000000000000000000000000000001\n" &
+  "named 00000000000000000000000000000012\n"
 when defined(linux):     # headers and functions that other systems do not have
   check "a transparent union", lengi(Folder & "/c/address.c"), "0\n0 0 127.0.0.1 1 16 -1\n"
   check "a file and a library", lengi(Folder & "/c/files.c " & Folder & "/c/files.c", 2),
     "103\n1 1 5 -1 /dev/tty 1\nlengi: error: unsupported: a call of dlopen for libm.so.6\n"
+  check "vectors and the functions of emmintrin.h", lengi(Folder & "/c/vectors.c"), "0\n" &
+    "integers c28e5510216cd0de\n" &
+    "reals a208ddabc29a538a\n" &
+    "5 -7 18 -15, -1 0, -4 -2, 0 127\n"
   check "features of the processor", lengi(Folder & "/c/cpuid.c"), "0\n0 0 0 0 0\n"
   check "a barrier for threads", lengi("--many-seeds:20 " & Folder & "/c/barrier.c"),
     "0\nlengi: 20 seeds without an error\n3 0 1\n"

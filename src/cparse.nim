@@ -11,7 +11,8 @@ type
     align: int            ## 0 if none is given
     vector: int           ## the size of a vector type in bytes, or 0
     mode: int             ## the size of an integer type in bytes, or 0
-    isConstructor, isTransparent: bool
+    isTransparent: bool
+    first, last: int32    ## the priority as a constructor and as a destructor, or 0
     odd: string           ## an attribute that changes what the program does and is not supported
 
   Specifiers = object
@@ -130,6 +131,8 @@ proc constant*(u: CUnit): int64 =
 
 # Attributes and other things around a declaration
 
+const LastPriority = 65537'i32      ## of a constructor without a number, the others begin at 1
+
 proc attribute(u: CUnit; a: var Attributes) =
   ## One in `__attribute__((...))`.
   let name = u.text(u.now.word)
@@ -159,7 +162,13 @@ proc attribute(u: CUnit; a: var Attributes) =
     of "SI", "__SI__": a.mode = 4
     of "DI", "__DI__", "word", "__word__", "pointer", "__pointer__": a.mode = 8
     else: a.odd = "the mode " & wanted
-  of "constructor", "destructor": a.isConstructor = true
+  of "constructor", "destructor":
+    var priority = LastPriority
+    if arg >= 0 and u.w.tokens[arg].kind != NameToken and not isWord(u.w.tokens[arg], RParen):
+      u.pos = arg
+      priority = int32(min(max(u.constant, 0'i64), 65535'i64)) + 1'i32
+      if not u.failed: u.pos = stop
+    if plain == "constructor": a.first = priority else: a.last = priority
   of "transparent_union": a.isTransparent = true
   of "cleanup", "alias", "ifunc", "weakref", "weak", "scalar_storage_order", "ms_struct":
     a.odd = "the attribute " & plain
@@ -233,8 +242,8 @@ proc structFields(u: CUnit; fields: var seq[RawField]) =
       if u.word != Colon: d.typ = u.declarator(s.typ, d)
       var f = RawField(word: d.word, typ: d.typ, width: -1, align: 0, packed: false)
       if u.accept(Colon): f.width = int(u.constant)
-      var a = Attributes(packed: s.attributes.packed, align: s.attributes.align, vector: 0, mode: 0, isConstructor: false,
-                         isTransparent: false, odd: "")
+      var a = Attributes(packed: s.attributes.packed, align: s.attributes.align, vector: 0, mode: 0, isTransparent: false, first: 0'i32,
+                         last: 0'i32, odd: "")
       u.attributes a
       f.align = a.align
       f.packed = a.packed
@@ -454,7 +463,8 @@ proc specifiers(u: CUnit; s: var Specifiers) =
       continue
     if w in {VoidW, BoolW, CharW, ShortW, IntW, LongW, FloatW, DoubleW, SignedW, UnsignedW, ComplexW}: basic = true
     u.advance
-  if basic and typ != NoType and u.plain(typ) == Int128T: discard     # `unsigned __int128`
+  if basic and typ != NoType and u.plain(typ) == Int128T:
+    if c.unsigneds > 0: typ = Uint128T
   elif typ == NoType:
     if not basic and not u.failed and u.now.kind == NameToken and u.word == NoWord and
         (u.peek(1).kind == NameToken or isWord(u.peek(1), Star)):
@@ -1092,7 +1102,6 @@ proc functionDefinition(u: CUnit; name: NameId; typ: TypeId; s: Specifiers) =
   u.names[int(name)].isDefined = true
   u.names[int(name)].body = int32(u.pos)
   u.names[int(name)].value = int64(u.pack)
-  if s.attributes.isConstructor: u.constructors.add name
   u.skipBalanced
   for i in int(u.names[int(name)].body) ..< (if u.failed: 0 else: u.pos):
     if u.w.tokens[i].kind == PackToken: u.setPack u.text(u.w.tokens[i].word)
@@ -1170,6 +1179,15 @@ proc globalVariable(u: CUnit; d: Declared; s: Specifiers; isFile: bool) =
     u.names[int(n)].isDefined = true
   elif not s.isExtern: u.names[int(n)].isDefined = true
 
+proc noteCalls(u: CUnit; name: NameId; a: Attributes) =
+  ## The attribute can be at any declaration of the function.
+  if a.first > 0'i32:
+    if u.names[int(name)].first == 0'i32: u.constructors.add name
+    u.names[int(name)].first = a.first
+  if a.last > 0'i32:
+    if u.names[int(name)].last == 0'i32: u.destructors.add name
+    u.names[int(name)].last = a.last
+
 proc oneDeclarator(u: CUnit; all: Specifiers; isFile: bool; stmts: var seq[NodeId]; isFunction: var bool) =
   var s = all          # what is behind a declarator counts only for this one
   var d = Declared(word: 0'i32, typ: s.typ, token: u.pos, linkName: "")
@@ -1196,6 +1214,7 @@ proc oneDeclarator(u: CUnit; all: Specifiers; isFile: bool; stmts: var seq[NodeI
   elif u.kindOf(d.typ) == FunctionC:
     let n = u.functionNamed(d.word, d.typ, d.token, s.isStatic, d.linkName)
     if s.isInline: u.names[int(n)].isInline = true
+    u.noteCalls n, s.attributes
     if not isFile: u.declare d.word, n
     if isFile:
       if old and u.word notin {Semicolon, Comma, LBrace}: u.oldParameters d.typ

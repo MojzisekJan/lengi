@@ -4,7 +4,7 @@
 
 import std / [tables, strutils, files, paths, syncio, os]
 import "../compiler/src/lib" / nifcore
-import values, ctokens, cunit, cparse, ctoleng, clibrary, modules, cheaders
+import values, ctokens, cunit, cparse, ctoleng, clibrary, cvectors, modules, cheaders
 
 const
   # The headers of the C library declare functions with a special meaning for an optimised or a checked build, and
@@ -106,6 +106,7 @@ proc addUnit(p: Program; name, text, root: string; isShared = false): CUnit {.di
   u.root = root
   u.isShared = isShared
   readTokens u.w, text
+  if text.contains("__builtin_ia32_"): p.cVectors = true
   if u.w.problem.len > 0:
     p.cProblems.add name & " has " & u.w.problem
     return
@@ -118,7 +119,9 @@ proc addLibrary(p: Program) =
   ## Only a program with C code needs it.
   for i in 0 ..< p.cUnits.len:
     if p.cUnits[i].path == LibraryName: return
-  if p.cUnits.len > 0: addUnit p, LibraryName, LibraryText, ""
+  if p.cUnits.len > 0:
+    addUnit p, LibraryName, LibraryText, ""
+    if p.cVectors: addUnit p, LibraryName, vectorLibrary(), ""
 
 proc addText(p: Program; name, text: string; unit: var nil CUnit): string =
   ## A C file that the program has not as a file. The result is the problem with it, or "".
@@ -230,12 +233,24 @@ proc definedAt*(p: Program; s: SymId): SrcPos =
   let t = u.w.tokens[int(brace)]
   result = SrcPos(file: u.w.files[int(t.file)], line: t.line, col: t.col)
 
-proc constructorOf*(p: Program): string =
-  ## A function with `__attribute__((constructor))`, "" if there is none.
-  result = ""
+proc callsAround*(p: Program; atEnd: bool): seq[SymId] =
+  ## The functions of C files that run before `main`, or after it, in this order. A low priority is first at the start
+  ## and last at the end.
+  var found: seq[SymId] = @[]
+  var priorities: seq[int32] = @[]
   for i in 0 ..< p.cUnits.len:
     let u = p.cUnits[i]
-    if u.constructors.len > 0: return u.text(u.names[int(u.constructors[0])].word)
+    for name in (if atEnd: u.destructors else: u.constructors):
+      if not u.names[int(name)].isDefined: continue
+      found.add u.names[int(name)].sym
+      priorities.add (if atEnd: u.names[int(name)].last else: u.names[int(name)].first)
+      var at = found.len - 1
+      while at > 0 and priorities[at-1] > priorities[at]:
+        swap found[at-1], found[at]
+        swap priorities[at-1], priorities[at]
+        dec at
+  result = @[]
+  for i in 0 ..< found.len: result.add found[if atEnd: found.len - 1 - i else: i]
 
 proc whyMissing*(p: Program; name: string): string =
   ## Why a function of a C file may be missing, "" if the program has no C files.

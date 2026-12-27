@@ -104,6 +104,111 @@ int lengi_overflow(int op, unsigned long a, int a_below, unsigned long b, int b_
   return below ? size != 0 : bits < 64 && size >> bits != 0;
 }
 
+int lengi_wide(int op, unsigned long a, unsigned long a1, unsigned long b, unsigned long b1, int is_signed,
+               unsigned long *low, unsigned long *high) {
+  unsigned long l = 0, h = 0, sign = 1ul << 63;
+  switch (op) {
+  case 0: l = a + b; h = a1 + b1 + (l < a); break;
+  case 1: l = a - b; h = a1 - b1 - (a < b); break;
+  case 2: {
+    unsigned long x = a >> 32, y = a & 0xFFFFFFFF, v = b >> 32, w = b & 0xFFFFFFFF;
+    unsigned long middle = x * w + (y * w >> 32), other = y * v + (middle & 0xFFFFFFFF);
+    l = a * b;
+    h = x * v + (middle >> 32) + (other >> 32) + a1 * b + a * b1;
+    break;
+  }
+  case 3:
+  case 4: {
+    int below = is_signed && (a1 & sign), b_below = is_signed && (b1 & sign), quotient = op == 3;
+    if (below) { a1 = ~a1 + (a == 0); a = -a; }
+    if (b_below) { b1 = ~b1 + (b == 0); b = -b; }
+    if ((b | b1) == 0 || (a1 | b1) == 0) {
+      l = quotient ? a / b : a % b;
+    } else {
+      unsigned long q = 0, q1 = 0, r = 0, r1 = 0;
+      for (int i = 127; i >= 0; i--) {
+        unsigned long top = r1 >> 63;
+        r1 = r1 << 1 | r >> 63;
+        r = r << 1 | ((i > 63 ? a1 >> (i - 64) : a >> i) & 1);
+        if (top || r1 > b1 || (r1 == b1 && r >= b)) {
+          r1 = r1 - b1 - (r < b);
+          r -= b;
+          if (i > 63) q1 |= 1ul << (i - 64);
+          else q |= 1ul << i;
+        }
+      }
+      l = quotient ? q : r;
+      h = quotient ? q1 : r1;
+    }
+    if (quotient ? below != b_below : below) { h = ~h + (l == 0); l = -l; }
+    break;
+  }
+  case 5:
+    if (b1 || b > 127) l = a << 64;
+    else if (b > 63) h = a << (b - 64);
+    else if (b == 0) { l = a; h = a1; }
+    else { l = a << b; h = a1 << b | a >> (64 - b); }
+    break;
+  case 6: {
+    unsigned long fill = is_signed && (a1 & sign) ? ~0ul : 0;
+    if (b1 || b > 127) l = a >> 64;
+    else if (b == 0) { l = a; h = a1; }
+    else if (b == 64) { l = a1; h = fill; }
+    else if (b > 64) { l = a1 >> (b - 64) | fill << (128 - b); h = fill; }
+    else { l = a >> b | a1 << (64 - b); h = a1 >> b | fill << (64 - b); }
+    break;
+  }
+  case 7: l = a & b; h = a1 & b1; break;
+  case 8: l = a | b; h = a1 | b1; break;
+  case 9: l = a ^ b; h = a1 ^ b1; break;
+  case 10: return a == b && a1 == b1;
+  case 11:
+    if (is_signed) { a1 ^= sign; b1 ^= sign; }
+    return a1 < b1 || (a1 == b1 && a < b);
+  }
+  *low = l;
+  *high = h;
+  return 0;
+}
+
+static unsigned long lengi_wide_top(unsigned long *a, unsigned long *a1, int is_signed, int *below) {
+  unsigned long top = *a1, rest = *a, size = 0;
+  *below = is_signed && top >> 63;
+  if (*below) { top = ~top + (rest == 0); rest = -rest; }
+  while (top) {
+    rest = rest >> 1 | (rest & 1) | top << 63;
+    top >>= 1;
+    size++;
+  }
+  *a = rest;
+  return size;
+}
+
+double lengi_wide_to_double(unsigned long a, unsigned long a1, int is_signed) {
+  int below;
+  unsigned long size = lengi_wide_top(&a, &a1, is_signed, &below);
+  double x = a;
+  while (size--) x *= 2;
+  return below ? -x : x;
+}
+
+float lengi_wide_to_float(unsigned long a, unsigned long a1, int is_signed) {
+  int below;
+  unsigned long size = lengi_wide_top(&a, &a1, is_signed, &below);
+  float x = a;
+  while (size--) x *= 2;
+  return below ? -x : x;
+}
+
+void lengi_wide_from(double x, void *to) {
+  unsigned long *half = to;
+  int below = x < 0;
+  if (below) x = -x;
+  half[1] = (unsigned long)(x * 0x1p-64);
+  half[0] = (unsigned long)(x - (double)half[1] * 0x1p64);
+  if (below) { half[1] = ~half[1] + (half[0] == 0); half[0] = -half[0]; }
+}
+
 char *strcpy(char *, const char *);
 
 char *ctermid(char *name) {
