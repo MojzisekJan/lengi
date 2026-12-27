@@ -83,6 +83,7 @@ if getEnv("NIM", "").len > 0:
     "0\n5 4328536765788902069 -8347672646840470193 -3187588326247851814 3\n"
   check "programs that osproc starts", lengi("nim --leaks --mm:orc " & Folder & "/nim2/processes.nim"),
     "0\n(output: \"out\\nerr\\n\", exitCode: 3)\nthrough a pipe\n0\nvalue\n/\n"
+  check "closures without captures", lengi("nim --leaks --mm:orc " & Folder & "/nim2/closures.nim"), "0\n8\n12\n6\n"
   check "lines of Nim 2 that did not run", lengi("nim --coverage " & Folder & "/nim2/lines.nim"),
     "0\nFEW\nlengi: 7 of 8 lines ran, these did not:\n  " & Folder & "/nim2/lines.nim(10)  echo \"nine\"\n"
   check "a data race in Nim 2", lengi("nim " & Folder & "/nim2/race.nim", 1),

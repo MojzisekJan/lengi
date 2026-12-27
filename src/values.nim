@@ -150,9 +150,12 @@ func merged*(a, b: AllocId): AllocId {.noinline.} =
   elif a == NoAlloc: b
   else: AnyAlloc
 
-func difference*(a, b: AllocId): AllocId {.noinline.} =
-  ## The distance of two addresses in one allocation is a plain number.
-  if a == b and a != AnyAlloc: NoAlloc else: merged(a, b)
+const FirstAddr* = 0x10000'u64      ## no allocation begins before it
+
+func difference*(a, b: AllocId; x, y: uint64): AllocId {.noinline.} =
+  ## Of `x - y`. The distance of two addresses in one allocation is a plain number. A `y` that is too small for an address
+  ## is only computed from one, like the padding in `p - (p and 15)`, and the result is a place in the allocation.
+  if a == b and a != AnyAlloc and (y >= FirstAddr or x < FirstAddr): NoAlloc else: merged(a, b)
 
 proc ok*(): Failure {.inline.} = nil
 

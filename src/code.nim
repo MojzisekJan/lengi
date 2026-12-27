@@ -125,6 +125,7 @@ type
     params*: seq[Ty]
     ret*: Ty
     varargs*: bool
+    hasEnv*: bool      ## the last parameter is the environment of a closure in Nim 2. If it is nil, Nim calls the proc without it.
 
   AggParam* = object
     reg*: int32

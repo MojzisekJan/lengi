@@ -1559,19 +1559,19 @@ template pc(): int {.untyped.} =
   (cast[int](i) - cast[int](code)) div sizeof(Instr)
 
 template binaryOf(provOf, value: untyped) {.untyped.} =
-  ## `provOf` is only called when one of the numbers belongs to an allocation.
-  let x = addr r[int(i.b)]
-  let y = addr r[int(i.c)]
+  ## `provOf` is only computed when one of the numbers belongs to an allocation.
+  let x {.inject.} = addr r[int(i.b)]
+  let y {.inject.} = addr r[int(i.c)]
   if not (x.init and y.init): return uninit(vm, pc, "arithmetic")
   let a {.inject.} = x.bits
   let b {.inject.} = y.bits
-  let keep = if (int32(x.prov) or int32(y.prov)) == 0'i32: NoAlloc else: provOf(x.prov, y.prov)
+  let keep = if (int32(x.prov) or int32(y.prov)) == 0'i32: NoAlloc else: provOf
   let d = addr r[int(i.a)]
   d.bits = value
   d.prov = keep
   d.init = true
 
-template binary(value: untyped) {.untyped.} = binaryOf merged, value
+template binary(value: untyped) {.untyped.} = binaryOf merged(x.prov, y.prov), value
 
 template binaryImm(value: untyped) {.untyped.} =
   let x = addr r[int(i.b)]
@@ -1937,7 +1937,7 @@ proc exec(vm: var Vm): Outcome =
       of OpZext32: extension a and 0xffffffff'u64
       of OpToBool: extension uint64(ord(a != 0'u64))
       of OpAdd: binary a + b
-      of OpSub: binaryOf difference, a - b
+      of OpSub: binaryOf difference(x.prov, y.prov, a, b), a - b
       of OpMul: binary a * b
       of OpAnd: bitwise a and b
       of OpOr: bitwise a or b
@@ -2193,7 +2193,7 @@ proc exec(vm: var Vm): Outcome =
         let y = r[int(i.c)]
         if not (x.init and y.init): return uninit(vm, pc, "arithmetic")
         var overflow = false
-        let keep = if OvfOp(i.k) == OvfSub: difference(x.prov, y.prov) else: merged(x.prov, y.prov)
+        let keep = if OvfOp(i.k) == OvfSub: difference(x.prov, y.prov, x.bits, y.bits) else: merged(x.prov, y.prov)
         r[int(i.a)] = Scalar(bits: checkedOp(OvfOp(i.k), x.bits, y.bits, int(i.x), overflow), prov: keep, init: true)
         r[int(i.imm)] = number(ord(overflow))
       of OpCall: callProc i.a, int(i.imm)
@@ -2214,6 +2214,8 @@ proc exec(vm: var Vm): Outcome =
         var id = -1'i32
         check procBehind(vm, r[int(i.a)], vm.m.sigs[int(i.imm)], id)
         let target = procPtr(vm.m, id)
+        let given = vm.m.sigs[int(i.imm)].params.len
+        if given < target.sig.params.len: r[int(i.b) + given] = unset()     # see `hasEnv`
         if target.kind in {LengProc, HeapProc}: callProc id, int(i.x)
         elif target.fn < 0'i32: return noFunction(vm, pc, id)
         else: callExternal target.fn, int(i.x)

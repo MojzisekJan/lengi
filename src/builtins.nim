@@ -29,7 +29,7 @@ proc combine(op: IntrinsicOp; a, b: Scalar): Scalar =
   of AtomicFetchAddOp, AtomicAddFetchOp: result.bits = a.bits + b.bits
   of AtomicFetchSubOp, AtomicSubFetchOp:
     result.bits = a.bits - b.bits
-    result.prov = difference(a.prov, b.prov)
+    result.prov = difference(a.prov, b.prov, a.bits, b.bits)
   of AtomicFetchAndOp: result.bits = a.bits and b.bits
   of AtomicFetchOrOp: result.bits = a.bits or b.bits
   of AtomicFetchXorOp: result.bits = a.bits xor b.bits

@@ -29,6 +29,10 @@ proc tyOf*(m: Machine; t: Cursor): Ty =
 
 proc plain*(k: TyKind; size: int): Ty = Ty(kind: k, size: int32(size), align: int32(size), cur: default(Cursor))
 
+proc isEnv(m: Machine; name: Cursor): bool =
+  name.kind in {Symbol, SymbolDef} and
+    symName(m.prog, symId(name, m.prog.pool)) == EnvName
+
 proc parseSig*(m: Machine; decl: Cursor): Sig =
   ## Of a proc or a proctype.
   result = Sig(params: @[], ret: voidTy(), varargs: false)
@@ -40,7 +44,9 @@ proc parseSig*(m: Machine; decl: Cursor): Sig =
       var one = p
       let d = takeParamDecl(one)
       if d.typ.typeKind == VarargsT: result.varargs = true
-      else: result.params.add tyOf(m, d.typ)
+      else:
+        result.params.add tyOf(m, d.typ)
+        result.hasEnv = isEnv(m, d.name)
       skip p
   result.ret = tyOf(m, t.returnType)
 
@@ -60,7 +66,8 @@ proc describe(t: Ty): string =
 proc checkSignature*(want, have: Sig): string =
   result = ""
   if want.params.len != have.params.len:
-    return "a proc with " & plural(have.params.len, "parameter") & " is called with " & $want.params.len
+    if not (have.hasEnv and want.params.len == have.params.len - 1):
+      return "a proc with " & plural(have.params.len, "parameter") & " is called with " & $want.params.len
   for i in 0 ..< want.params.len:
     if not sameClass(want.params[i], have.params[i]):
       return "parameter " & $(i + 1) & " of the proc is " & describe(have.params[i]) &

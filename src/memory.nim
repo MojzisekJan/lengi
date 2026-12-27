@@ -178,7 +178,6 @@ type
   ByteProv = array[8, AllocId]
 
 const
-  FirstAddr = 0x10000'u64
   Gap = 16'u64
   DeadVars = 512             ## small, so that the entries stay in the CPU cache
   DeadBlocks = 1 shl 20

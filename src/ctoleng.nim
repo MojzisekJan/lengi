@@ -54,13 +54,17 @@ proc declareRecord(o: Out; t: TypeId)
 
 proc writeType(o: var Out; typ: TypeId)
 
+proc isEnv(u: CUnit; t: CType; i: int): bool =
+  i < t.paramWords.len and t.paramWords[i] != 0'i32 and u.text(t.paramWords[i]) == EnvName
+
 proc writeParams(o: var Out; typ: TypeId; names: seq[SymId]) =
-  ## `names` are those of the definition, or none.
+  ## `names` are those of the definition, or none. Then only the environment of a closure in Nim 2 keeps its name.
   let t = o.u.types[int(typ)]
   o.open "params"
   for i in 0 ..< t.params.len:
     o.open "param"
-    o.b.addSymDef(if i < names.len: names[i] else: newSym(o.u, "p", isLocal = true))
+    o.b.addSymDef(if i < names.len: names[i]
+                   else: newSym(o.u, (if isEnv(o.u, t, i): EnvName else: "p"), isLocal = true))
     o.dot
     o.writeType t.params[i]
     o.close

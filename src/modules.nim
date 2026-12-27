@@ -130,6 +130,8 @@ proc findExport*(p: Program; cname: string): SymId =
   ## The symbol a module exports under the C name, or `NoSymId`.
   p.exports.getOrDefault(cname, NoSymId)
 
+const EnvName* = "ClE_0"     ## of the environment of a closure in the C code of Nim 2
+
 proc symName*(p: Program; s: SymId): string =
   ## The name without number and module, for messages.
   result = p.pool.symBasename(s)
