@@ -1171,6 +1171,7 @@ proc isForWholeRun(option: string): bool =
     if option.startsWith(name): return true
 
 proc main(): int =
+  setOomHandler outOfMemory
   var s = Settings(opts: Options(leaks: false, track: Track(heapBlock: 0, name: "", offset: -1), costs: false,
                                  growth: false, budget: false, coverage: NoLines,
                                  hooks: false, laws: false, contracts: false, weak: false,

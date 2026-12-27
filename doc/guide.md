@@ -130,7 +130,7 @@ with `--leaks`, `known broken-hook` only with `--hooks`, `known broken-law` only
 | 102 | leaks were found |
 | 103 | the program needs a feature that is not supported |
 | 104 | `--all-orders` found no error, but did not try all orders |
-| 2 | wrong option, or the program does not compile |
+| 2 | wrong option, the program does not compile, or there is not enough memory for lengi |
 | other | the exit code of the program |
 
 ## Examples

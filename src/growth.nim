@@ -170,7 +170,7 @@ proc shadowOf(g: var Growth; id: int; base: uint64; size: int): var Shadow =
   if g.shadows[id].cells == nil and size > 0:
     g.shadows[id].count = (size + 7) shr 3
     g.shadows[id].cells = cCalloc(g.shadows[id].count, 8)
-    if g.shadows[id].cells == nil: quit "lengi: out of memory"
+    if g.shadows[id].cells == nil: outOfMemory()
   result = g.shadows[id]
 
 proc allocated*(g: var Growth; thread: int; p: Pointer) =

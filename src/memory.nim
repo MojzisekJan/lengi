@@ -812,7 +812,7 @@ proc useByteIds(m: var Memory; a: var Alloc) {.noinline.} =
   if not a.unread: a.size = m.infos[indexOf(m, cast[AllocPtr](addr a))].size    # the ids are behind all cells, see `limit`
   let n = cellCount(a.size)
   let cells = newBig(m.pool, n, sizeof(Cell) + 8 * sizeof(AllocId))
-  if cells == nil: quit "lengi: out of memory"
+  if cells == nil: outOfMemory()
   let ids = cast[ByteIds](addr cells[n])
   for i in 0 ..< n:
     cells[i] = a.cells[i]

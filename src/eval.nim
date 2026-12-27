@@ -168,7 +168,7 @@ proc `[]`(s: Frames; i: int): var Frame {.inline.} = s.data[i]
 proc grow(s: var Frames) {.noinline.} =
   s.cap = max(64, 2 * s.cap)
   s.data = cast[unchecked ptr UncheckedArray[Frame]](cRealloc(cast[pointer](s.data), s.cap * sizeof(Frame)))
-  if s.data == nil: quit "lengi: out of memory"
+  if s.data == nil: outOfMemory()
 
 proc add(s: var Frames; f: Frame) {.inline.} =
   if s.len == s.cap: grow s
@@ -403,7 +403,9 @@ proc noteAccess(vm: var Vm; pc: int; address: Pointer; size: int; write, atomic:
     result = noteUpdate(vm, pc, p, size, write)
     if result.failed: return
   if vm.ordered and write and not atomic: hasWritten vm.threads.orders, vm.threads.current, p.prov
-  if access(vm.threads.races, vm.m.mem, vm.threads.current, p, size, write, atomic, blockSite(vm, pc), vm.other):
+  let races = access(vm.threads.races, vm.m.mem, vm.threads.current, p, size, write, atomic, vm.other)
+  if vm.threads.races.unnamed.len > 0: name vm.threads.races, blockSite(vm, pc)
+  if races:
     let what = (if atomic: "atomic " else: "") & (if write: "write" else: "read")
     result = failure(DataRace, what & " of " & plural(size, "byte") & " of " & title(vm.m.mem, p.prov) &
       " races with the " & accessName(vm), p.prov)

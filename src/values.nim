@@ -1,6 +1,6 @@
 ## Types shared by all parts of the interpreter.
 
-import std / [strutils, files, paths]
+import std / [strutils, files, paths, syncio]
 
 {.feature: "assumeSync".}      # lengi has one thread
 
@@ -87,6 +87,12 @@ template AnyAlloc*: AllocId = AllocId(0x7fffffff'i32)
 
 func `==`*(a, b: AllocId): bool {.borrow.}
 func `$`*(a: AllocId): string {.borrow.}
+
+proc outOfMemory*(size = 0) {.nimcall, noreturn.} =
+  ## The end of lengi itself, not of a program whose `malloc` returned nil.
+  try: stderr.write "lengi: out of memory\n"
+  except: discard
+  quit 2
 
 proc noPos*(): SrcPos = SrcPos(file: "", line: 0'i32, col: 0'i32)
 

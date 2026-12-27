@@ -50,6 +50,7 @@ type
     order*: LockGraph
     pool: seq[Access]      ## entry 0 is not used
     free: int32
+    unnamed*: seq[int32]   ## the entries of the last access that still need their place, see `name`
 
 const
   Relaxed = 0
@@ -69,7 +70,7 @@ proc noAccess(): Access =
 proc initRaces*(): Races =
   Races(active: false, clocks: @[@[1'u32]], acquired: @[newSeq[uint32](0)], fenced: @[newSeq[uint32](0)],
         released: initTable[uint64, Clock](), stores: initStores(), order: initLockGraph(),
-        shadows: @[], births: @[], pool: @[noAccess()], free: 0'i32)
+        shadows: @[], births: @[], pool: @[noAccess()], free: 0'i32, unnamed: @[])
 
 proc tick(r: var Races; me: int) =
   ## What the thread does from now on is not part of the release before.
@@ -250,32 +251,32 @@ proc shadowOf(r: var Races; m: Memory; id: AllocId; address: uint64): int =
   bounds(m, id, base, size)
   if size == 0'u64: return -1
   let heads = cCalloc(int((size + 7'u64) shr 3), 4)
-  if heads == nil: quit "lengi: out of memory"
+  if heads == nil: outOfMemory()
   r.shadows[result] = Shadow(base: base, size: size, heads: heads, synced: false)
 
 proc covers(a, b: Access): bool {.inline.} =
   ## Whatever races with `b` also races with `a`, as far as the kind of access decides it.
   (a.write or not b.write) and (b.atomic or not a.atomic)
 
-proc note(r: var Races; slot: unchecked ptr int32; now: Access; other: var Access): bool =
-  ## One access to one group of 8 bytes. True when it races with `other`. Forgets the accesses that need not be kept:
-  ## whatever races with them later also races with this one.
+proc note(r: var Races; slot: unchecked ptr int32; now: Access; mask: uint8; other: var Access): bool =
+  ## One access to the bytes `mask` of one group of 8 bytes. True when it races with `other`. Forgets the accesses that
+  ## need not be kept: whatever races with them later also races with this one.
   let me = int(now.thread)
   var prev = 0'i32
   var n = slot[]
   while n != 0'i32:
     let a = r.pool[int(n)]
     let next = a.next
-    let common = a.mask and now.mask
+    let common = a.mask and mask
     var remainingMask = a.mask
     if common != 0'u8:
       let ordered = a.thread == now.thread or a.count <= seen(r.clocks[me], int(a.thread))
       if not ordered and (a.write or now.write) and not (a.atomic and now.atomic):
         other = a
         return true
-      if a.thread == now.thread and a.count == now.count and common == now.mask and covers(a, now):
+      if a.thread == now.thread and a.count == now.count and common == mask and covers(a, now):
         return false       # nothing new
-      if ordered and covers(now, a): remainingMask = a.mask and not now.mask
+      if ordered and covers(now, a): remainingMask = a.mask and not mask
     if remainingMask == 0'u8:
       if prev == 0'i32: slot[] = next
       else: r.pool[int(prev)].next = next
@@ -284,10 +285,15 @@ proc note(r: var Races; slot: unchecked ptr int32; now: Access; other: var Acces
       if remainingMask != a.mask: r.pool[int(n)].mask = remainingMask
       prev = n
     n = next
-  var a = now
-  a.next = slot[]
-  slot[] = newNode(r, a)
+  slot[] = newNode(r, Access(thread: now.thread, count: now.count, next: slot[], site: NoSite, mask: mask,
+                             write: now.write, atomic: now.atomic, allocates: false))
+  r.unnamed.add slot[]
   result = false
+
+proc name*(r: var Races; site: Site) =
+  ## Where the last access was. Most accesses are nothing new, then nobody has to search for their place.
+  for n in r.unnamed: r.pool[int(n)].site = site
+  r.unnamed.shrink 0
 
 proc allocated*(r: var Races; me: int; p: Pointer; site: Site) =
   ## A new heap block.
@@ -305,9 +311,9 @@ proc racesWithBirth(r: Races; me, id: int; base: uint64; other: var Access): boo
     other = Access(thread: b.thread, count: b.count, next: 0'i32, site: b.site, mask: 0xff'u8, write: true,
                    atomic: false, allocates: true)
 
-proc access*(r: var Races; m: Memory; me: int; p: Pointer; size: int; write, atomic: bool; site: Site;
+proc access*(r: var Races; m: Memory; me: int; p: Pointer; size: int; write, atomic: bool;
              other: var Access): bool =
-  ## Records a legal access. True when it races with `other`.
+  ## Records a legal access. True when it races with `other`. `name` has to follow if `unnamed` is not empty.
   result = false
   if size <= 0: return
   let id = shadowOf(r, m, p.prov, p.address)
@@ -318,13 +324,13 @@ proc access*(r: var Races; m: Memory; me: int; p: Pointer; size: int; write, ato
   let first = int(p.address - r.shadows[id].base)
   let last = min(first + size, int(r.shadows[id].size)) - 1
   let heads = r.shadows[id].heads
-  var now = Access(thread: int32(me), count: r.clocks[me][me], next: 0'i32, site: site, mask: 0'u8, write: write,
+  let now = Access(thread: int32(me), count: r.clocks[me][me], next: 0'i32, site: NoSite, mask: 0'u8, write: write,
                    atomic: atomic, allocates: false)
   for i in first shr 3 .. last shr 3:
     let lo = max(first - 8 * i, 0)
     let hi = min(last - 8 * i, 7)
-    now.mask = uint8(((0xff'u32 shr uint32(7 - hi)) shr uint32(lo)) shl uint32(lo))
-    if note(r, addr heads[i], now, other): return true
+    let mask = uint8(((0xff'u32 shr uint32(7 - hi)) shr uint32(lo)) shl uint32(lo))
+    if note(r, addr heads[i], now, mask, other): return true
 
 proc released*(r: var Races; me: int; p: Pointer; other: var Access): bool =
   ## The end of an allocation counts as a write to all of it.

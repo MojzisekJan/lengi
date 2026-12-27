@@ -374,6 +374,8 @@ check "no more files", message("(ulimit -n 4; bin/lengi test tests/unit/endings)
 check "no more processes", message("bash -c 'ulimit -u 1; exec bin/lengi --many-seeds:1 tests/leng/unreachable' < /dev/null"),
   "2 lengi: cannot start a process for a run"
 when defined(linux):   # `env` of macOS cannot ignore signals, and there is no /dev/full
+  check "not enough memory", message("(ulimit -v 5200000; bin/lengi tests/unit/programs/many_blocks.nim)"),
+    "2 lengi: out of memory"
   check "process that cannot be waited for",
     message("env --ignore-signal=CHLD bin/lengi --many-seeds:1 tests/leng/unreachable < /dev/null"),
     "2 lengi: cannot wait for the process of a run"
