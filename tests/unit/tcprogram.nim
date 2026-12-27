@@ -69,10 +69,64 @@ check "built-in functions and atomic variables", lengi(Folder & "/c/builtins.c")
   "10\n" &
   "0 first\n" &
   "7fc00000 7fc00000 7ff8000000000000\n" &
-  "10 8 8 12 9 25 0 0 25 25 25 0\n" &
-  "7 7 0 8 1 9 8 11 10 1\n" &
+  "10 8 8 12 9 25 1 0 1 3 3 0\n" &
+  "7 7 0 8 1 9 8 11 10 1 0\n" &
   "5 7 7 5 20 20 1e 11e 10e 10e 1099511627776 20 1\n"
 check "atomic functions of Clang", lengi(Folder & "/c/c11.c"), "0\n3 40 3 0 4 9 4 9 14 12 15 6 7 1\n"
+check "characters and texts", lengi("--c-option:-std=gnu2x " & Folder & "/c/texts.c"),
+  "0\n" &
+  "0708090a0b0c0d1b5c22273f00 41414132ff c5bee282acf09f988000 \n" &
+  "c5be6c75c5a520e282acf09f988000 c5be00 7e01000000f6010000000000 7e013dd800de0000 7e01000000f6010000000000 \n" &
+  "-1 1 382 8364 128512\n" &
+  "5 7 2\n" &
+  "2 abc 00 4 5 0 1 0\n" &
+  "5 31 15 10 3 5\n" &
+  "byq 1\n"
+check "initial values", lengi("--c-option:-std=gnu2x " & Folder & "/c/initial.c"),
+  "0\n" &
+  "3 abc 8\n" &
+  "1 0 5 6 0 9 4 9 1 one 1 three\n" &
+  "1 2 3 4 5 6 0\n" &
+  "0 0 7 0 0 8 9\n" &
+  "4 0 4 3 4 4\n" &
+  "1 0.5 44 5\n" &
+  "1 2 1 2 3 0 4\n" &
+  "0 50 0 0 0 0 0\n" &
+  "109 3 1 1 2.5 7 5\n" &
+  "4 6 0\n" &
+  "5 2 8 0 2\n" &
+  "0 3 4 1 0\n" &
+  "s text 5\n" &
+  "1 6\n" &
+  "00 10 \n"
+check "sockets", lengi("--c-option:-std=gnu2x " & Folder & "/c/net.c"),
+  "0\n" &
+  "0 0 1 4\n" &
+  "0 0 0 1\n" &
+  "1 127.0.0.1 5 hello\n" &
+  "2 0 131\n" &
+  "6 1 3 pac 1\n" &
+  "-1 1 0 1 0 1 1 -1 1\n"
+check "conversions and rounding", lengi("--c-option:-std=gnu2x " & Folder & "/c/numbers.c"),
+  "0\n" &
+  "-2 -1 1431655763 -4\n" &
+  "-56 255 4464 1\n" &
+  "0 1 0\n" &
+  "2 -2 100 2500000000\n" &
+  "-3 -2 -2 -3 -2 2\n" &
+  "2 3 -2\n" &
+  "5.5511151231257827e-17 0 7\n" &
+  "-1.5 -0.5 -3 2\n" &
+  "0.75 6 48 -0.25 -3\n" &
+  "0.100000001 0.10000000149011612 0\n" &
+  "-999000000000000000 18000000000000000000 1.84467e+19\n" &
+  "5 6 -3 -1\n" &
+  "31 40 8 63\n" &
+  "-15 1 -549755813888 1\n" &
+  "31 -14 0\n" &
+  "1 0 5 -127\n" &
+  "31 -12 1ff 42\n" &
+  "1500 0x1p+0 1.234568e+04 1E-10 2 0xff +7 -0042|42   |  3.1\n"
 check "rare parts of C", lengi(Folder & "/c/older.c"),
   "0\n" &
   "19 5 42\n" &

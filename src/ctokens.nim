@@ -55,7 +55,8 @@ const
                ("typeof_unqual", "typeof"), ("__alignof", "_Alignof"), ("__alignof__", "_Alignof"),
                ("alignof", "_Alignof"), ("alignas", "_Alignas"), ("static_assert", "_Static_assert"),
                ("__attribute", "__attribute__"), ("__thread", "_Thread_local"), ("thread_local", "_Thread_local"),
-               ("__complex__", "_Complex"), ("bool", "bool"), ("__int128_t", "__int128")]
+               ("__complex__", "_Complex"), ("bool", "bool"), ("__int128_t", "__int128"),
+               ("<%", "{"), ("%>", "}"), ("<:", "["), (":>", "]")]
 
 proc slotOf(w: Words; s: string; start, stop: int): int =
   ## Where `s[start ..< stop]` is or belongs.
@@ -166,15 +167,18 @@ proc signLength(s: string; i: int): int =
   let next = s[i+1]
   result = 1
   case c
+  of ':':
+    if next == '>': result = 2
   of '<', '>':
-    if next == c: result = if i + 2 < s.len and s[i+2] == '=': 3 else: 2
+    if c == '<' and next in {'%', ':'}: result = 2
+    elif next == c: result = if i + 2 < s.len and s[i+2] == '=': 3 else: 2
     elif next == '=': result = 2
   of '+', '&', '|':
     if next == c or next == '=': result = 2
   of '-':
     if next in {'-', '=', '>'}: result = 2
   of '=', '!', '*', '/', '%', '^':
-    if next == '=': result = 2
+    if next == '=' or c == '%' and next == '>': result = 2
   of '.':
     if next == '.' and i + 2 < s.len and s[i+2] == '.': result = 3
   else: discard

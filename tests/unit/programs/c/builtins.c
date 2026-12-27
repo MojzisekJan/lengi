@@ -50,8 +50,10 @@ int main(void) {
   printf("%d ", __sync_and_and_fetch(&v, 12));
   printf("%d ", __sync_xor_and_fetch(&v, 5));
   printf("%d ", __sync_or_and_fetch(&v, 16));
-  printf("%d %d ", __sync_bool_compare_and_swap(&v, 29, 1), __sync_bool_compare_and_swap(&v, 29, 2));
-  printf("%d %d ", __sync_val_compare_and_swap(&v, 1, 3), __sync_val_compare_and_swap(&v, 1, 4));
+  printf("%d ", __sync_bool_compare_and_swap(&v, 25, 1));
+  printf("%d ", __sync_bool_compare_and_swap(&v, 25, 2));
+  printf("%d ", __sync_val_compare_and_swap(&v, 1, 3));
+  printf("%d ", __sync_val_compare_and_swap(&v, 1, 4));
   printf("%d ", __sync_lock_test_and_set(&v, 9));
   __sync_synchronize();
   __sync_lock_release(&v);
@@ -74,7 +76,7 @@ int main(void) {
   printf("%d ", __atomic_and_fetch(&v, 12, __ATOMIC_RELAXED));
   printf("%d ", __atomic_or_fetch(&v, 3, __ATOMIC_RELAXED));
   printf("%d ", __atomic_xor_fetch(&v, 1, __ATOMIC_RELAXED));
-  printf("%d\n", __atomic_always_lock_free(4, 0) && __atomic_is_lock_free(4, &v));
+  printf("%d %d\n", __atomic_always_lock_free(4, 0) && __atomic_is_lock_free(4, &v), __atomic_always_lock_free(97, 0));
 
   int a = counter++, b = ++counter, c = counter--, d = --counter;
   counter += 10;

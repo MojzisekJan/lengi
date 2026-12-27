@@ -393,7 +393,9 @@ proc atomicCall(u: CUnit; name: string; args: seq[NodeId]; token: int): NodeId =
   case name
   of "thread_fence": return u.atomicNode(AtomicFenceC, VoidT, [u.orderIn(args, 0, token)], token)
   of "signal_fence": return u.numberNode(0'i64, VoidT, token)
-  of "always_lock_free", "is_lock_free": return u.number(1'i64, token)
+  of "always_lock_free", "is_lock_free":
+    let size = u.value(args[0])
+    return u.number(int64(ord(not u.isNumber(size) or u.nodes[int(size)].val in [1'i64, 2'i64, 4'i64, 8'i64])), token)
   else: discard
   let place = u.value(args[0])
   if u.kindOf(u.typeOf(place)) != PointerC: return
