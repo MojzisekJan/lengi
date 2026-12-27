@@ -45,6 +45,7 @@ import "values", addresses, copies, exclusive, parts
 const
   PoolCells = 16
   PageCells = 4096
+  Mapped = -1'i32      ## instead of the number of a heap block
 
 type
   AllocClass* = enum
@@ -152,6 +153,7 @@ type
     oddSeed: bool      ## see `placeFor`
     deadVars, deadBlocks: Graveyard
     byAddress: AddressIndex
+    hasMappings: bool
     heapBlocks*: int       ## how many there were. This numbers them, an id can come back.
     notable: int           ## the number of the first block that `noteBlock` has to see
     track: int             ## the number of the tracked block, or 0
@@ -222,7 +224,7 @@ proc initMemory*(seed = 0): Memory =
                   chains: Chains(keys: newSeq[uint64](256), sites: newSeq[Site](256), used: 0),
                   infos: @[], pool: default(Pool), allocs: @[], nextAddr: FirstAddr, oddSeed: (seed and 1) != 0,
                   deadVars: newGraveyard(DeadVars), deadBlocks: newGraveyard(DeadBlocks),
-                  byAddress: initAddressIndex(), heapBlocks: 0, notable: high(int), track: 0, trackOffset: -1,
+                  byAddress: initAddressIndex(), hasMappings: false, heapBlocks: 0, notable: high(int), track: 0, trackOffset: -1,
                   trackedVars: @[], trackedSizes: @[], counting: false, marksRefs: false, nextIsRef: false,
                   costs: @[], copies: initCopies(), loans: initLoans(),
                   event: noEvent(), parts: initParts(), hasAliases: false)
@@ -370,21 +372,40 @@ proc ownerOf(m: Memory; p: Pointer): AllocId =
   let isOld = m.loans.list[i].recycled and p.address - m.loans.list[i].ownerBase > m.loans.list[i].ownerSize
   result = if isOld: AnyAlloc else: m.loans.list[i].owner
 
-proc settled*(m: var Memory; p: Pointer): Pointer =
-  ## The same address with the allocation it is in now, for a pointer with `AnyAlloc`. Builds the index of the
-  ## addresses if there is none, or if `add` dropped it.
-  result = p
-  if p.prov != AnyAlloc:
-    if m.hasAliases:
-      result = unbound(m, p)
-      if isLent(m, result.prov): result.prov = ownerOf(m, result)
-    if result.prov != AnyAlloc: return
+proc findAddress(m: var Memory; address: uint64): AllocId =
+  ## Builds the index of the addresses if there is none, or if `add` dropped it.
   if not m.byAddress.active:
     m.byAddress.start
     for i in 1 ..< m.allocs.len:
       if m.allocs[i].class notin {Lent, ArrayPart}: m.byAddress.add m.allocs[i].base, m.infos[i].size, AllocId(i)
     m.byAddress.finish
-  result.prov = m.byAddress.find(p.address)
+  result = m.byAddress.find(address)
+
+proc markMapping*(m: var Memory; p: Pointer) =
+  ## `p` is from `mmap`. Mappings that touch each other are one area for the program, a memory manager of its own goes
+  ## from one to the next.
+  m.infos[int(p.prov)].number = Mapped
+  m.hasMappings = true
+
+proc isMapping(m: Memory; id: AllocId): bool =
+  known(m, id) and m.allocs[int(id)].class == Global and m.infos[int(id)].number == Mapped and m.allocs[int(id)].live
+
+proc isBeside(m: var Memory; p: Pointer): bool =
+  ## The address is not in the mapping that `p` comes from, but in another one.
+  result = false
+  if m.hasMappings and isMapping(m, p.prov) and p.address - m.allocs[int(p.prov)].base >= m.allocs[int(p.prov)].size:
+    let id = findAddress(m, p.address)
+    result = id != p.prov and isMapping(m, id) and p.address - m.allocs[int(id)].base < m.allocs[int(id)].size
+
+proc settled*(m: var Memory; p: Pointer): Pointer =
+  ## The same address with the allocation it is in now, for a pointer with `AnyAlloc`.
+  result = p
+  if p.prov != AnyAlloc and not isBeside(m, p):
+    if m.hasAliases:
+      result = unbound(m, p)
+      if isLent(m, result.prov): result.prov = ownerOf(m, result)
+    if result.prov != AnyAlloc: return
+  result.prov = findAddress(m, p.address)
 
 proc realId*(m: var Memory; id: AllocId): AllocId = settled(m, Pointer(address: 0'u64, prov: id)).prov
   ## The allocation of a pointer with this id, for a report.
@@ -1253,7 +1274,7 @@ proc loadScalar*(m: var Memory; p: Pointer; size, align: int; dest: var Scalar):
   ## also for a part of a pointer, so a loop that copies single bytes keeps pointers intact.
   if tryLoad(m, p, size, align, dest): return ok()
   inPart m, p, size, false, Value: loadScalar(m, unbound(m, p), size, align, dest)
-  if p.prov == AnyAlloc: return loadScalar(m, settled(m, p), size, align, dest)
+  if p.prov == AnyAlloc or isBeside(m, p): return loadScalar(m, settled(m, p), size, align, dest)
   if isLent(m, p.prov):
     result = noteLoad(m, p, size)
     if result.failed: return
@@ -1289,7 +1310,7 @@ proc storeScalar*(m: var Memory; p: Pointer; size, align: int; v: Scalar): Failu
   ## Storing a scalar with `init` false makes the bytes uninitialised.
   if tryStore(m, p, size, align, v): return ok()
   inPart m, p, size, true, Value: storeScalar(m, unbound(m, p), size, align, v)
-  if p.prov == AnyAlloc: return storeScalar(m, settled(m, p), size, align, v)
+  if p.prov == AnyAlloc or isBeside(m, p): return storeScalar(m, settled(m, p), size, align, v)
   if m.loans.on and concernsLoan(m, p.prov):
     lentStore m, p, size: result = storeScalar(m, settled(m, p), size, align, v)
     return
@@ -1481,7 +1502,7 @@ proc copySlowly(m: var Memory; dest, src: Pointer; size, destAlign, srcAlign: in
   let d = entry(m, dest.prov)
   inPart m, src, size, false, Whole: copyBytes(m, dest, unbound(m, src), size, destAlign, srcAlign)
   inPart m, dest, size, true, Whole: copyBytes(m, unbound(m, dest), src, size, destAlign, srcAlign)
-  if src.prov == AnyAlloc or dest.prov == AnyAlloc:
+  if src.prov == AnyAlloc or dest.prov == AnyAlloc or isBeside(m, src) or isBeside(m, dest):
     return copyBytes(m, settled(m, dest), settled(m, src), size, destAlign, srcAlign)
   if m.loans.on:
     if isLent(m, src.prov):
@@ -1535,7 +1556,7 @@ proc fillBytes*(m: var Memory; dest: Pointer; size: int; value: uint8): Failure 
   let d = entry(m, dest.prov)
   if d.frozen or not fits(d[], dest, size, 1):
     inPart m, dest, size, true, Whole: fillBytes(m, unbound(m, dest), size, value)
-    if dest.prov == AnyAlloc: return fillBytes(m, settled(m, dest), size, value)
+    if dest.prov == AnyAlloc or isBeside(m, dest): return fillBytes(m, settled(m, dest), size, value)
     if m.loans.on and concernsLoan(m, dest.prov):
       lentStore m, dest, size: result = fillBytes(m, settled(m, dest), size, value)
       return

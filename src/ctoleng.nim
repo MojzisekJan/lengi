@@ -353,6 +353,16 @@ proc isOpenEnded(u: CUnit; n: NodeId): bool =
     let rec = u.typeOf(x.a)
     result = int(x.val) == u.fieldCount(rec) - 1
 
+proc writePointer(o: var Out; n: NodeId) =
+  ## A pointer from a call gets the type that it has in this file. In the file of the function the struct can be unknown.
+  let x = o.u.nodes[int(n)]
+  if x.kind == CallN:
+    o.open "cast", int(x.token)
+    o.writeType x.typ
+    o.writeExpr n
+    o.close
+  else: o.writeExpr n
+
 proc writeIndex(o: var Out; x: Node) =
   let isOpen = isOpenEnded(o.u, x.a)
   o.open (if isOpen: "pat" else: "at"), int(x.token)
@@ -435,7 +445,7 @@ proc writeExpr(o: var Out; n: NodeId) =
     if u.isScalarType(x.typ) and u.alignOf(x.typ) < u.sizeOf(x.typ) or u.hasLowerAlign(x.typ): o.writeLoose x
     else:
       o.open "deref", token
-      o.writeExpr x.a
+      o.writePointer x.a
       o.close
   of IndexN: o.writeIndex x
   of MemberN:

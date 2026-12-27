@@ -606,7 +606,7 @@ proc shuffled*(u: CUnit; args: seq[NodeId]; token: int): NodeId =
   result = u.comma(start, place, token)
 
 proc wideBinary(u: CUnit; op: Word; left, right: NodeId; token: int): NodeId =
-  ## An operation where one operand has 128 bits: `lengi_wide` in clibrary.nim does it.
+  ## An operation where one operand has 128 bits: `lengi_wide` does it, see wide.nim.
   let isShift = op in {ShlW, ShrW}
   if isShift and not u.isWide(u.typeOf(left)): return u.binary(op, left, u.convert(right, IntT, token), token)
   let t = if isShift: u.plain(u.typeOf(left)) else: u.commonType(left, right)

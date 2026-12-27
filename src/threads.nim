@@ -868,11 +868,11 @@ proc checkedArgCount*(f: CFn): int =
   ## of `FnFutex` depends on the operation.
   case f
   of FnSchedYield, FnGettid, FnPthreadSelf: 0
-  of FnUsleep, FnSleep, FnPthreadDetach, FnAttrInit, FnAttrDestroy, FnMutexAttrInit, FnMutexAttrDestroy, FnMutexDestroy,
+  of FnUsleep, FnSleep, FnPthreadDetach, FnAttrInit, FnAttrDestroy, FnRwAttrInit, FnRwAttrDestroy, FnMutexAttrInit, FnMutexAttrDestroy, FnMutexDestroy,
      FnMutexLock, FnMutexTryLock, FnMutexUnlock, FnCondAttrInit, FnCondAttrDestroy, FnCondInit, FnCondDestroy,
      FnCondSignal, FnCondBroadcast, FnRwLockInit, FnRwLockDestroy, FnRwLockRead, FnRwLockTryRead,
      FnRwLockWrite, FnRwLockTryWrite, FnRwLockUnlock: 1
-  of FnCondTimedWait, FnFutex, FnUlockWake, FnPthreadAffinity, FnSchedAffinity: 3
+  of FnAttrStack, FnAttrGetStack, FnCondTimedWait, FnFutex, FnUlockWake, FnPthreadAffinity, FnSchedAffinity: 3
   of FnUlockWait: 4
   else: 2
 
@@ -887,6 +887,17 @@ proc startsDetached*(m: Machine; attr: Pointer; dest: var bool): Failure =
 
 proc setType(m: Machine; a: Regs): Failure =
   storeScalar(m.mem, toPointer(a[0]), 4, 4, Scalar(bits: a[1].bits and 0xffffffff'u64, prov: NoAlloc, init: true))
+
+const
+  # in the attributes of a thread, whose first word is the state
+  GuardAt = 16
+  StackSizeAt = 24
+  StackAt = 32
+
+proc copyWord(m: Machine; source: Pointer; dest: Scalar): Failure =
+  var x = unset()
+  result = loadScalar(m.mem, source, 8, 8, x)
+  if not result.failed: result = storeScalar(m.mem, toPointer(dest), 8, 8, x)
 
 proc mutexCall(t: var Threads; m: Machine; h: Host; f: CFn; a: Regs; code: var int; act: var Action): Failure =
   let p = toPointer(a[0])
@@ -960,9 +971,28 @@ proc threadCall*(t: var Threads; m: Machine; h: var Host; f: CFn; a: Regs; n: in
     var set = number(0)
     result = loadScalar(m.mem, toPointer(a[2]), 8, 8, set)
     if not result.failed and set.init: h.processors = set.bits
-  of FnPthreadAffinity, FnAttrDestroy, FnAttrStackSize, FnAttrStack, FnMutexAttrDestroy,
+  of FnPthreadAffinity, FnAttrDestroy, FnRwAttrDestroy, FnMutexAttrDestroy,
      FnCondAttrInit, FnCondAttrDestroy: discard
-  of FnAttrInit: result = fillBytes(m.mem, p, AttrSize, 0'u8)
+  of FnAttrInit:
+    result = fillBytes(m.mem, p, AttrSize, 0'u8)
+    if not result.failed: result = storeScalar(m.mem, p + GuardAt, 8, 8, number(4096))
+    if not result.failed: result = storeScalar(m.mem, p + StackSizeAt, 8, 8, number(8 shl 20))
+  of FnAttrGuard: result = storeScalar(m.mem, p + GuardAt, 8, 8, a[1])
+  of FnAttrStackSize: result = storeScalar(m.mem, p + StackSizeAt, 8, 8, a[1])
+  of FnAttrStack:
+    result = storeScalar(m.mem, p + StackAt, 8, 8, a[1])
+    if not result.failed: result = storeScalar(m.mem, p + StackSizeAt, 8, 8, a[2])
+  of FnAttrGetDetached:
+    var state = unset()
+    result = loadScalar(m.mem, p, 4, 4, state)
+    if not result.failed: result = storeScalar(m.mem, toPointer(a[1]), 4, 4, state)
+  of FnAttrGetGuard: result = copyWord(m, p + GuardAt, a[1])
+  of FnAttrGetStackSize: result = copyWord(m, p + StackSizeAt, a[1])
+  of FnAttrGetStack:
+    result = copyWord(m, p + StackAt, a[1])
+    if not result.failed: result = copyWord(m, p + StackSizeAt, a[2])
+  of FnRwAttrInit: result = fillBytes(m.mem, p, 8, 0'u8)
+  of FnRwAttrKind: result = setType(m, a)
   of FnAttrDetached: result = setType(m, a)
   of FnMutexAttrInit: result = fillBytes(m.mem, p, 4, 0'u8)
   of FnMutexAttrType: result = setType(m, a)

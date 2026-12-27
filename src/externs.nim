@@ -3,7 +3,7 @@
 ## Pointers are simulated, so buffers are copied into host memory for the call and back.
 
 import std / [strutils, tables, syncio]
-import platform, values, memory, code, cnames, messages, transfer, cmath, arithmetic, printf, faults
+import platform, values, memory, code, cnames, messages, transfer, cmath, arithmetic, printf, faults, wide
 
 type
   Mapping = object
@@ -214,6 +214,7 @@ proc mapMemory(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure =
       got += n
   let p = allocate(m.mem, size, PageSize, Global, h.site)
   if p.address == 0'u64: return
+  markMapping m.mem, p
   dest = toScalar(p)
   if not isFile and (flags and MapShared) != 0: h.sharesPages = true
   if (a[2].bits and 0xffffffff'u64) != 0'u64: result = fillBytes(m.mem, p, size, 0'u8)   # else nothing can be read
@@ -230,7 +231,20 @@ proc writeBack(m: Machine; map: Mapping): Failure =
   if not result.failed:
     let size = min(map.size, fileSize(map.fd) - map.offset)
     if size > 0: discard hostPwrite(map.fd, data(s), size, map.offset)
-    discard hostClose(map.fd)
+
+proc finish(m: Machine; map: Mapping): Failure =
+  result = writeBack(m, map)
+  if not result.failed: discard hostClose(map.fd)
+
+proc syncMemory(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure =
+  ## `msync`. All of a mapping is written, which is always allowed.
+  result = ok()
+  if a[0].bits mod uint64(PageSize) != 0'u64:
+    setErrno m, h, EINVAL
+    dest = number(-1)
+    return
+  for map in h.mappings:
+    if a[0].bits - map.address.address < uint64(map.size): return writeBack(m, map)
 
 proc sharesMemory*(h: Host): bool = h.sharesPages or h.mappings.len > 0
 
@@ -238,7 +252,7 @@ proc writeMappings*(m: Machine; h: var Host): Failure =
   ## At the end of the program.
   result = ok()
   while h.mappings.len > 0:
-    result = writeBack(m, h.mappings.pop())
+    result = finish(m, h.mappings.pop())
     if result.failed: return
 
 proc unmapMemory(m: Machine; h: var Host; a: Regs): Failure =
@@ -256,7 +270,7 @@ proc unmapMemory(m: Machine; h: var Host; a: Regs): Failure =
     return failure(Unsupported, "munmap of a part of a mapping")
   for i in 0 ..< h.mappings.len:
     if h.mappings[i].address.address == p.address:
-      result = writeBack(m, h.mappings[i])
+      result = finish(m, h.mappings[i])
       h.mappings.del i
       break
   if not result.failed: result = release(m.mem, p, Global, h.site)
@@ -421,7 +435,7 @@ proc blockCall(m: Machine; f: CFn; a: Regs; dest: var Scalar): Failure =
 
 proc bitCall(f: CFn; x: uint64; dest: var Scalar): Failure =
   ## The bit functions that GCC has built in.
-  let size = if f == FnBswap16: 2 elif f in {FnPopcount, FnClz, FnCtz, FnBswap32}: 4 else: 8
+  let size = if f == FnBswap16: 2 elif f in {FnPopcount, FnClz, FnCtz, FnFfs, FnParity, FnBswap32}: 4 else: 8
   let v = canonical(x, -size)
   if v == 0'u64 and f in {FnClz, FnClzll, FnCtz, FnCtzll}:
     return failure(BadCall, $f & " of 0 has no defined result")
@@ -430,6 +444,8 @@ proc bitCall(f: CFn; x: uint64; dest: var Scalar): Failure =
   of FnPopcount, FnPopcountll: dest = number(popCount(v))
   of FnClz, FnClzll: dest = number(leadingZeros(v, size * 8))
   of FnCtz, FnCtzll: dest = number(trailingZeros(v, size * 8))
+  of FnParity, FnParityll: dest = number(popCount(v) and 1)
+  of FnFfs, FnFfsll: dest = number(if v == 0'u64: 0 else: trailingZeros(v, size * 8) + 1)
   of FnBswap16, FnBswap32, FnBswap64: dest = Scalar(bits: swapBytes(v, size), prov: NoAlloc, init: true)
   else: result = misplaced(f)
 
@@ -754,6 +770,32 @@ proc randomBytes(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure =
   keepErrno m, h
   dest = number(r)
 
+proc wideCall(m: Machine; a: Regs; dest: var Scalar): Failure =
+  result = ok()
+  let op = int(a[0].bits and 0xff'u64)
+  let isKnown = a[1].init and a[2].init and a[3].init and a[4].init
+  let left = Wide(low: a[1].bits, high: a[2].bits)
+  let right = Wide(low: a[3].bits, high: a[4].bits)
+  let isSigned = (a[5].bits and 1'u64) != 0'u64
+  if op >= Equal:
+    if not isKnown: dest = unset()
+    elif op == Equal: dest = number(int(left.low == right.low and left.high == right.high))
+    else: dest = number(int(isLess(left, right, isSigned)))
+    return
+  var low, high = unset()
+  if isKnown:
+    if op == 3 or op == 4:
+      if (right.low or right.high) == 0'u64: return failure(DivByZero, "division by zero")
+    elif (op == 5 or op == 6) and (right.high != 0'u64 or right.low > 127'u64):
+      return failure(BadShift, "shift of a 128 bit value by " & $cast[int64](right.low))
+    let x = compute(op, left, right, isSigned)
+    low.bits = x.low
+    high.bits = x.high
+    low.init = true
+    high.init = true
+  result = storeScalar(m.mem, toPointer(a[6]), 8, 8, low)
+  if not result.failed: result = storeScalar(m.mem, toPointer(a[7]), 8, 8, high)
+
 proc entropy(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure =
   let size = cast[int](a[1].bits)
   var s = buffer(max(0, min(size, 257)))      # more than 256 is an error of the system
@@ -790,8 +832,10 @@ proc callExtern*(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Sca
     result = heapCall(m, f, a, h.site, dest)
   of FnMmap: result = mapMemory(m, h, a, dest)
   of FnMunmap: result = unmapMemory(m, h, a)
+  of FnMsync: result = syncMemory(m, h, a, dest)
   of FnGetrandom: result = randomBytes(m, h, a, dest)
   of FnGetentropy: result = entropy(m, h, a, dest)
+  of FnWide: result = wideCall(m, a, dest)
   of FnWrite, FnRead, FnClose, FnLseek, FnPread, FnPwrite, FnIsatty, FnFstat, FnFtruncate, FnFsync,
      FnGetdents, FnFallocate, FnDup, FnDup2, FnFileChmod, FnFlock, FnIoctl, FnReadv, FnWritev:
     result = fileCall(m, h, f, a, dest)

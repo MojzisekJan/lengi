@@ -25,7 +25,7 @@ proc effectOf*(o: var Orders; f: CFn; a: Regs): Effect =
   ## Notes what the result of the search does not cover.
   case f
   of FnMemcpy .. FnStrlen, FnSprintf, FnSnprintf, FnVsprintf, FnVsnprintf, FnPopcount .. FnMiSize, FnErrno,
-     FnGetuid .. FnAffinity,
+     FnWide .. FnAffinity,
      FnMiCollect, FnMiOption, FnMiStatsMerge, FnMiStatsGet, FnClockGetres, FnTzset .. FnGmtimeR, FnMktime .. FnStrftime,
      FnEnviron, FnExecutablePath, FnMachTimebase, FnSysctl, FnIsatty, FnSyscall, FnGetpagesize, FnMemalign,
      FnAlignedAlloc, FnStrcmp .. FnStrnlen, FnStrtokR .. FnStrndup, FnAtoi .. FnToupper, FnHtons .. FnInetAddr, FnUname,
@@ -33,14 +33,14 @@ proc effectOf*(o: var Orders; f: CFn; a: Regs): Effect =
   of FnMmap:
     result = if (a[3].bits and 0x1020'u64) != 0'u64: Own else: Shared
     if result == Shared: hole o, UsesFiles
-  of FnMunmap: result = Own
+  of FnMunmap, FnMsync: result = Own
   of FnClockGettime, FnTimespecGet .. FnClock, FnMachTime:
     hole o, UsesClock
     result = Own
   of FnGetrandom, FnGetentropy:
     hole o, UsesRandom
     result = Own
-  of FnPthreadExit, FnStackWord, FnIsVariable, FnPthreadSelf, FnPthreadEqual, FnPthreadAffinity .. FnMutexAttrType, FnCondAttrInit,
+  of FnPthreadExit, FnStackWord .. FnLongjmp, FnPthreadSelf, FnPthreadEqual, FnPthreadAffinity .. FnMutexAttrType, FnCondAttrInit,
      FnCondAttrDestroy, FnThreadNumber, FnGettid, FnSchedYield .. FnNanosleep: result = Own
   of FnFork .. FnAlarm: result = Refused
   else:

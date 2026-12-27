@@ -23,6 +23,8 @@ proc hostFtell(f: pointer): int {.importc: "ftell", header: "<stdio.h>".}
 proc hostRewind(f: pointer) {.importc: "rewind", header: "<stdio.h>".}
 proc hostFeof(f: pointer): int32 {.importc: "feof", header: "<stdio.h>".}
 proc hostFerror(f: pointer): int32 {.importc: "ferror", header: "<stdio.h>".}
+proc hostClearerr(f: pointer) {.importc: "clearerr", header: "<stdio.h>".}
+proc hostFreopen(path, mode, f: pointer): nil pointer {.importc: "freopen", header: "<stdio.h>".}
 proc hostFileno(f: pointer): int32 {.importc: "fileno", header: "<stdio.h>".}
 
 var hostStdin {.importc: "stdin", header: "<stdio.h>".}: pointer
@@ -49,7 +51,7 @@ proc fileArg(f: CFn): int =
   ## Where the function takes its `FILE`.
   case f
   of FnFputs, FnFputc, FnUngetc: 1
-  of FnFgets: 2
+  of FnFgets, FnFreopen: 2
   of FnFread, FnFwrite: 3
   else: 0
 
@@ -97,6 +99,21 @@ proc moveBlocks(m: Machine; f: CFn; a: Regs; file: pointer; dest: var Scalar): F
 
 proc callC*(m: Machine; h: var Host; id: int32; a: Regs; n: int; dest: var Scalar): Failure
 
+proc openAgain(m: Machine; h: var Host; a: Regs; p: Pointer; file: pointer; dest: var Scalar): Failure =
+  ## `freopen`. The C library keeps the `FILE`, but closes it when the file cannot be opened.
+  if a[0].bits == 0'u64: return failure(Unsupported, "freopen without a path")
+  var path: Buffer = @[]
+  var mode: Buffer = @[]
+  result = fetchCString(m, toPointer(a[0]), path)
+  if not result.failed: result = fetchCString(m, toPointer(a[1]), mode)
+  if result.failed: return
+  let opened = hostFreopen(data(path), data(mode), file)
+  keepErrno m, h
+  if opened != nil: dest = a[2]
+  elif h.files.hasKey(int32(p.prov)):
+    h.files.del int32(p.prov)
+    result = heapFree(m, p, h.site)
+
 proc printedCall(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Scalar): Failure =
   ## A call for `stdout`. Its text goes the way of `printf`.
   result = ok()
@@ -112,6 +129,7 @@ proc printedCall(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Sca
   of FnFflush: return callExtern(m, h, f, a, n, dest)
   of FnFileno: dest = number(1)
   of FnFerror, FnFeof: dest = number(0)
+  of FnClearerr: discard
   else: return failure(Unsupported, $f & " of stdout")
   if result.failed: return
   case f
@@ -151,6 +169,8 @@ proc callStdio(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Scala
   of FnRewind: hostRewind file
   of FnFeof: dest = number(int(hostFeof(file)))
   of FnFerror: dest = number(int(hostFerror(file)))
+  of FnClearerr: hostClearerr file
+  of FnFreopen: result = openAgain(m, h, a, p, file, dest)
   of FnFileno: dest = number(int(hostFileno(file)))
   else: result = misplaced(f)
   keepErrno m, h

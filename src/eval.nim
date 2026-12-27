@@ -1505,6 +1505,42 @@ proc refuses(vm: var Vm; id: int32; a: Regs; pc: int; value: var Scalar): bool {
   setErrno vm.m, vm.host, errorOf(f)
   value = number(-1)
 
+proc setJump(vm: var Vm; env: Scalar; pc: int; dest: int32): Failure =
+  ## `setjmp`: the buffer gets the frame and the place that `longjmp` goes back to.
+  ## On macOS it consists of numbers of 4 bytes, so nothing is asked of its address.
+  result = ok()
+  let top = vm.frames[vm.frames.len-1]
+  let words = [vm.frames.len, top.base, pc + 1, int(dest), vm.threads.current, cast[int](top.p)]
+  for i in 0 ..< words.len:
+    result = storeScalar(vm.m.mem, toPointer(env) + 8 * i, 8, 1, number(words[i]))
+    if result.failed: return
+  if dest >= 0'i32: offset(vm.regs, top.base)[int(dest)] = number(0)
+
+proc jumpBack(vm: var Vm; a: Regs; pc: int): Failure =
+  ## `longjmp`: the calls since `setjmp` end here.
+  result = checkArgs(FnLongjmp, a, 2)
+  if result.failed: return
+  var words = [0, 0, 0, 0, 0, 0]
+  for i in 0 ..< words.len:
+    var x = unset()
+    result = loadScalar(vm.m.mem, toPointer(a[0]) + 8 * i, 8, 1, x)
+    if result.failed: return
+    if not x.init: return failure(UninitUse, "longjmp uses a buffer that setjmp did not fill", a[0].prov)
+    words[i] = cast[int](x.bits)
+  if vm.fixed > 0: return failure(Unsupported, "longjmp while lengi sets an initial value")
+  let value = int(a[1].bits and 0xffffffff'u64)
+  let depth = words[0]
+  if words[4] != vm.threads.current or depth < 1 or depth > vm.frames.len or vm.frames[depth-1].base != words[1] or
+      cast[int](vm.frames[depth-1].p) != words[5]:
+    return failure(BadCall, "longjmp to a function that has returned")
+  goOnAt vm, pc + 1
+  while vm.frames.len > depth:
+    let f = vm.frames[vm.frames.len-1]
+    leave vm, f.p, offset(vm.regs, f.base), max(f.pc - 1, 0)
+    dec vm.frames.len
+  goOnAt vm, words[2]
+  if words[3] >= 0: offset(vm.regs, words[1])[words[3]] = number(if value == 0: 1 else: value)
+
 proc runC(vm: var Vm; id: int32; r: Regs; base, n, pc: int; dest: int32): AfterCall {.noinline.} =
   ## The arguments are in `n` registers from `base`. `dest` is the register for the result or -1. The next instruction
   ## extends the result to its type.
@@ -1531,6 +1567,14 @@ proc runC(vm: var Vm; id: int32; r: Regs; base, n, pc: int; dest: int32): AfterC
   if vm.m.traced and fn.id == int32(ord(FnMemcmp)):
     let b = vm.opts.batch
     if b != nil: noteBytes vm, b.trace, own
+  if fn.id == int32(ord(FnSetjmp)) or fn.id == int32(ord(FnLongjmp)):
+    let isBack = fn.id == int32(ord(FnLongjmp))
+    let f = if isBack: jumpBack(vm, own, pc) else: setJump(vm, own[0], pc, dest)
+    if f.failed:
+      discard stop(vm, pc, f)
+      return Fail
+    if not isBack: goOnAt vm, pc + 1
+    return (if isBack: Entered else: GoOn)
   var value = unset()
   var act = Go
   let refused = vm.m.faults.on and refuses(vm, fn.id, own, pc, value)

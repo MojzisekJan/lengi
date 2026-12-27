@@ -37,6 +37,7 @@ proc calendarTime(m: Machine; h: var Host; f: CFn; a: Regs; dest: var Scalar): F
   result = fetch(m, toPointer(a[0]), 8, t)
   if result.failed: return
   var tm = buffer(TmSize)
+  if f == FnLocaltime: hostTzset()     # `localtime_r` need not look at `TZ`
   let r = if f in {FnLocaltime, FnLocaltimeR}: hostLocaltime(data(t), data(tm)) else: hostGmtime(data(t), data(tm))
   keepErrno m, h
   if r == nil: return

@@ -44,6 +44,13 @@ check "functions with float", lengi(Folder & "/c/floats.c"),
 check "types with a lower alignment", lengi(Folder & "/c/unaligned.c", 3),
   "101\n16 6050403 a090807 1 7\nlengi: error: out-of-bounds: 4-byte read at offset 8 of variable a of 8 bytes\n" &
   "  at " & Folder & "/c/unaligned.c(23, 11) in last\n"
+check "setjmp and longjmp", lengi(Folder & "/c/jumps.c"), "0\n8984 630\nstep 11\n"
+check "longjmp to a function that has returned", lengi(Folder & "/c/jumps.c x", 4),
+  "101\n8984 630\nstep 11\nlengi: error: bad-call: longjmp to a function that has returned\n" &
+  "  at " & Folder & "/c/jumps.c(61, 5) in main\n"
+check "less used functions of the C library", lengi(Folder & "/c/library.c"), "0\n0 32 41 3\n1 0\n1:53 dst 0 CET\n3:00 dst 1 CEST\n0:53 dst 0 UTC\n1:00 dst 0 UTC\n19:53 dst 0 EST\n21:00 dst 1 EDT\nmsync 0\nOne two\n-1 1 0\nOne two\nthree\n8192 1048576 1\n000\n"
+check "a struct that only one of two files knows", lengi("--c-file:" & Folder & "/c/unit_a.c " & Folder & "/c/unit_b.c"),
+  "0\n4 8 4\n"
 check "functions before and after main", lengi(Folder & "/c/around.c"), "3\n" &
   "both 10\n" &
   "first 11 1\n" &
@@ -122,6 +129,8 @@ if getEnv("NIM", "").len > 0:
   for seed in 0 .. 2:
     check "the collector of refc", lengi("nim --mm:refc --warnings:off --seed:" & $seed & " " & Folder & "/nim2/collector.nim"),
       "0\n" & "aaa-bbb-ccc-ddd-eee56\ntrue\n2754\n4/1 5/2\ninvalid integer: zz\ntrue\n"
+  for way in ["goto", "setjmp"]:
+    check "pages of refc", lengi("nim --mm:refc --exceptions:" & way & " " & Folder & "/nim2/pages.nim"), "0\ncaught\n26 689\n"
   check "an option that nobody knows", lengi("nim --leakz " & Folder & "/nim2/race.nim", 0), "2\n"
 else: echo "tcprogram: NIM is not set, no tests of Nim 2"
 echo "tcprogram: ", errors, " errors"

@@ -11,6 +11,8 @@ type
     FnVprintf = "vprintf", FnVfprintf = "vfprintf", FnVsprintf = "vsprintf", FnVsnprintf = "vsnprintf",
     FnPopcount = "__builtin_popcount", FnPopcountll = "__builtin_popcountll",
     FnClz = "__builtin_clz", FnClzll = "__builtin_clzll", FnCtz = "__builtin_ctz", FnCtzll = "__builtin_ctzll",
+    FnFfs = "__builtin_ffs", FnFfsll = "__builtin_ffsll",
+    FnParity = "__builtin_parity", FnParityll = "__builtin_parityll",
     FnBswap16 = "__builtin_bswap16", FnBswap32 = "__builtin_bswap32", FnBswap64 = "__builtin_bswap64",
     FnAbs = "abs", FnLabs = "labs", FnLlabs = "llabs",
     FnDiv = "div", FnLdiv = "ldiv", FnLldiv = "lldiv",
@@ -18,7 +20,7 @@ type
     FnMalloc = "malloc", FnCalloc = "calloc", FnRealloc = "realloc", FnFree = "free",
     FnMiMalloc = "mi_malloc", FnMiCalloc = "mi_calloc", FnMiRealloc = "mi_realloc", FnMiFree = "mi_free",
     FnMiSize = "mi_usable_size",
-    FnMmap = "mmap", FnMunmap = "munmap",
+    FnMmap = "mmap", FnMunmap = "munmap", FnMsync = "msync",
     FnWrite = "write", FnRead = "read", FnOpen = "open", FnClose = "close", FnLseek = "lseek",
     FnPread = "pread", FnPwrite = "pwrite", FnUnlink = "unlink", FnIsatty = "isatty",
     FnFstat = "fstat", FnStat = "stat", FnLstat = "lstat",
@@ -32,6 +34,7 @@ type
     FnRand = "rand", FnSrand = "srand", FnMemalign = "posix_memalign", FnAlignedAlloc = "aligned_alloc",
     FnErrno = "__errno_location",
     FnExitNow = "_exit", FnExit = "exit", FnAtexit = "atexit", FnAbort = "abort",
+    FnWide = "lengi_wide",      # see wide.nim
     FnGetuid = "getuid", FnGeteuid = "geteuid", FnGetgid = "getgid", FnGetegid = "getegid",
     FnGetpid = "getpid", FnGetppid = "getppid", FnSysconf = "sysconf", FnAffinity = "sched_getaffinity",
     FnSyscall = "syscall", FnMiCollect = "mi_collect",
@@ -39,7 +42,8 @@ type
     # the calls of stdio.nim
     FnFopen = "fopen", FnFdopen = "fdopen", FnFflush = "fflush", FnFclose = "fclose", FnFprintf = "fprintf",
     FnFputs = "fputs", FnFputc = "fputc", FnFgets = "fgets", FnFgetc = "fgetc", FnFread = "fread", FnFwrite = "fwrite",
-    FnFseek = "fseek", FnFtell = "ftell", FnRewind = "rewind", FnUngetc = "ungetc", FnFeof = "feof", FnFerror = "ferror", FnFileno = "fileno",
+    FnFseek = "fseek", FnFtell = "ftell", FnRewind = "rewind", FnUngetc = "ungetc", FnFeof = "feof", FnFerror = "ferror",
+    FnClearerr = "clearerr", FnFreopen = "freopen", FnFileno = "fileno",
     FnMiStatsMerge = "mi_stats_merge", FnMiStatsGet = "mi_stats_get",
     # the calls of times.nim
     FnClockGettime = "clock_gettime", FnClockGetres = "clock_getres", FnTimespecGet = "timespec_get",
@@ -77,12 +81,17 @@ type
     # the calls of threads.nim
     FnPthreadCreate = "pthread_create", FnPthreadExit = "pthread_exit", FnPthreadOnce = "pthread_once",
     FnStackWord = "lengi_stack_word", FnIsVariable = "lengi_is_variable",      # see `forCollector` in cfiles.nim
-   
+    FnSetjmp = "_setjmp", FnLongjmp = "longjmp",
     FnPthreadJoin = "pthread_join", FnPthreadDetach = "pthread_detach", FnPthreadSelf = "pthread_self",
     FnPthreadEqual = "pthread_equal", FnPthreadAffinity = "pthread_setaffinity_np",
     FnSchedAffinity = "sched_setaffinity", FnAttrInit = "pthread_attr_init", FnAttrDestroy = "pthread_attr_destroy",
     FnAttrStackSize = "pthread_attr_setstacksize", FnAttrStack = "pthread_attr_setstack",
     FnAttrDetached = "pthread_attr_setdetachstate",
+    FnAttrGuard = "pthread_attr_setguardsize", FnAttrGetGuard = "pthread_attr_getguardsize",
+    FnAttrGetStackSize = "pthread_attr_getstacksize", FnAttrGetStack = "pthread_attr_getstack",
+    FnAttrGetDetached = "pthread_attr_getdetachstate",
+    FnRwAttrInit = "pthread_rwlockattr_init", FnRwAttrDestroy = "pthread_rwlockattr_destroy",
+    FnRwAttrKind = "pthread_rwlockattr_setkind_np",
     FnMutexAttrInit = "pthread_mutexattr_init", FnMutexAttrDestroy = "pthread_mutexattr_destroy",
     FnMutexAttrType = "pthread_mutexattr_settype", FnMutexInit = "pthread_mutex_init",
     FnMutexDestroy = "pthread_mutex_destroy", FnMutexLock = "pthread_mutex_lock",
@@ -184,6 +193,12 @@ proc makeNames(): Table[string, int32] =
   result["putc"] = int32(ord(FnFputc))
   result["fseeko"] = int32(ord(FnFseek))     # `off_t` is a `long` on both systems
   result["ftello"] = int32(ord(FnFtell))
+  result["ffs"] = int32(ord(FnFfs))
+  result["ffsll"] = int32(ord(FnFfsll))
+  result["__builtin_parityl"] = int32(ord(FnParityll))
+  for name in ["ffsl", "__builtin_ffsl"]: result[name] = int32(ord(FnFfsll))
+  for name in ["setjmp", "sigsetjmp", "__sigsetjmp"]: result[name] = int32(ord(FnSetjmp))
+  for name in ["_longjmp", "siglongjmp"]: result[name] = int32(ord(FnLongjmp))
   when defined(macosx):
     result["__error"] = int32(ord(FnErrno))
     for prefix in ["_OSSwapInt", "__DARWIN_OSSwapInt"]:   # what `htons` and `htonl` stand for

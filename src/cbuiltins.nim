@@ -25,6 +25,8 @@ const
     ("asin", "dd"), ("acos", "dd"), ("atan", "dd"), ("sinh", "dd"), ("cosh", "dd"), ("tanh", "dd"),
     # lengi knows these with their prefix
     ("__builtin_clz", "iu"), ("__builtin_clzll", "iU"), ("__builtin_ctz", "iu"), ("__builtin_ctzll", "iU"),
+    ("__builtin_ffs", "ii"), ("__builtin_ffsl", "il"), ("__builtin_ffsll", "iL"),
+    ("__builtin_parity", "iu"), ("__builtin_parityl", "is"), ("__builtin_parityll", "iU"),
     ("__builtin_popcount", "iu"), ("__builtin_popcountll", "iU")]
   Formatted = [("printf", "ic"), ("fprintf", "ipc"), ("sprintf", "icc"), ("snprintf", "icsc")]    # and more arguments
 
