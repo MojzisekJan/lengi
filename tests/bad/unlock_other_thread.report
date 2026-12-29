@@ -1,0 +1,7 @@
+lengi: error: bad-call: unlock of a mutex that this thread does not hold
+  at tests/bad/unlock_other_thread.nim(14, 11) in work
+  called from std/rawthreads.nim in threadProcWrapper
+  allocated at tests/bad/unlock_other_thread.nim(11, 3)
+  in thread 1, created at tests/bad/unlock_other_thread.nim(19, 3)
+  this run had --seed:0
+  help: the called proc or C function does not allow this call. If it was made through a proc pointer, compare the types. For a C function, the manual lists the allowed arguments and the order of the calls.

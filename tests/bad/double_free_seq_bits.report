@@ -1,0 +1,8 @@
+lengi: error: double-free: release of released heap block of 24 bytes
+  at tests/bad/double_free_seq_bits.nim(11, 5) in main
+    inlined from std/system/seqimpl.nim
+  called from tests/bad/double_free_seq_bits.nim(14, 1) in the top level of double_free_seq_bits.nim
+  allocated at tests/bad/double_free_seq_bits.nim(5, 11)
+  freed at tests/bad/double_free_seq_bits.nim(7, 5)
+  see its history with --track:4
+  help: the block was already freed at the place shown above. If two objects own it, their type probably has a =destroy hook but no =copy or =wasMoved hook.

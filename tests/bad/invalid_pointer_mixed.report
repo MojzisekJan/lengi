@@ -1,0 +1,4 @@
+lengi: error: invalid-pointer: 8-byte read at address N, which is not a pointer to anything
+  at tests/bad/invalid_pointer_mixed.nim(9, 8) in main
+  called from tests/bad/invalid_pointer_mixed.nim(10, 1) in the top level of invalid_pointer_mixed.nim
+  help: no data has this address. Perhaps it was computed, cast from a number, or it is the address of a proc.

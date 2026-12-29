@@ -1,0 +1,5 @@
+lengi: error: out-of-bounds: 4-byte read at offset 32 of global counters of 32 bytes
+  at tests/bad/oob_global.nim(7, 10) in bump
+  called from tests/bad/oob_global.nim(10, 1) in the top level of oob_global.nim
+  allocated at tests/bad/oob_global.nim(4, 5)
+  help: check the index and the size that was allocated. Raw pointers and slices of them have no bounds checks.

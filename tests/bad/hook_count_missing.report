@@ -1,0 +1,11 @@
+lengi: error: broken-hook: use-after-free: 8-byte read of released heap block of 8 bytes
+  at tests/bad/hook_count_missing.nim(12, 10) in =destroy
+  the test ran a = =dup(x), =destroy(a), =destroy(x)
+  x is the value that the program destroys at tests/bad/hook_count_missing.nim(47, 5)
+  allocated at tests/bad/hook_count_missing.nim(34, 94)
+  called from tests/bad/hook_count_missing.nim(44, 7)
+  called from tests/bad/hook_count_missing.nim(52, 1)
+  freed at tests/bad/hook_count_missing.nim(16, 7)
+  called from tests/bad/hook_count_missing.nim(28, 13)
+  called from tests/bad/hook_count_missing.nim(47, 5)
+  help: after =wasMoved(x), =destroy(x) must do nothing, and all other hooks must still work with x. A value and its copy must be independent: each is destroyed once, in any order. =copy(x, x) must keep the value.

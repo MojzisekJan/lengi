@@ -1,0 +1,5 @@
+lengi: error: bad-call: posix_spawn: the file actions were not initialised or are already destroyed
+  at tests/bad/c/own_c_spawn_destroyed.c(10, 10) in spawn_twice
+  called from tests/bad/own_c_spawn_destroyed.nim(4, 9) in the top level of own_c_spawn_destroyed.nim
+  allocated at tests/bad/c/own_c_spawn_destroyed.c(4, 30)
+  help: the called proc or C function does not allow this call. If it was made through a proc pointer, compare the types. For a C function, the manual lists the allowed arguments and the order of the calls.

@@ -1,0 +1,7 @@
+lengi: error: invalid-pointer: 32-byte write at address N, which is not a pointer to anything
+  at std/system/memory.nim in copyMem
+  called from tests/bad/writer_copymem.nim(10, 3)
+  called from tests/bad/writer_copymem.nim(17, 3) in main
+  called from tests/bad/writer_copymem.nim(20, 1) in the top level of writer_copymem.nim
+  see who wrote the value with --track:4+0
+  help: no data has this address. Perhaps it was computed, cast from a number, or it is the address of a proc.

@@ -1,0 +1,7 @@
+lengi: error: write-to-const: 8-byte write to read-only constant Primes of 40 bytes
+  at tests/bad/const_array.nim(7, 3)
+    inlined from std/system.nim
+  called from tests/bad/const_array.nim(12, 7) in main
+  called from tests/bad/const_array.nim(15, 1) in the top level of const_array.nim
+  allocated at tests/bad/const_array.nim(4, 7)
+  help: constants and string literals are read-only. Copy the value to a variable first.

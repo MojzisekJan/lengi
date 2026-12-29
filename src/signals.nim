@@ -15,6 +15,7 @@ type
     once: bool               ## the default action comes back when the handler runs
     nested: bool             ## the same signal may interrupt it
     mask: uint64             ## the other signals that have to wait, one bit each
+    flags: int               ## of `struct sigaction`, for a program that asks for the handler
 
   Running* = object
     ## A handler that has not returned. `depth` counts the frames of the thread with that of the handler.
@@ -42,6 +43,8 @@ proc hostGetpid(): int32 {.importc: "getpid", header: "<unistd.h>".}
 proc hostExitNow(code: int32) {.importc: "_exit", header: "<unistd.h>".}
 proc hostAlarm(seconds: uint32): uint32 {.importc: "alarm", header: "<unistd.h>".}
 
+var hasStarted = false
+var inherited = 0'u64      ## one bit for each signal that was ignored when lengi began
 var arrived: array[MaxSignal + 1, int32]   ## 1 for the signals that wait for their handler
 var some: int32               ## 1 when there may be any
 var stopPlace: nil ptr int64  ## `Vm.stopAt`, the step where the program is stopped
@@ -63,7 +66,15 @@ proc anyArrived*(): bool {.inline.} =
   {.cast(assumeSync).}: result = atomicLoadN(addr some, ATOMIC_SEQ_CST) != 0'i32
 
 proc initSignals*(): Signals =
-  Signals(handlers: initTable[int32, Handler](), running: @[], used: false)
+  ## The program inherits the signals that are ignored, for example by `nohup`. An earlier run may have ignored others.
+  result = Signals(handlers: initTable[int32, Handler](), running: @[], used: false)
+  var ignored = noHandler()
+  ignored.target = number(1)
+  {.cast(assumeSync).}:
+    for sig in 1'i32 .. int32(MaxSignal):
+      if not hasStarted and isIgnored(sig): inherited = inherited or bit(sig)
+      if (inherited and bit(sig)) != 0'u64: result.handlers[sig] = ignored
+    hasStarted = true
 
 proc listen*(stopAt: ptr int64) =
   ## A signal sets `stopAt` to 0.
@@ -73,13 +84,15 @@ proc listen*(stopAt: ptr int64) =
     stopPlace = stopAt
 
 proc noHandler*(): Handler =
-  Handler(target: number(0), restart: false, once: false, nested: false, mask: 0'u64)
+  Handler(target: number(0), restart: false, once: false, nested: false, mask: 0'u64, flags: 0)
 
 proc sendToSelf*(s: Signals; sig: int32): bool =
   ## False when the program has no handler for it, then the host does what is usual.
   let target = s.handlers.getOrDefault(sig, noHandler()).target.bits
   result = target != 0'u64
   if target > 1'u64: arrive sig
+
+proc hasHandler*(s: Signals; sig: int32): bool = s.handlers.getOrDefault(sig, noHandler()).target.bits > 1'u64
 
 proc blocked(s: Signals): uint64 =
   result = 0'u64
@@ -210,8 +223,8 @@ proc forgetStops*() =
   for sig in StopSignals:
     if not isIgnored(sig): hostSignal sig, nil
 
-proc install(s: var Signals; sig: int32; h: Handler; old: var Scalar): int32 =
-  old = s.handlers.getOrDefault(sig, noHandler()).target
+proc install(s: var Signals; sig: int32; h: Handler; old: var Handler): int32 =
+  old = s.handlers.getOrDefault(sig, noHandler())
   let arriveProc: HostHandler = arrive
   let isOwn = h.target.bits > 1'u64
   result = setHost(sig, (if isOwn: cast[uint64](arriveProc) else: h.target.bits))
@@ -240,19 +253,27 @@ proc fetchHandler(m: Machine; p: Pointer; dest: var Handler): Failure =
   dest.nested = (f and NoDefer) != 0
   dest.once = (f and ResetHandler) != 0
   dest.mask = mask.bits
+  dest.flags = f or Restorer
+
+proc putHandler(m: Machine; p: Pointer; h: Handler): Failure =
+  result = fillBytes(m.mem, p, ActionSize, 0'u8)
+  if not result.failed: result = storeScalar(m.mem, p, 8, 8, h.target)
+  if not result.failed:
+    result = storeScalar(m.mem, p + 8, MaskSize, MaskSize, Scalar(bits: h.mask, prov: NoAlloc, init: true))
+  if not result.failed: result = storeScalar(m.mem, p + FlagsAt, 4, 4, number(h.flags))
 
 proc sigaction(s: var Signals; m: Machine; a: Regs; code: var int): Failure =
   let sig = int32Of(a[0])
-  var old = s.handlers.getOrDefault(sig, noHandler()).target
+  var old = s.handlers.getOrDefault(sig, noHandler())
   result = ok()
   if a[1].bits != 0'u64:
     var h = noHandler()
     result = fetchHandler(m, toPointer(a[1]), h)
     if result.failed: return
     code = int(install(s, sig, h, old))
+  else: code = int(hostSigaction(sig, nil, nil))     # is there such a signal?
   if a[2].bits != 0'u64 and code == 0:
-    result = fillBytes(m.mem, toPointer(a[2]), ActionSize, 0'u8)
-    if not result.failed: result = storeScalar(m.mem, toPointer(a[2]), 8, 8, old)
+    result = putHandler(m, toPointer(a[2]), old)
 
 proc setTimer(m: Machine; a: Regs; code: var int): Failure =
   ## The time of the host: the signal comes from outside.
@@ -276,12 +297,16 @@ proc signalCall*(s: var Signals; m: Machine; host: var Host; f: CFn; a: Regs; n:
   var code = 0
   case f
   of FnSignal:
-    var old = number(0)
+    let sig = int32Of(a[0])
+    var old = noHandler()
     var h = noHandler()
     h.target = a[1]
     h.restart = true
-    code = int(install(s, int32Of(a[0]), h, old))
-    dest = if code < 0: number(-1) else: old
+    h.flags = RestartFlag or Restorer
+    when not defined(macosx):
+      if sig > 0'i32 and sig <= int32(MaxSignal): h.mask = bit(sig)     # as glibc does it
+    code = int(install(s, sig, h, old))
+    dest = if code < 0: number(-1) else: old.target
   of FnSigaction:
     result = sigaction(s, m, a, code)
     dest = number(code)

@@ -1,6 +1,6 @@
 ## What the user sees when an error is found: the text with source lines, or one JSON object per line.
 
-import std / [syncio, envvars, strutils]
+import std / [syncio, envvars, strutils, paths, files]
 import values, messages
 
 type
@@ -329,7 +329,9 @@ proc sourceLine*(pos: SrcPos; dest: var string): bool =
   ## False when the file cannot be read or has no such line.
   if pos.file.len == 0 or pos.line < 1'i32: return false
   var text = ""
-  try: text = readFile(fromStart(pos.file))
+  let file = fromStart(pos.file)
+  if not fileExists(path(file)): return false       # a pipe or a device could have no end
+  try: text = readFile(file)
   except: return false
   dest = ""
   var line = 1'i32

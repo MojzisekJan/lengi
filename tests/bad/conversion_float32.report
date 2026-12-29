@@ -1,0 +1,4 @@
+lengi: error: bad-conversion: conversion of 2147483648.0 to a signed integer of 32 bits, which cannot hold it
+  at tests/bad/conversion_float32.nim(6, 16) in back
+  called from tests/bad/conversion_float32.nim(9, 6) in the top level of conversion_float32.nim
+  help: C does not define the result, and processors give different ones. Test the range before the conversion, NaN is outside of every range.

@@ -1,0 +1,6 @@
+lengi: error: use-after-free: 1-byte read of released heap block of 4 bytes
+  at tests/bad/bit_field_after_free.nim(11, 7) in the top level of bit_field_after_free.nim
+  allocated at tests/bad/bit_field_after_free.nim(8, 25)
+  freed at tests/bad/bit_field_after_free.nim(10, 1)
+  see its history with --track:4
+  help: a raw pointer does not keep its target alive. A seq or string may move to a new block when it grows, so take the address again after that, or keep an index.

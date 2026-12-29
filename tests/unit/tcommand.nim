@@ -29,16 +29,18 @@ proc lengi(args: string): string =
 
 const Folder = "tests/unit/programs"
 
-proc linesOf(program, options: string; starts: openArray[string]): string =
-  ## The lines on stderr that begin like one of `starts`.
+proc linesOf(program, options: string; starts: openArray[string]; wanted = -1): string =
+  ## The lines on stderr that begin like one of `starts`. A test that expects no line has to name the exit code, or it would
+  ## pass when lengi does not run at all.
   let nimony = quoteShell(getEnv("NIMONY", "compiler/bin/nimony"))
-  discard execShellCmd("bin/lengi --nimony:" & nimony & " " & options & " " & program & " >" & Out & " 2>" & Err)
-  result = ""
+  let code = execShellCmd("bin/lengi --nimony:" & nimony & " " & options & " " & program & " >" & Out & " 2>" & Err)
+  result = if wanted >= 0 and code != wanted: "exit code " & $code & "\n" else: ""
   try:
     for line in splitLines(readFile(Err)):
       for start in starts:
         if line.startsWith(start): result.add line & "\n"
   except: discard
+  if result.len == 0 and wanted < 0: result = "no such line, exit code " & $code & "\n"
 
 proc costs(options: string): string =
   ## What `costs.nim` pays for the lines 10, 15 and 17, only line 10 in JSON.
@@ -111,11 +113,29 @@ tests/unit/known/tfreed.nim: known use-after-free
 tests/unit/known/tleak.nim: ok
 2 programs: 1 ok, 1 known, 0 failed, 0 unsupported
 """
+check "known reports in colour", lengi("tests/unit/known --leaks --color:always"), """0
+tests/unit/known/tfreed.nim: known use-after-free
+tests/unit/known/tleak.nim: known leak
+2 programs: 0 ok, 2 known, 0 failed, 0 unsupported
+"""
+check "known reports of a program that moves the cursor", lengi("tests/unit/known/cursor"), """0
+tests/unit/known/cursor/tcursor.nim: known use-after-free
+1 program: 0 ok, 1 known, 0 failed, 0 unsupported
+"""
 check "known leak", lengi("tests/unit/known --leaks"), """0
 tests/unit/known/tfreed.nim: known use-after-free
 tests/unit/known/tleak.nim: known leak
 2 programs: 0 ok, 2 known, 0 failed, 0 unsupported
 """
+check "known reports of options that are not given", lengi("tests/unit/known/options"), """0
+tests/unit/known/options/tchanged.nim: ok
+tests/unit/known/options/tlost.nim: ok
+tests/unit/known/options/tsteps.nim: ok
+3 programs: 3 ok, 0 failed, 0 unsupported
+"""
+check "known changed-param", lengi("tests/unit/known/options --exclusive").contains("tchanged.nim: known changed-param\n"), true
+check "known lost-update", lengi("tests/unit/known/options --lost-updates").contains("tlost.nim: known lost-update\n"), true
+check "known step-limit", lengi("tests/unit/known/options --max-steps:100000").contains("tsteps.nim: known step-limit\n"), true
 check "known reports that do not come", lengi("tests/unit/known/fixed"), """101
 tests/unit/known/fixed/tfixed.nim: no out-of-bounds report, correct the line `# lengi: known`
 tests/unit/known/fixed/tother.nim: no out-of-bounds report, correct the line `# lengi: known`
@@ -235,7 +255,7 @@ lengi: 1 call of GC_ref and 0 calls of GC_unref for block 4
 """
 check "refs that were overwritten", linesOf("tests/bad/leak_ref_cleared.nim", "--leaks --track:4", ["lengi: block 4 counts", "lengi: 0", "  GC_"]),
   "lengi: block 4 counts 2 references, but none of them exists any more\n"
-check "one pointer that counts twice", linesOf(Folder & "/counted_twice.nim", "--leaks --track:4", ["lengi: block 4 counts", "lengi: 1", "  GC_", "  help: the object"]),
+check "one pointer that counts twice", linesOf(Folder & "/counted_twice.nim", "--leaks --track:4", ["lengi: block 4 counts", "lengi: 1", "  GC_", "  help: the object"], 102),
   ""
 check "released by the hook of another object", linesOf(Folder & "/released_behind.nim", "--track:4", ["lengi: block 4 counts", "lengi: 1", "  GC_"]),
   "lengi: block 4 counts 1 reference, but it does not exist any more\n"
@@ -301,8 +321,8 @@ check "closure as JSON", $linesOf("tests/bad/leak_closure.nim", "--leaks --forma
   ",\"closure\":{\"block\":4,\"owner\":\"makeButton\",\"variable\":\"b\",\"target\":5,\"holderBlock\":5,\"holder\":" &
   "\"b.onClick\",\"proc\":\"an anonymous proc\",\"captures\":true,\"file\":\"tests/bad/leak_closure.nim\",\"line\":10," &
   "\"col\":20},\"help\":"), "true"
-check "no closure in the JSON of another cycle",
-  $linesOf("tests/bad/leak_cycle.nim", "--leaks --format:json", ["{\"kind\":\"leak\""]).contains("\"closure\""), "false"
+let otherCycle = linesOf("tests/bad/leak_cycle.nim", "--leaks --format:json", ["{\"kind\":\"leak\""])
+check "no closure in the JSON of another cycle", otherCycle.len > 0 and not otherCycle.contains("\"closure\""), true
 check "cycle as JSON", $linesOf("tests/bad/leak_cycle.nim", "--leaks --format:json", ["{\"kind\":\"leak\""]).contains(
   "\"steps\":[{\"text\":\"block 4 refers to block 5\",\"file\":\"tests/bad/leak_cycle.nim\",\"line\":9,\"col\":15,\"callers\":[" &
   "{\"file\":\"tests/bad/leak_cycle.nim\",\"line\":14,\"col\":1}],\"fromBlock\":4,\"toBlock\":5}"), "true"
@@ -349,7 +369,7 @@ proc lostReport(): string =
     var text = ""
     try: text = readFile(Err)
     except: discard
-    if (code == 0) == text.contains("use-after-free"): result.add text
+    if code != 0 and code != 101 or (code == 0) == text.contains("use-after-free"): result.add $code & "\n" & text
 
 check "report of the run that failed", lostReport(), ""
 check "input that does not end", message("(sleep 3 | bin/lengi --many-seeds:1 tests/leng/unreachable 2>&1 1>/dev/null | head -1 >&2)"),
@@ -358,6 +378,7 @@ proc seeds(target: string): string =
   message("bin/lengi --many-seeds:2 --nimony:" & quoteShell(getEnv("NIMONY", "compiler/bin/nimony")) & " " & target)
 
 check "seeds, exit code of the program", seeds("tests/unit/endings/tquit103.nim"), "103 lengi: seed 0 ends with exit code 103"
+check "seeds, number of the first file", seeds(Folder & "/c/first_file.c"), "0 lengi: 2 seeds without an error"
 check "result file closed by the program", seeds("tests/unit/programs/closes_all.nim"),
   "0 lengi: 2 seeds without an error"
 check "result file closed before an error",
@@ -389,6 +410,20 @@ when defined(linux):   # `env` of macOS cannot ignore signals, and there is no /
   check "output that does not fit", full(), "true"
 check "no compiler", message("bin/lengi --nimony:nothing/nimony " & Folder & "/history.nim"),
   "2 lengi: cannot run the compiler nothing/nimony, name it with --nimony:/path/to/nimony/bin/nimony"
+check "no compiler of Nim 2", message("bin/lengi nim --nim:nothing/nim " & Folder & "/nim2/bounds.nim"),
+  "2 lengi: cannot run the compiler nothing/nim, name it with --nim:/path/to/nim/bin/nim"
+check "laws of a folder", message("bin/lengi --laws tests/leng/unreachable"),
+  "2 lengi: --laws needs the files *.s.nif of the compiler two folders above tests/leng/unreachable"
+proc lockedFolder(options, program: string): bool =
+  ## If lengi says why it cannot work in a folder without write permission.
+  let got = message("(root=$PWD; mkdir -p nimcache/locked && chmod 555 nimcache/locked && cd nimcache/locked && " &
+                    "$root/bin/lengi " & options & " $root/" & Folder & program & ")")
+  discard execShellCmd("rmdir nimcache/locked")
+  result = got.startsWith("2 lengi: cannot create the folder ") and
+    got.endsWith(" here, start lengi in a folder with write permission")
+if execShellCmd("test $(id -u) -ne 0") == 0:      # root may write everywhere
+  check "no write permission", lockedFolder("", "/history.nim"), true
+  check "no write permission, Nim 2", lockedFolder("nim", "/nim2/bounds.nim"), true
 check "program without its ending", message("bin/lengi " & Folder & "/history"),
   "2 lengi: no folder " & Folder & "/history, for the program use " & Folder & "/history.nim"
 check "folder without Leng files", message("bin/lengi src"),
@@ -493,7 +528,9 @@ let lostAtStop = stopped("leaks", "--leaks")
 check "leaks of a stopped program", lostAtStop.startsWith("143\noutput\nlengi: stopped by SIGTERM\n") and
   lostAtStop.contains("\n" & StoppedLeaks) and lostAtStop.endsWith("\n" & NotListed) and
   not lostAtStop.contains("of 8 bytes"), true
-check "leaks of a stopped program without --leaks", stopped("leaks").contains("leak"), false
+let stoppedPlainly = stopped("leaks")
+check "leaks of a stopped program without --leaks",
+  stoppedPlainly.startsWith("143\noutput\nlengi: stopped by SIGTERM\n") and not stoppedPlainly.contains("lengi: error: leak"), true
 check "leaks at the step limit", linesOf(Folder & "/stopped.nim leaks", "--leaks --max-steps:20000", ["lengi: "]),
   "lengi: error: step-limit: stopped after 20000 steps\n" & StoppedLeaks & NotListed
 check "no leaks at the step limit", linesOf(Folder & "/stopped.nim spin", "--leaks --max-steps:20000", ["lengi: "]),
@@ -601,12 +638,12 @@ lengi: error: changed-param: this write to parameter item discards one that did 
   the other write was at tests/unit/programs/swap_in.nim(10, 45)
   in the call at tests/unit/programs/swap_in.nim(14, 3)
 """
-proc changes(options: string): string =
-  linesOf(Folder & "/swap_in.nim", options, ["lengi: ", "  at ", "  the other write", "  in the call"])
+proc changes(options: string; wanted = -1): string =
+  linesOf(Folder & "/swap_in.nim", options, ["lengi: ", "  at ", "  the other write", "  in the call"], wanted)
 check "exclusive, example of the guide", changes("--exclusive"), ChangeOfItem
 check "exclusive with --leaks", changes("--exclusive --leaks"), ChangeOfItem
-check "without --exclusive", changes("--leaks"), ""
-check "exclusive, generic procs", linesOf("tests/good/exclusive_generic.nim", "--exclusive", ["lengi"]), ""
+check "without --exclusive", changes("--leaks", 0), ""
+check "exclusive, generic procs", linesOf("tests/good/exclusive_generic.nim", "--exclusive", ["lengi"], 0), ""
 check "exclusive, a value that is partly set", linesOf(Folder & "/partly_changed.nim", "--exclusive", ["  the other write"]),
   "  the other write was at tests/unit/programs/partly_changed.nim(11, 3)\n"
 check "exclusive with --costs", changes("--exclusive --costs"),
@@ -615,9 +652,10 @@ const BehindName = """
 lengi: error: out-of-bounds: 1-byte write at offset 4 of array name of 4 bytes in global s of 8 bytes
   at tests/unit/programs/next_field.nim(7, 3) in the top level of next_field.nim
 """
-proc bounds(options: string): string = linesOf(Folder & "/next_field.nim", options, ["lengi: ", "  at "])
+proc bounds(options: string; wanted = -1): string =
+  linesOf(Folder & "/next_field.nim", options, ["lengi: ", "  at "], wanted)
 check "array-bounds, example of the guide", bounds("--array-bounds"), BehindName
-check "without --array-bounds", bounds("--leaks"), ""
+check "without --array-bounds", bounds("--leaks", 0), ""
 for other in ["--leaks", "--exclusive", "--costs", "--hooks", "--laws", "--many-seeds:2", "--track:s", "--all-orders"]:
   check "array-bounds with " & other, $(BehindName in bounds("--array-bounds " & other)), "true"
 check "version", $execShellCmd("bin/lengi --version | grep -Eqx 'lengi ([0-9a-f]+(-dirty)?|unknown), built with Nimony ([0-9a-f]+(-dirty)?|unknown)'"), "0"
@@ -664,10 +702,10 @@ for program in ["writer_enum 4+4", "writer_nil 4+0", "writer_index 4+64", "write
   let file = "tests/bad/" & program.substr(0, at - 1) & ".nim"
   check "place of the value, " & file, linesOf(file, "", ["  see who"]),
     "  see who wrote the value with --track:" & place & "\n"
-  check "no hint at the place that is shown, " & file, linesOf(file, "--track:" & place, ["  see who"]), ""
+  check "no hint at the place that is shown, " & file, linesOf(file, "--track:" & place, ["  see who"], 101), ""
 for name in ["writer_moved", "writer_constant"]:
-  check "a place that is not certain or cannot be tracked, " & name, linesOf("tests/bad/" & name & ".nim", "", ["  see who"]), ""
-check "bytes of two sources", linesOf("tests/bad/origin_two_sources.nim", "", ["  the unset"]), ""
+  check "a place that is not certain or cannot be tracked, " & name, linesOf("tests/bad/" & name & ".nim", "", ["  see who"], 101), ""
+check "bytes of two sources", linesOf("tests/bad/origin_two_sources.nim", "", ["  the unset"], 101), ""
 check "a call that was inlined", linesOf(Folder & "/inlined.nim", "", ["  at ", "  called"]), """
   at tests/unit/programs/inlined.nim(4, 12)
   called from tests/unit/programs/inlined.nim(9, 8) in main
@@ -711,6 +749,8 @@ check "a limit for the runs", linesOf(Fails, "--leaks --fail-allocs --runs:2", [
   "1 different report\n"
 check "without --leaks nothing is found", linesOf(Fails, "--fail-allocs", ["lengi: "]),
   "lengi: 12 allocations at 4 places, 12 runs with a failure: 12 ok, 0 failed, 0 unsupported\n"
+check "an exit code above 128 without memory", linesOf(Folder & "/c/no_memory.c", "--fail-allocs", ["lengi: "]),
+  "lengi: 1 allocation at 1 place, 2 runs with a failure: 2 ok, 0 failed, 0 unsupported\n"
 check "each file call fails once",
   linesOf("tests/bad/fail_call_unchecked.nim", "--fail-calls", ["lengi: error", "lengi: call", "lengi: 2"]),
   """lengi: error: null-access: 8-byte read at address 32, probably a field or element of nil

@@ -1,0 +1,9 @@
+lengi: error: uninit-use: a comparison uses an uninitialised value
+  at tests/bad/origin_block.nim(22, 9)
+    inlined from std/system/comparisons.nim
+  called from tests/bad/origin_block.nim(29, 8) in main
+  called from tests/bad/origin_block.nim(31, 1) in the top level of origin_block.nim
+  the unset bytes come from the heap block allocated at tests/bad/origin_block.nim(11, 43)
+  called from tests/bad/origin_block.nim(14, 7)
+  called from tests/bad/origin_block.nim(28, 18)
+  help: alloc and {.noinit.} variables start without a value. Set every byte before it is read, or use alloc0.

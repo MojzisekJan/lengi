@@ -1,0 +1,7 @@
+lengi: error: out-of-bounds: 24-byte write at offset 0 of heap block of 16 bytes
+  at std/system/memory.nim in zeroMem
+  called from tests/bad/oob_memset.nim(9, 3) in main
+  called from tests/bad/oob_memset.nim(13, 1) in the top level of oob_memset.nim
+  allocated at tests/bad/oob_memset.nim(8, 26)
+  see its history with --track:4
+  help: check the index and the size that was allocated. Raw pointers and slices of them have no bounds checks.

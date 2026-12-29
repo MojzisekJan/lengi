@@ -1,4 +1,5 @@
-/* setjmp and longjmp. With an argument it jumps into a function that has returned. */
+/* setjmp and longjmp. With an argument it jumps into a function that has returned,
+   with two into one that has returned and runs again. */
 #include <setjmp.h>
 #include <stdio.h>
 #include <string.h>
@@ -37,6 +38,11 @@ static void leave(void) {
   if (setjmp(outer)) puts("late");
 }
 
+static void again(int first) {
+  if (!first) longjmp(outer, 1);
+  if (setjmp(outer)) puts("late");
+}
+
 int main(int argc, char **argv) {
   long sum = 0;
   for (int i = 0; i < 300; i++) sum += guarded(i % 40);
@@ -55,6 +61,10 @@ int main(int argc, char **argv) {
     break;
   default:
     puts("wrong");
+  }
+  if (argc > 2) {
+    again(1);
+    again(0);
   }
   if (argc > 1) {
     leave();

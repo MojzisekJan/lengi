@@ -1,0 +1,3 @@
+lengi: error: unsupported: emit at module level with the unknown type _Decimal64
+  at tests/bad/unsupported_module_emit.nim(7, 9) in the program
+  help: this is a limit of lengi and says nothing about your program. Other code for lengi can be chosen with `when defined(lengi)`. See the limits in doc/guide.md.

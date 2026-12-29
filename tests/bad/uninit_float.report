@@ -1,0 +1,5 @@
+lengi: error: uninit-use: arithmetic uses an uninitialised value
+  at tests/bad/uninit_float.nim(7, 21) in main
+  called from tests/bad/uninit_float.nim(11, 1) in the top level of uninit_float.nim
+  the unset bytes come from the heap block allocated at tests/bad/uninit_float.nim(5, 43)
+  help: alloc and {.noinit.} variables start without a value. Set every byte before it is read, or use alloc0.

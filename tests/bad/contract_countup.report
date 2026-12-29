@@ -1,0 +1,7 @@
+lengi: error: broken-contract: countup breaks its ensures: a <= result and result <= b
+  at ../../..tests/bad/contract_countup.nim(6, 17) in the top level of contract_countup.nim
+    inlined from std/system/iterators.nim
+  a is 0
+  result is -56
+  b is 120
+  help: the proc promises this to all callers, and the compiler removes checks in the callers because of it. Correct the proc or the clause of ensures.

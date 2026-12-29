@@ -1,0 +1,7 @@
+lengi: error: unfinished-thread: the main thread ended, but thread 2 still runs, and 1 more
+  at std/atomics.nim in cpuRelax
+  called from tests/bad/unfinished_threads.nim(10, 53) in work
+  called from std/rawthreads.nim in threadProcWrapper
+  in thread 2, created at tests/bad/unfinished_threads.nim(14, 21)
+  this run had --seed:0
+  help: join the thread before the main thread ends. If it may stop anywhere, detach it or end the program with `quit`.

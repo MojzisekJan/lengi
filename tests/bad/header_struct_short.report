@@ -1,0 +1,7 @@
+lengi: error: out-of-bounds: 128-byte read at offset 0 of heap block of 16 bytes
+  at tests/bad/header_struct_short.nim(9, 10) in first
+  called from tests/bad/header_struct_short.nim(14, 11) in main
+  called from tests/bad/header_struct_short.nim(18, 1) in the top level of header_struct_short.nim
+  allocated at tests/bad/header_struct_short.nim(12, 34)
+  see its history with --track:4
+  help: check the index and the size that was allocated. Raw pointers and slices of them have no bounds checks.

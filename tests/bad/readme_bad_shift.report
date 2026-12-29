@@ -1,0 +1,4 @@
+lengi: error: bad-shift: shift of a 64 bit value by 64
+  at tests/bad/readme_bad_shift.nim(3, 39) in mask
+  called from tests/bad/readme_bad_shift.nim(4, 6) in the top level of readme_bad_shift.nim
+  help: the amount must be from 0 to the number of bits minus 1. Test it, or mask it with `and`.

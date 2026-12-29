@@ -1,0 +1,6 @@
+lengi: error: misaligned: 4-byte read at offset 4 of variable bytes of 8 bytes needs alignment 4
+  at tests/bad/misaligned_stack.nim(5, 12)
+  called from tests/bad/misaligned_stack.nim(10, 8) in main
+  called from tests/bad/misaligned_stack.nim(12, 1) in the top level of misaligned_stack.nim
+  allocated at tests/bad/misaligned_stack.nim(8, 7)
+  help: a value of this type must start at a multiple of its alignment. Use copyMem to read it from a byte buffer.

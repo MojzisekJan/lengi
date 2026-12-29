@@ -1,0 +1,5 @@
+lengi: error: out-of-bounds: 4-byte read at offset 48 of variable a of 48 bytes
+  at tests/bad/c/c_vla_rows.c(5, 14) in run
+  called from tests/bad/c_vla_rows.nim(5, 6) in the top level of c_vla_rows.nim
+  allocated at tests/bad/c/c_vla_rows.c(2, 21)
+  help: check the index and the size that was allocated. Raw pointers and slices of them have no bounds checks.

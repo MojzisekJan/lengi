@@ -9,6 +9,7 @@ type
     ## The exit code alone is not enough, a program may end with 101 to 103 itself.
     code*: int
     finding*: Finding
+    signal*: int           ## that ended the process, 0 if it ended itself. `exit(-1)` gives 255 as the code
 
   Capture* = object
     output, err, verdict: int32
@@ -87,7 +88,7 @@ proc endCapture*(c: Capture; ending: var Ending): string =
   if waited < 0'i32: return "cannot wait for the process of a run"
   if cPread(c.verdict, addr finding, 1, 0) < 0 or int(finding) > ord(high(Finding)):
     return "cannot read the result of a run"
-  ending = Ending(code: exitCode(status), finding: Finding(finding))
+  ending = Ending(code: exitCode(status), finding: Finding(finding), signal: int(status and 0x7f'i32))
   result = ""
 
 proc endCaptureWithin*(c: Capture; ending: var Ending; nanoseconds: int64; late: var bool): string =
@@ -118,7 +119,7 @@ proc endCaptureWithin*(c: Capture; ending: var Ending; nanoseconds: int64; late:
   var finding = 0'u8
   if cPread(c.verdict, addr finding, 1, 0) < 0 or int(finding) > ord(high(Finding)):
     return "cannot read the result of a run"
-  ending = Ending(code: exitCode(status), finding: Finding(finding))
+  ending = Ending(code: exitCode(status), finding: Finding(finding), signal: int(status and 0x7f'i32))
   result = ""
 
 proc close*(c: Capture) =

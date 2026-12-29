@@ -1,0 +1,5 @@
+lengi: error: out-of-bounds: 4-byte read at offset 8 of array a of 8 bytes in variable t of 40 bytes
+  at tests/bad/array_bounds_nested.nim(16, 8) in main
+  called from tests/bad/array_bounds_nested.nim(17, 1) in the top level of array_bounds_nested.nim
+  allocated at tests/bad/array_bounds_nested.nim(13, 7)
+  help: check the index and the size that was allocated. Raw pointers and slices of them have no bounds checks.

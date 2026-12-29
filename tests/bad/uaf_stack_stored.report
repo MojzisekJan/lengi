@@ -1,0 +1,7 @@
+lengi: error: use-after-free: 8-byte write of released variable local of 8 bytes
+  at tests/bad/uaf_stack_stored.nim(15, 11) in main
+    inlined from std/system.nim
+  called from tests/bad/uaf_stack_stored.nim(18, 1) in the top level of uaf_stack_stored.nim
+  allocated at tests/bad/uaf_stack_stored.nim(8, 7)
+  freed at tests/bad/uaf_stack_stored.nim(7, 1)
+  help: a raw pointer does not keep its target alive. A seq or string may move to a new block when it grows, so take the address again after that, or keep an index.

@@ -1,0 +1,10 @@
+lengi: error: use-after-free: 8-byte read of released heap block of 8 bytes
+  at tests/bad/uaf_wrapper.nim(21, 19) in main
+  called from tests/bad/uaf_wrapper.nim(24, 1) in the top level of uaf_wrapper.nim
+  allocated at tests/bad/uaf_wrapper.nim(8, 27)
+  called from tests/bad/uaf_wrapper.nim(18, 7)
+  freed at tests/bad/uaf_wrapper.nim(11, 29)
+  called from tests/bad/uaf_wrapper.nim(14, 23)
+  called from tests/bad/uaf_wrapper.nim(20, 3)
+  see its history with --track:5
+  help: a raw pointer does not keep its target alive. A seq or string may move to a new block when it grows, so take the address again after that, or keep an index.

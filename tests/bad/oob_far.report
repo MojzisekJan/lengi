@@ -1,0 +1,7 @@
+lengi: error: out-of-bounds: 8-byte write at offset 160 of heap block of 64 bytes
+  at tests/bad/oob_far.nim(8, 5) in main
+    inlined from std/system.nim
+  called from tests/bad/oob_far.nim(13, 1) in the top level of oob_far.nim
+  allocated at tests/bad/oob_far.nim(6, 41)
+  see its history with --track:4
+  help: check the index and the size that was allocated. Raw pointers and slices of them have no bounds checks.

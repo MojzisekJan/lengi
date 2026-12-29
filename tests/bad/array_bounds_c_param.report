@@ -1,0 +1,6 @@
+lengi: error: out-of-bounds: 4-byte read at offset 12 of array v of 12 bytes in variable b of 20 bytes
+  at tests/bad/c/array_bounds_c_param.c(4, 24) in sum
+  called from tests/bad/c/array_bounds_c_param.c(10, 10) in run
+  called from tests/bad/array_bounds_c_param.nim(6, 6) in the top level of array_bounds_c_param.nim
+  allocated at tests/bad/c/array_bounds_c_param.c(9, 14)
+  help: check the index and the size that was allocated. Raw pointers and slices of them have no bounds checks.

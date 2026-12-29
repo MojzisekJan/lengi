@@ -1,0 +1,6 @@
+lengi: error: out-of-bounds: 8-byte write at offset 16 of heap block of 16 bytes
+  at tests/bad/read_huge.nim(11, 13) in main
+  called from tests/bad/read_huge.nim(14, 1) in the top level of read_huge.nim
+  allocated at tests/bad/read_huge.nim(8, 11)
+  see its history with --track:4
+  help: check the index and the size that was allocated. Raw pointers and slices of them have no bounds checks.

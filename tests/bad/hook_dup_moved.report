@@ -1,0 +1,6 @@
+lengi: error: broken-hook: null-access: 8-byte write through a nil pointer
+  at tests/bad/hook_dup_moved.nim(24, 12) in =dup
+    inlined from std/system.nim
+  the test ran =wasMoved(b), a = =dup(b), =destroy(a), =destroy(b), =destroy(x)
+  x is the value that the program destroys at tests/bad/hook_dup_moved.nim(44, 5)
+  help: after =wasMoved(x), =destroy(x) must do nothing, and all other hooks must still work with x. A value and its copy must be independent: each is destroyed once, in any order. =copy(x, x) must keep the value.

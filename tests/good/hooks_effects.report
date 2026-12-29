@@ -1,0 +1,5 @@
+lengi: tested the hooks of 2 types with 7 values
+lengi: the hooks of Handle were not tested completely: no =wasMoved that can be called was found
+lengi: the hooks of Writer were not tested completely: no =wasMoved that can be called was found
+lengi: the hooks of Locked were not tested completely: no =wasMoved that can be called was found
+lengi: no tested value of Pooled had a heap block or a file to release

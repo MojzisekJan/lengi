@@ -75,5 +75,22 @@ save "k.h", "#define K 6\n", old = true
 check "a header of a program in C", "--c-option:-DZ=1", "q.c", "0 6 1"
 check "an option of the preprocessor", "--c-option:-DZ=2", "q.c", "0 6 2"
 
+# Two starts at the same time. The compiler of this test notes when it begins and ends.
+save "together.nim", "import std/syncio\nproc change(x: var int) = x = x + 1\nvar n = 0\nchange n\necho n\n"
+save "compiler", "#!/bin/sh\necho begin >> order.txt\n" & quoteShell(getEnv("NIMONY", "../../compiler/bin/nimony")) &
+  " \"$@\"\ncode=$?\nsleep 1\necho end >> order.txt\nexit $code\n"
+const Start = "../../bin/lengi --nimony:./compiler --exclusive together.nim"
+discard execShellCmd("cd " & Folder & " && chmod +x compiler && (" & Start & " > one.txt 2>&1 & " & Start &
+                     " > two.txt 2>&1; wait)")
+let order = try: readFile(Folder & "/order.txt") except: ""
+if order.len == 0 or order.replace("begin\nend\n", "").len > 0:
+  inc errors
+  stderr.write "tcache: two starts compile at the same time:\n" & order
+for name in ["one.txt", "two.txt"]:
+  let got = try: readFile(Folder & "/" & name) except: "no output"
+  if got != "1\n":
+    inc errors
+    stderr.write "tcache: two starts at the same time: got\n" & got & "\n"
+
 echo "tcache: ", errors, " errors"
 if errors > 0: quit 1

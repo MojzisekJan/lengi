@@ -1,0 +1,8 @@
+lengi: error: use-after-free: 1-byte read of released heap block of 3 bytes
+  at tests/bad/uaf_freed_argument.nim(10, 19) in show
+  called from tests/bad/uaf_freed_argument.nim(19, 3) in main
+  called from tests/bad/uaf_freed_argument.nim(21, 1) in the top level of uaf_freed_argument.nim
+  allocated at tests/bad/uaf_freed_argument.nim(14, 53)
+  freed at tests/bad/uaf_freed_argument.nim(18, 3)
+  see its history with --track:4
+  help: a raw pointer does not keep its target alive. A seq or string may move to a new block when it grows, so take the address again after that, or keep an index.

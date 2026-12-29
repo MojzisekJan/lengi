@@ -1,0 +1,4 @@
+lengi: error: out-of-bounds: index 4 into an array of 4 elements
+  at tests/bad/c/own_c_bounds.c(6, 19) in run
+  called from tests/bad/own_c_bounds.nim(5, 6) in the top level of own_c_bounds.nim
+  help: check the index and the size that was allocated. Raw pointers and slices of them have no bounds checks.

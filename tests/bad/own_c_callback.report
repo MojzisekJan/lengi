@@ -1,0 +1,4 @@
+lengi: error: bad-call: visit: a proc with 1 parameter is called with 2
+  at tests/bad/c/own_c_callback.c(2, 28) in run
+  called from tests/bad/own_c_callback.nim(6, 6) in the top level of own_c_callback.nim
+  help: the called proc or C function does not allow this call. If it was made through a proc pointer, compare the types. For a C function, the manual lists the allowed arguments and the order of the calls.

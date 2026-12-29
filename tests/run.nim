@@ -7,12 +7,21 @@
 ##           `# expect: <error kind> <line> <file>` names another file, a C file of the program in the folder `c`.
 ## leng      Folders with hand-written Leng, for what the compiler does not produce. The folder has the name of the
 ##           error kind, `expect.txt` holds the source file and the line.
-## good      No report, stdout and exit code are those of the compiled program. A file NAME.input is the input of both.
+## good      No report, stdout and exit code are those of the compiled program, which must end with 0 or the code in a
+##           line `# exit: <code>`. A file NAME.input is the input of both.
 ## compiler  The same for the programs of the compiler's own tests that `compiler-tests.txt` names.
 ##
-## The first two lines of a program in good and bad may also be `# lengi: <options>`, `# compile: <options>` or
-## `# system: <linux or macosx>`, which leaves the program out on all other systems, or `# allocator: default`, else a
-## program is compiled with mimalloc.
+## The comment at the start of a program in good and bad may have more lines of the form `# <name>: <value>`:
+##   lengi      options for lengi. Programs in good and those with a leak run with `--leaks` in any case
+##   compile    options for the compiler
+##   exit       the exit code of the compiled program, default 0
+##   system     `linux` or `macosx`, the program is left out on all other systems
+##   allocator  `default`, else a program is compiled with mimalloc
+##
+## The file NAME.report has what lengi writes on stderr, in the group leng it is `report.txt`. Without this file a
+## program in good must run without any message, and one in bad fails. `--accept` writes the files. Source lines, the
+## places in the standard library and the folder of the project are left out. A last line `...` stands for a rest that
+## differs from run to run.
 ## The variable NIMONY_DIR is the folder of the compiler, default `compiler`. Compiled programs are kept in
 ## LENGI_TEST_CACHE, default `nimcache/tests`, until the program or the compiler changes.
 ## Exit code 0 when everything passed, 1 otherwise, 2 for a usage error.
@@ -29,6 +38,10 @@ const
   --compile-timeout N  seconds for one compile, default 300
   --memory N           address space of lengi in MB, default 4096, 0 is no limit.
                        macOS has no such limit
+  --reports full       compare the whole report with the stored one, the default on Linux
+  --reports messages   compare only the lines that begin with `lengi:`, without the numbers. For another compiler or
+                       system
+  --accept             store the reports
   --native             only compile and check the binaries, without lengi"""
   Groups = ["good", "bad", "leng", "compiler"]
   HashLen = 16
@@ -48,6 +61,7 @@ type
     compileArgs, lengiArgs: string   ## quoted for the shell
     error: string                    ## the expected kind, "" for a program that must run without a report
     line: int
+    exitCode: int                    ## of the compiled program
     file: string                     ## the name of the file with the line
     skipped: bool
     defaultHeap: bool                ## compiled with the default allocator, the others with mimalloc
@@ -62,7 +76,7 @@ type
     compilerKey: string
     timeout, compileTimeout: float
     memory: int
-    native: bool
+    native, accept, messagesOnly: bool
 
 proc system(command: cstring): cint {.importc: "system", header: "<stdlib.h>".}
   ## Tells a signal from an exit code above 128, `execShellCmd` does not.
@@ -200,12 +214,18 @@ proc shorten(lines: seq[string]; i: int): string =
   elif lines[i].len > 80: escape(lines[i].substr(0, 76) & "...")
   else: escape(lines[i])
 
-proc firstDifference(want, got: string): string =
+proc firstDifference(want, got: string; what = "stdout"): string =
   let a = want.split('\n')
   let b = got.split('\n')
   var i = 0
   while i < a.len and i < b.len and a[i] == b[i]: inc i
-  result = "stdout line " & $(i + 1) & ": expected " & shorten(a, i) & ", got " & shorten(b, i)
+  result = what & " line " & $(i + 1) & ": expected " & shorten(a, i) & ", got " & shorten(b, i)
+
+proc headerName(line: string): string =
+  ## `exit` for a line `# exit: 7`, "" for any other line.
+  var i = 2
+  while i < line.len and line[i] in {'a'..'z'}: inc i
+  result = if line.startsWith("# ") and i > 2 and i < line.len and line[i] == ':': line.substr(2, i - 1) else: ""
 
 proc readHeader(p: var Program) {.raises.} =
   let lines = readFile(p.path).split('\n')
@@ -216,14 +236,25 @@ proc readHeader(p: var Program) {.raises.} =
     p.error = words[2]
     p.line = strutils.parseInt(words[3])
     if words.len == 5: p.file = words[4]
-  for i in 0 ..< min(lines.len, 2):
-    if lines[i].startsWith("# lengi:"): p.lengiArgs = quotedWords(lines[i].substr("# lengi:".len))
-    if lines[i].startsWith("# system:"): p.skipped = lines[i].substr("# system:".len).strip() != System
-    if lines[i] == "# allocator: default": p.defaultHeap = true
-    if lines[i].startsWith("# compile:"): p.compileArgs = quotedWords(lines[i].substr("# compile:".len))
+  for i in 0 ..< lines.len:
+    if not lines[i].startsWith("#"): break
+    let name = headerName(lines[i])
+    if name.len == 0 or (name == "expect" and i == 0 and p.group == "bad"): continue
+    let value = lines[i].substr(name.len + 3).strip()
+    case name
+    of "lengi": p.lengiArgs = quotedWords(value)
+    of "compile": p.compileArgs = quotedWords(value)
+    of "exit": p.exitCode = strutils.parseInt(value)
+    of "system":
+      if value != "linux" and value != "macosx": stop p.path & ": no system " & value
+      p.skipped = value != System
+    of "allocator":
+      if value != "default": stop p.path & ": no allocator " & value
+      p.defaultHeap = true
+    else: stop p.path & ": unknown line `" & lines[i] & "`"
 
 proc newProgram(group, name, path: string): Program =
-  Program(group: group, name: name, path: path, compileArgs: "", lengiArgs: "", error: "", line: 0,
+  Program(group: group, name: name, path: path, compileArgs: "", lengiArgs: "", error: "", line: 0, exitCode: 0,
           file: extractFilename(path), skipped: false, defaultHeap: false)
 
 proc entries(folder: string): seq[string] {.raises.} =
@@ -233,10 +264,12 @@ proc entries(folder: string): seq[string] {.raises.} =
 
 proc ownPrograms(group: string; dest: var seq[Program]) {.raises.} =
   for file in entries("tests/" & group):
+    if file.endsWith(".report") and not fileExists("tests/" & group & "/" & file.replace(".report", ".nim")):
+      stop "tests/" & group & "/" & file & " belongs to no program"
     if not file.endsWith(".nim"): continue
     var p = newProgram(group, file.substr(0, file.len - 5), "tests/" & group & "/" & file)
     readHeader p
-    if not p.skipped: dest.add p
+    dest.add p
 
 proc lengPrograms(dest: var seq[Program]) {.raises.} =
   for kind in entries("tests/leng"):
@@ -356,10 +389,109 @@ proc judgeGood(run, native: Run): Outcome =
     return outcome(WrongOutput, "exit code " & $run.code & " instead of " & $native.code & tail)
   result = outcome(Pass)
 
+proc isSourceLine(line: string): bool =
+  ## `    4 | dealloc p` or the line with the mark below it.
+  var i = 0
+  while i < line.len and line[i] in {' ', '0'..'9'}: inc i
+  result = i > 0 and i < line.len and line[i] == '|'
+
+proc withoutLibraryPlaces(line: string): string =
+  ## `std/locks.nim(31, 3)` becomes `std/locks.nim`.
+  result = ""
+  var i = 0
+  while i >= 0 and i < line.len:
+    let start = line.find("std/", i)
+    let open = if start < 0: -1 else: line.find(".nim(", start)
+    let close = if open < 0: -1 else: line.find(')', open)
+    if close < 0: break
+    result.add line.substr(i, open + 3)
+    i = close + 1
+  result.add line.substr(i)
+
+proc withoutFolder(line: string): string =
+  ## `/home/me/lengi/tests/bad/c/free.c` becomes `tests/bad/c/free.c`. The compiled programs of all worktrees are in one
+  ## folder, so the name of a C file can come from another one.
+  let at = line.find("/tests/bad/c/")
+  if at < 0: return line
+  var start = at
+  while start > 0 and line[start - 1] != ' ': dec start
+  result = line.substr(0, start - 1) & line.substr(at + 1)
+
+proc withoutAddress(line: string): string =
+  ## The address in an `invalid-pointer` depends on the sizes of all blocks before it.
+  const Before = " at address "
+  let at = line.find(Before)
+  if at < 0 or not line.contains("which is not a pointer"): return line
+  let ends = line.find(',', at)
+  result = if ends < 0: line else: line.substr(0, at + Before.len - 1) & "N" & line.substr(ends)
+
+proc reportOf(r: Runner; err, folder: string): string {.raises.} =
+  ## What lengi has written, without the lines of the program itself.
+  result = ""
+  let root = $absolutePath(path("tests"))
+  let text = err.replace(folder, "PROGRAM").replace(r.work, "WORK").replace(root, "tests")
+  var isReport = false
+  for line in text.split('\n'):
+    if not line.startsWith(" "): isReport = line.startsWith("lengi:")
+    if isReport and not isSourceLine(line): result.add withoutAddress(withoutFolder(withoutLibraryPlaces(line))) & "\n"
+
+proc messagesOf(report: string): string =
+  ## Only the lines that begin with `lengi:`, with N for every number.
+  result = ""
+  for line in report.split('\n'):
+    if not line.startsWith("lengi:"): continue
+    for i in 0 ..< line.len:
+      if line[i] notin {'0'..'9'}: result.add line[i]
+      elif i == 0 or line[i-1] notin {'0'..'9'}: result.add 'N'
+    result.add '\n'
+  result = result.replace(" more leaks of", " more leak of")      # their number can be another one there too
+
+proc reportFile(p: Program): string =
+  if p.group == "leng": splitPath(p.path).head & "/report.txt" else: p.path.substr(0, p.path.len - 5) & ".report"
+
+proc judgeReport(r: Runner; p: Program; report: string): Outcome {.raises.} =
+  const Rest = "...\n"
+  let file = reportFile(p)
+  if not fileExists(file) and p.error.len > 0:
+    return outcome(WrongReport, "there is no " & file & ", write it with --accept")
+  var want = if fileExists(file): readFile(file) else: ""
+  var got = report
+  if want == Rest or want.endsWith("\n" & Rest):
+    want = want.substr(0, want.len - Rest.len - 1)
+    got = got.substr(0, want.len - 1)
+  if r.messagesOnly:
+    want = messagesOf(want)
+    got = messagesOf(got)
+  result = if want == got: outcome(Pass) else: outcome(WrongReport, firstDifference(want, got, "report"))
+
+proc acceptReport(p: Program; first, second: string) {.raises.} =
+  ## Keeps the lines that both runs have at the start.
+  let file = reportFile(p)
+  var text = first
+  if first != second:
+    text = ""
+    let a = first.split('\n')
+    let b = second.split('\n')
+    var i = 0
+    while i < a.len and i < b.len and a[i] == b[i]:
+      text.add a[i] & "\n"
+      inc i
+    text.add "...\n"
+  if text.len > 0: writeFile file, text
+  elif fileExists(file): must "rm " & quoteShell(file)
+
+proc emptyFolder(r: Runner): string {.raises.} =
+  result = r.work & "/cwd"
+  must "rm -rf " & quoteShell(result) & " && mkdir " & quoteShell(result)
+
 proc judgeNative(p: Program; run: Run): Outcome {.raises.} =
-  ## The compiled program must end normally and match its .output file.
+  ## The compiled program must end normally and match its .output file. Without the exit code a failed `assert` would
+  ## count as passed when lengi fails at the same one.
   if run.timeout: return outcome(Timeout, "the compiled program did not finish")
   if run.signal != 0: return outcome(Crash, "the compiled program died with signal " & $run.signal)
+  if run.code != p.exitCode:
+    return outcome(WrongOutput, "the compiled program ended with exit code " & $run.code & " instead of " &
+                   $p.exitCode & ", " & lastLines(run.output & "\n" & run.err))
   let golden = p.path.substr(0, p.path.len - 5) & ".output"
   if p.group == "compiler" and fileExists(golden):
     let want = readFile(golden).strip()
@@ -375,8 +507,7 @@ proc test(r: Runner; p: Program): Outcome {.raises.} =
     let message = compile(r, p, exe)
     if message.len > 0: return outcome(CompileError, message)
     folder = splitPath(exe).head
-  let cwd = r.work & "/cwd"
-  must "rm -rf " & quoteShell(cwd) & " && mkdir " & quoteShell(cwd)
+  let cwd = emptyFolder(r)
   let inputFile = p.path.substr(0, p.path.len - 5) & ".input"
   let input = if fileExists(inputFile): $absolutePath(path(inputFile)) else: "/dev/null"
   var native = Run(output: "", err: "", code: 0, signal: 0, timeout: false)
@@ -385,18 +516,26 @@ proc test(r: Runner; p: Program): Outcome {.raises.} =
     result = judgeNative(p, native)
     if result.kind != Pass: return
   if r.native: return outcome(Pass)
-  let leaks = if p.error == "leak": " --leaks " else: " "
+  let leaks = if p.error == "leak" or p.group == "good": " --leaks " else: " "
   let needsSource = p.lengiArgs.contains("--contracts")
   let target = if needsSource: "--nimony:" & quoteShell(r.compiler & "/bin/nimony") & p.compileArgs & " " &
                                  quoteShell($absolutePath(path(p.path)))
                else: quoteShell(folder)
-  let run = execute(r, quoteShell(r.lengi) & p.lengiArgs & leaks & target, cwd,
-                    r.timeout + (if needsSource: r.compileTimeout else: 0.0), r.memory, input)
+  let command = quoteShell(r.lengi) & p.lengiArgs & leaks & target
+  let seconds = r.timeout + (if needsSource: r.compileTimeout else: 0.0)
+  if p.error.len == 0: discard emptyFolder(r)      # the compiled program may have left files
+  let run = execute(r, command, cwd, seconds, r.memory, input)
   if run.timeout: result = outcome(Timeout, "more than " & $r.timeout & " s")
   elif run.signal != 0:
     result = outcome(Crash, "lengi died with signal " & $run.signal & ", " & lastLines(run.err))
   elif p.error.len > 0: result = judgeBad(p, run)
   else: result = judgeGood(run, native)
+  if result.kind != Pass or p.group == "compiler": return
+  let report = reportOf(r, run.err, folder)
+  if r.accept:
+    discard emptyFolder(r)
+    acceptReport p, report, reportOf(r, execute(r, command, cwd, seconds, r.memory, input).err, folder)
+  else: result = judgeReport(r, p, report)
 
 proc matches(name, pattern: string): bool =
   ## `*` stands for any text, `?` for one character.
@@ -421,8 +560,8 @@ proc parseOptions(r: var Runner; group, pattern: var string) {.raises.} =
   var i = 1
   while i <= paramCount():
     let option = paramStr(i)
-    if option == "--native":
-      r.native = true
+    if option == "--native" or option == "--accept":
+      if option == "--native": r.native = true else: r.accept = true
       inc i
       continue
     if i == paramCount(): stop "no value for " & option & "\n" & Usage
@@ -436,6 +575,9 @@ proc parseOptions(r: var Runner; group, pattern: var string) {.raises.} =
     of "--timeout": r.timeout = parseSeconds(option, value)
     of "--compile-timeout": r.compileTimeout = parseSeconds(option, value)
     of "--memory": r.memory = parseMegabytes(option, value)
+    of "--reports":
+      if value != "full" and value != "messages": stop "--reports needs full or messages, not " & value
+      r.messagesOnly = value == "messages"
     else: stop "unknown option " & option & "\n" & Usage
     inc i, 2
 
@@ -477,8 +619,12 @@ proc main(r: var Runner): int {.raises.} =
     of "compiler": compilerPrograms r, programs
     else: ownPrograms g, programs
   var chosen: seq[Program] = @[]
+  var skipped = ""
   for p in programs:
-    if pattern.len == 0 or matches(p.name, pattern) or contains(p.group & "/" & p.name, pattern): chosen.add p
+    if pattern.len > 0 and not matches(p.name, pattern) and not contains(p.group & "/" & p.name, pattern): continue
+    if p.skipped: skipped.add " " & p.group & "/" & p.name
+    else: chosen.add p
+  if skipped.len > 0: echo "for another system, left out:", skipped
   if chosen.len == 0: stop "no program matches"
   result = runAll(r, chosen)
 
@@ -492,7 +638,7 @@ proc start(): int =
                    cache: $absolutePath(path(getEnv("LENGI_TEST_CACHE", "nimcache/tests"))),
                    work: getEnv("TMPDIR", "/tmp") & "/lengi-test-" & $getpid(),
                    compilerKey: "", timeout: 60.0, compileTimeout: 300.0,
-                   memory: 4096, native: false)
+                   memory: 4096, native: false, accept: false, messagesOnly: System != "linux")
     try: result = main(r)
     finally: discard shell("rm -rf " & quoteShell(r.work))
   except ErrorCode as e:

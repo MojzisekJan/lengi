@@ -46,6 +46,8 @@ another is not reported. The program is stopped at the first error, and the repo
 
 ```
 lengi [options] prog.nim [args]
+lengi [options] prog.c [args]
+lengi nim [options] prog.nim [args]
 lengi [options] DIR [args]
 lengi test [options] FOLDER
 lengi fuzz [options] prog.nim [args]
@@ -82,8 +84,10 @@ tests/tparser.nim: ok
 ```
 
 Such a program does not fail and its output is not shown. It fails when the report of this kind does not come any more, so
-the line has to be removed once the error is corrected. No report is hidden in a run without `test`. `known leak` counts only
-with `--leaks`, `known broken-hook` only with `--hooks`, `known broken-law` only with `--laws` and `known broken-contract` only with `--contracts`.
+the line has to be removed once the error is corrected. No report is hidden in a run without `test`. The line is ignored
+without the option that the kind needs: `--leaks` for `leak`, `--hooks` for `broken-hook`, `--laws` for `broken-law`, `--contracts`
+for `broken-contract`, `--exclusive` for `changed-param`, `--lost-updates` for `lost-update` and `--max-steps` for `step-limit`. An
+error of another kind that only `--array-bounds` or one seed shows needs the same options in every run of the tests.
 
 `lengi fuzz` makes up inputs for a program, see [Inputs](#inputs). `lengi same` compares [two versions](#two-versions) of a program.
 
@@ -119,9 +123,13 @@ with `--leaks`, `known broken-hook` only with `--hooks`, `known broken-law` only
 | `--max-heap:N` | `malloc` returns nil when the program needs more than N megabytes, default 0: no limit. `-d:nimMaxHeap=N` does the same |
 | `--fail-allocs`, `--fail-calls` | run the program once for each allocation or file call that can fail, see [Failing calls](#failing-calls) |
 | `--fail-alloc:N`, `--fail-call:N` | one run in which allocation N or call N fails |
+| `--fail-allocs-from:N`, `--fail-calls-from:N` | one run in which all of them fail from number N on |
 | `--sandbox`, `--sandbox:FOLDER` | protect the real files, see [Sandbox](#sandbox) |
+| `--c-file:FILE`, `--c-option:OPTION` | for a program in C: another file, or an option for the C compiler, see [C files](#c-files) |
+| `--nim:FILE` | the compiler for `lengi nim`, see [Programs in Nim 2](#programs-in-nim-2) |
 | `--format:json` | write every report as one JSON object on a line of stderr |
 | `--color:auto`, `always`, `never` | default: colours on a terminal, unless `NO_COLOR` is set |
+| `--help`, `-h` | print a list of the options |
 | `--version` | print the commit of lengi and the commit of the Nimony checkout that it was built with |
 
 | Exit code | Meaning |
@@ -1368,6 +1376,7 @@ What is different in C code:
   functions in functions, functions with the attributes `weak`, `alias` and `cleanup`, structs with an array
   of variable length inside, arithmetic with bit fields of more than 32 bits, `sizeof` and `_Generic` of a value from a
   narrow bit field, and `emit` inside of a proc or with Nim symbols. Assembly outside of functions is ignored.
+- `mmap` with `MAP_FIXED` is reported as `unsupported`, because it would replace memory that exists.
 - A few rules differ between C compilers. lengi follows GCC: the values of `s.bits++` and `({ s.bits; })` with a narrow bit field `bits` are of
   type `int`. With Clang they keep the type of the field.
 
@@ -1981,8 +1990,8 @@ old numbers. Without `--budget` nothing is counted and the file is not read.
   difference for the blocks, since lengi replaces it, and `lengi test` always compiles with `-d:useMimalloc`.
 - Another version of lengi may count the steps in another way.
 - Only the first process of a program is counted.
-- Options that run a program several times or change its code, such as `--many-seeds`, `--hooks` and `--contracts`, cannot be used with
-  `--budget`. A `-d:` option can change the numbers, so it has to be the same as with `--budget:accept`.
+- `--budget` cannot be used with `--seed`, `--many-seeds`, `--all-orders`, `--order`, `--switches`, `--hooks`, `--laws`, `--contracts`,
+  `--exclusive`, `--costs`, `--growth`, `--track` or calls that fail. A `-d:` option can change the numbers, so it has to be the same as with `--budget:accept`.
 
 With `--format:json` the message is one object of the kind `budget` on stderr. `costs` has the old and the new number of each count
 that is above its limit, and `places` the lines.
@@ -2041,6 +2050,8 @@ with the most. The last place is the one from which that call was made.
 - A proc that the compiler puts into its caller counts as a part of it, `{.noinline.}` prevents that. Procs of the standard library
   are a part of their caller as well.
 - The result describes this run. Sorted or repeated values can hide a growth that other values would show.
+- `--growth` is for one run. It cannot be used with `lengi test`, `lengi fuzz`, `--inputs`, `--all-orders`, `--order`, `--hooks`, `--laws`,
+  `--contracts`, `--exclusive`, `--budget`, `--fail-allocs` or `--fail-calls`.
 
 With `--format:json` the table is one object of the kind `growth`. It has the pairs of input and steps as `small` and `large`.
 
@@ -2226,7 +2237,7 @@ neither are iterators and procs of the standard library. The output of the first
 the first run.
 
 `--runs:N` limits the number of runs, default 1000, and `--time:N` the seconds, default 60. The option includes `--contracts`. In addition to
-what is said there, it cannot be used with `lengi test`, `lengi fuzz`, `--inputs`, `--many-seeds`, `--coverage`, `--all-orders` or `--order`.
+what is said there, it cannot be used with `lengi test`, `lengi fuzz`, `--inputs`, `--many-seeds`, `--coverage`, `--all-orders`, `--order` or `--switches`.
 
 ## Parameters with a second name
 
@@ -2385,12 +2396,21 @@ Every result that lengi shows is allowed in C++20. These allowed results do not 
 - A load never gives a value that is stored later. So two threads that each load what the other one stores afterwards cannot
   both see the new value. ARM processors can do that.
 - Values that are more than 15 stores old.
+- With more than 32 sequentially consistent operations since the last fence, the older ones count as before all new ones, in
+  the order in which they ran. The same holds for all but the last 32 sequentially consistent fences.
 - All sequentially consistent operations have one order, and here it also agrees with every order that comes from acquire and
   release. C++20 allows rare exceptions, which exist on POWER processors.
-- A variable that is accessed with different sizes loses its history.
+- A variable that is accessed with different sizes loses its history. An acquire of some of its bytes still sees the work
+  before the release that stored them.
 - Two futex calls order everything before the first and after the second, as the kernel does.
 - With seeds, a sequentially consistent operation sees every store that was made before a time in which all threads waited or
   slept. So a flag that is set during a `sleep` of another thread is seen after it. `--all-orders` has no such limit.
+
+A wait for a condition variable never ends without a reason, although POSIX allows it. So lengi does not find an `if` around
+the wait where a `while` is needed, unless another thread takes the condition away first.
+
+In C11 and C17 a later relaxed store of the same thread also continues that sequence, C++20 has dropped this rule. lengi follows
+C++20 for C files too, so a program that relies on the old rule gets a `data-race` report.
 
 A fence with sequential consistency does not make plain accesses safe. Two threads need a load that sees a store for that,
 so a program that relies on two such fences alone gets a `data-race` report.
@@ -2423,7 +2443,8 @@ Not covered are
 
 - processors that move a load behind a later store of the same thread,
 - a wait for a condition variable or a futex that ends without a reason. Only the end of a time limit is tried,
-- values that are more than 15 stores old. The output says so if that happened,
+- values that are more than 15 stores old, and those left out after 32 sequentially consistent operations or fences, see
+  [Weak memory orders](#weak-memory-orders). The output says so if that happened,
 - other data from files, sockets, the clock or a random number generator. The output names what the program used,
 - what threads of the library, such as those of the thread pool, do after the end of the program,
 - behaviour that depends on the numeric value of an address,
@@ -2485,6 +2506,8 @@ lengi: the order of the threads, choices have a number:
        thread 1 has ended, the main thread goes on
 ```
 
+`--shortest` cannot be used with `--outcomes`.
+
 Without a choice a thread runs until it waits, ends or calls `cpuRelax` or `sched_yield`, then the next one goes on. A load
 gives the newest value, and a weak compare-exchange does not fail without a reason. The lines with a number are the places where
 the run has to leave this course. The other lines are switches that happen by themselves. They are left out if there are more
@@ -2526,6 +2549,13 @@ Not covered:
 - Named pipes and Unix sockets outside `/tmp` and `/run`. A process that listens there can be reached.
 - The compiler. It runs before the program and outside the sandbox, with everything that is executed at compile time.
 - The use of memory, processor time, and space in `/tmp`.
+
+The folder of `--sandbox:FOLDER` should contain neither the source nor `nimcache`. A program that can change them also changes
+what the next start of lengi compiles and runs outside the sandbox. lengi does not use a cache with links in it, it names the link
+and ends with exit code 2.
+
+`lengi DIR` calls the C compiler with the command in `DIR.final.build.nif`, the file beside the folder. So DIR needs the same trust
+as a program that is started without a sandbox.
 
 ## Inputs
 
@@ -2730,7 +2760,7 @@ error, 102 if there were only leaks, 103 if a run needs a feature that is not su
 otherwise the one of the first run.
 
 `--fail-calls` does the same for calls that the system can refuse: `open`, `read`, `pread`, `readv`, `write`,
-`pwrite`, `writev`, `fsync`, `ftruncate`, `socket`, `connect`, `accept`, `send`, `sendto`, `sendmsg`, `recv` and
+`pwrite`, `writev`, `fsync`, `ftruncate`, `socket`, `connect`, `accept`, `accept4`, `send`, `sendto`, `sendmsg`, `recv` and
 `recvfrom`. The call is not made, returns -1 and sets `errno`: `EMFILE` for a call that opens something, `EIO` for
 reads, `ENOSPC` for writes, `EPIPE` for sends, `ECONNRESET` for `recv` and `ECONNREFUSED` for `connect`. Both
 options can be given together.
@@ -2858,6 +2888,19 @@ If the program has several threads, `thread` is the number of the one with the e
 is the place where the thread was created, except for the main thread. With `--all-orders`, `order` is the text for `--order`, and
 with `--switches`, `switches` is the text of that option. In a process made by `fork`, `forked` is the place of that call.
 
+The results of four options are objects with a `kind` as well, although they are no errors:
+
+- `costs`, of `--costs`, has the sums `blocks`, `bytes`, `copied`, `unread`, `needless`, `unknown` and `kept`, and
+  `lastKept`, the number of the last block that was kept. `lines` has the same for each `file` and `line`, `counts` the changes of reference
+  counts.
+- `growth`, of `--growth`, has `checked` and `enough`, the numbers of procs and of those with enough different inputs, and `procs`. Each has
+  `proc`, `file`, `line`, `power`, `calls`, `small`, `large`, and the place of the call as `caller` and `callerLine`.
+- `coverage`, of `--coverage`, has `lines` and `ran`, the numbers of lines, and the lists `missed`, `untested` and `unsafe`. An entry of
+  `missed` has `file`, `first`, `last` and `uncalled`, the name of a proc that was never called or null. One of the other two has `file`
+  and `line`.
+- `budget`, of `--budget`, has `program`, `costs` with the old and the new number of each count above its limit, and `places`. Each place has
+  `file`, `line`, `text` and `costs`.
+
 Ten other messages are objects too. They have `note` instead of `kind`, because they are no errors:
 
 - `failed-check` and `stopped` have `message`, `stack`, `omitted`, and `threads`, `thread`, `seed`, `created` and `forked` as above.
@@ -2918,7 +2961,7 @@ reports use the names and lines of the Nim source, and a run with threads can be
 - Only code that runs is checked, see [Lines that did not run](#lines-that-did-not-run).
 - Programs run much slower. A loop with 20 million multiplications takes 0.46 seconds in lengi and 0.02 seconds as a
   compiled program.
-- `emit` inside of a proc, assembler and `dlopen` are not supported. [C files](#c-files) of the program are, with the exceptions named
+- `emit` inside of a proc, assembler, and `dlopen` of anything but the C library are not supported. [C files](#c-files) of the program are, with the exceptions named
   there.
 - Only the C functions that the standard library commonly uses and the small ones of `string.h`, `stdlib.h`, `ctype.h`,
   `time.h`, `dirent.h` and the network headers are supported. A call to any other function, such as `popen`, is
@@ -2931,9 +2974,12 @@ reports use the names and lines of the Nim source, and a run with threads can be
   Each pipe and file is treated on its own, except on macOS.
 - Memory that belongs to the C library, such as the result of `localtime` and `gmtime`, is left out of the search for data races.
   Two threads that call `localtime` at the same time are not reported.
-- Bit fields in the same byte share one flag for "has a value". If one of them is set, the others count as set to 0.
+- Bit fields in the same byte share one flag for "has a value". If one of them is set, the others count as set to 0. An
+  uninitialised value that is stored in one of them later is not found.
 - The program has access to real files, unless `--sandbox` is used. Data written to a shared mapping reaches the
-  file at `munmap`, not immediately.
+  file at `munmap` or `msync`, not immediately. In the other direction, a mapping does not see what is written to the file after `mmap`.
+- A mapping can be longer than its file. The system ends a program with SIGBUS when it uses a page behind the end of the
+  file, lengi gives zeros there and reports nothing.
 - `fork` starts a real process, and a handler for a signal runs between two instructions. From then on `sleep` and other waits
   take real time. An error in a child is printed, and the exit code of the first process is 101 as well. A program that the
   child starts with a function such as `execve` or `execvp` is not checked, unless it is the same program again. The same
@@ -2975,7 +3021,15 @@ nimony c -r tests/run.nim --list bad --only readme_null_access
 ```
 
 The programs in `bad` must produce the expected kind of error at the expected line. Those in `good` must produce no report and the
-same output and exit code as the compiled program. The group `leng` has programs written in Leng, and `compiler` programs from the tests of Nimony.
+same output and exit code as the compiled program, also with `--leaks`. The compiled program must end with 0, unless a line `# exit: 7` at
+the start names another code. The messages of lengi are compared with the file `NAME.report` beside the program. After a change of the
+messages or for a new program, `--accept` writes these files:
+
+```
+nimony c -r tests/run.nim --accept --only new_program
+```
+
+The group `leng` has programs written in Leng, and `compiler` programs from the tests of Nimony.
 
 The tests in `tests/unit` are programs of their own. They are started in the main folder after the build, with the path of the
 compiler in the variable `NIMONY`:
@@ -2990,13 +3044,22 @@ nimony c -d:useMimalloc -r tests/unit/tbudget.nim
 nimony c -d:useMimalloc -r tests/unit/tgrowth.nim
 nimony c -d:useMimalloc -r tests/unit/tsame.nim
 nimony c -d:useMimalloc -r tests/unit/tcontracts.nim
+nimony c -d:useMimalloc -r tests/unit/tarithmetic.nim
 nimony c -d:useMimalloc -r tests/unit/tcprogram.nim
 nimony c -d:useMimalloc -r tests/unit/torders.nim
 nimony c -d:useMimalloc -r tests/unit/tmodel.nim
 nimony c -d:useMimalloc -r tests/unit/tshortest.nim
 nimony c -d:useMimalloc -r tests/unit/tsandbox.nim
+nimony c -d:useMimalloc -r tests/unit/tlimits.nim
 nimony c -d:useMimalloc -r tests/unit/tinputs.nim
+nimony c -d:useMimalloc -r tests/unit/tgen.nim
+nimony c -d:useMimalloc -r tests/unit/tseeds.nim
+nimony c -d:useMimalloc -r tests/unit/tlayout.nim nimcache/tlayout-files
+nimony c -d:useMimalloc -r tests/unit/tmodules.nim nimcache/tmodules-files
 ```
+
+`tlayout.nim` and `tmodules.nim` need a folder for their files. Folders with the Leng and C files of programs can follow. A test that needs
+a compiler of Nim 2 or the sandbox is left out with a message if there is none. With the variable `LENGI_ALL_TESTS` it fails instead.
 
 `tcprogram.nim` tests programs in C, and programs in Nim 2 if the variable `NIM` has the path of its compiler.
 `tgrowth.nim` and `tsame.nim` have a test in Nim 2 for that case too.

@@ -1,0 +1,4 @@
+lengi: error: out-of-bounds: index 4 into an array of 4 elements
+  at tests/bad/oob_inner_array.nim(12, 11) in main
+  called from tests/bad/oob_inner_array.nim(14, 1) in the top level of oob_inner_array.nim
+  help: check the index and the size that was allocated. Raw pointers and slices of them have no bounds checks.

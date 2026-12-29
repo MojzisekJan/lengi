@@ -149,7 +149,7 @@ proc borrowParams(p: Proc) =
     if not writesOnlyLocals(p, p.code[k]): return
   var copied: seq[AggParam] = @[]
   for i in 0 ..< p.aggParams.len:
-    if p.aggParams[i].size >= 0'i32 and isOnlyLoadedFrom(p, p.aggParams[i].reg): p.borrowed.add p.aggParams[i]
+    if p.aggParams[i].size >= 0'i64 and isOnlyLoadedFrom(p, p.aggParams[i].reg): p.borrowed.add p.aggParams[i]
     else: copied.add p.aggParams[i]
   p.aggParams = copied
 

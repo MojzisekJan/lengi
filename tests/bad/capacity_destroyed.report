@@ -1,0 +1,6 @@
+lengi: error: out-of-bounds: 8-byte read at offset 16 of heap block of 24 bytes. Its seq or string uses 16 bytes, the rest is unused capacity
+  at tests/bad/capacity_destroyed.nim(17, 78) in main
+  called from tests/bad/capacity_destroyed.nim(18, 1) in the top level of capacity_destroyed.nim
+  allocated at tests/bad/capacity_destroyed.nim(13, 5)
+  see its history with --track:6
+  help: the seq or string became shorter after the pointer was taken, or the pointer goes beyond its length. Only the elements below `len` exist. The room behind them is kept for elements that are added later.

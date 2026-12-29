@@ -6,7 +6,7 @@
 ## The first process then makes this code itself, so that later runs start with it.
 
 import std / [syncio, strutils, os, dirs, files, paths, algorithm, tables, monotimes]
-import platform, values, modules, code, cnames, messages, trace, signals
+import platform, values, modules, code, cnames, messages, trace, signals, report
 
 const
   MaxLearned = 4096
@@ -47,7 +47,7 @@ type
     files: seq[string]
     next: int
     names: Table[uint64, string]         ## the first file with an error, by its key
-    failed, unsupported: int
+    failed, unsupported, unread: int
     command: string                      ## to repeat a run, with `@@` or without a redirection
 
 proc hostFork(): int32 {.importc: "fork", header: "<unistd.h>".}
@@ -90,7 +90,7 @@ proc waitUntil(pid: int32; status: var int32; until: int64): bool =
   result = ended == pid
   if not result:
     discard hostKill(pid, Kill)
-    if hostWait(pid, status, 0'i32) < 0'i32: quit "lengi: lost the process of an input"
+    if hostWait(pid, status, 0'i32) < 0'i32: quit "lengi: lost the process of an input", 2
 
 proc isPrivate*(id: int32): bool =
   ## The C function gives the same result in every run and nobody else notices the call, so it can come before the
@@ -167,7 +167,7 @@ proc writeAll*(fd: int32; s: string): bool =
 proc replace*(fd: int32; s: string) =
   ## The contents of the file.
   empty fd
-  if not writeAll(fd, s): quit "lengi: no room for an input or an output"
+  if not writeAll(fd, s): quit "lengi: no room for an input or an output", 2
   discard hostSeek(fd, 0, 0'i32)
 
 proc startRun*(b: Batch; input: string): bool =
@@ -175,7 +175,7 @@ proc startRun*(b: Batch; input: string): bool =
   empty b.input
   empty b.output
   empty b.err
-  if not writeAll(b.input, input): quit "lengi: no room for the input"
+  if not writeAll(b.input, input): quit "lengi: no room for the input", 2
   discard hostSeek(b.input, 0, 0'i32)
   b.shared.found = 0'u64
   b.shared.finding = NothingFound
@@ -186,7 +186,7 @@ proc startRun*(b: Batch; input: string): bool =
   flushFile stderr
   b.startTime = ticks(getMonoTime())
   let pid = hostFork()
-  if pid < 0'i32: quit "lengi: cannot start a process for an input"
+  if pid < 0'i32: quit "lengi: cannot start a process for an input", 2
   result = pid == 0'i32
   if result:
     b.isRun = true
@@ -204,7 +204,7 @@ proc finishRun*(b: Batch; dest: var RunResult): bool =
   var status = 0'i32
   var isStopped = false
   if b.until > 0'i64: isStopped = not waitUntil(b.started, status, b.until)
-  elif hostWait(b.started, status, 0'i32) < 0'i32: quit "lengi: lost the process of an input"
+  elif hostWait(b.started, status, 0'i32) < 0'i32: quit "lengi: lost the process of an input", 2
   b.started = 0'i32
   result = true
   for i in 0 ..< int(b.shared.learnedCount): b.news.add SymId(b.shared.learned[i])
@@ -272,31 +272,37 @@ proc judge(b: InputFiles; r: RunResult) =
   if r.verdict == Passed: return
   if r.verdict == Unknown: inc b.unsupported else: inc b.failed
   if b.names.hasKey(r.key):
-    stdout.write file & ": same as " & b.names.getOrDefault(r.key) & "\n"
+    stdout.write printable(file) & ": same as " & printable(b.names.getOrDefault(r.key)) & "\n"
   else:
     b.names[r.key] = file
-    stdout.write file & ": " & verdictText(r) & "\n"
+    stdout.write printable(file) & ": " & verdictText(r) & "\n"
     showRun b
     stderr.write "lengi: repeat with: " & commandFor(b.command, file) & "\n"
 
 proc finish(b: InputFiles) =
   let n = b.files.len
-  stdout.write plural(n, "input") & ": " & $(n - b.failed - b.unsupported) & " ok, " & $b.failed & " failed, " &
+  stdout.write plural(n, "input") & ": " & $(n - b.failed - b.unsupported - b.unread) & " ok, " & $b.failed & " failed, " &
     $b.unsupported & " unsupported"
+  if b.unread > 0: stdout.write ", " & $b.unread & " not read"
   if b.names.len > 0: stdout.write ", " & plural(b.names.len, "different report")
   stdout.write "\n"
-  quit(if b.failed > 0: 101 elif b.unsupported > 0: 103 else: 0)
+  quit(if b.failed > 0: 101 elif b.unread > 0: 2 elif b.unsupported > 0: 103 else: 0)
 
 method runNext*(b: InputFiles): bool =
   var r = default(RunResult)
   if finishRun(b, r): judge b, r
-  if b.next == b.files.len: finish b
-  let file = b.files[b.next]
-  inc b.next
-  var text = ""
-  try: text = readFile(file)
-  except: quit "lengi: cannot read " & file
-  result = startRun(b, text)
+  result = false
+  while b.next < b.files.len:
+    let file = b.files[b.next]
+    inc b.next
+    try:
+      let text = readFile(file)
+      return startRun(b, text)
+    except:
+      inc b.unread
+      flushFile stdout
+      stderr.write "lengi: cannot read " & printable(file) & "\n"
+  finish b
 
 proc filesIn*(folder: string): seq[string] =
   ## In the order of their names. A file stands for itself.
@@ -310,4 +316,4 @@ proc filesIn*(folder: string): seq[string] =
 
 proc newInputFiles*(files: seq[string]; command: string): InputFiles =
   InputFiles(shared: nil, trace: nil, asFile: false, isRun: false, news: @[], files: files, next: 0,
-             names: initTable[uint64, string](), failed: 0, unsupported: 0, command: command)
+             names: initTable[uint64, string](), failed: 0, unsupported: 0, unread: 0, command: command)

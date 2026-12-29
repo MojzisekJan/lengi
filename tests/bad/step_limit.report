@@ -1,0 +1,5 @@
+lengi: error: step-limit: stopped after 2000000 steps
+  at tests/bad/step_limit.nim(7, 14) in main
+    inlined from std/system/comparisons.nim
+  called from tests/bad/step_limit.nim(10, 1) in the top level of step_limit.nim
+  help: the limit of --max-steps was reached. Raise it if the program just needs longer.

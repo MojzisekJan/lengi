@@ -1,0 +1,3 @@
+lengi: error: unreachable: the end of a proc that must return a value
+  at missing.nim(2, 1) in main
+  help: the Leng code of a proc with a result ends without `ret`. This is a mistake in the compiler, or a {.noreturn.} proc came back.

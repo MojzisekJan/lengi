@@ -1,0 +1,8 @@
+lengi: error: no-alloc: fill has the pragma noAlloc, but the C function strdup is called, which allocates on the heap
+  at tests/bad/no_alloc_c.nim(9, 44) in label
+  called from tests/bad/modules/no_alloc_lib.nim(4, 14) in fill
+  called from tests/bad/no_alloc_c.nim(11, 44) in work
+  called from std/rawthreads.nim in threadProcWrapper
+  in thread 1, created at tests/bad/no_alloc_c.nim(14, 6)
+  this run had --seed:0
+  help: a proc with the pragma noAlloc and the procs it calls must not take memory from the heap. Reserve it before the call, or use a buffer of a fixed size.

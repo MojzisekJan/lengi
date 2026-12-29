@@ -1,0 +1,13 @@
+lengi: seed 42 fails
+lengi: error: deadlock: both threads wait
+  the main thread waits for the end of thread 1
+  at std/rawthreads.nim in join
+  called from tests/bad/deadlock_lost_wakeup.nim(28, 3) in main
+  called from tests/bad/deadlock_lost_wakeup.nim(29, 6) in the top level of deadlock_lost_wakeup.nim
+  thread 1 waits for a futex
+  at std/private/syslocks.nim in waitSysCond
+  called from std/locks.nim in wait
+  called from tests/bad/deadlock_lost_wakeup.nim(12, 5) in waiter
+  called from std/rawthreads.nim in threadProcWrapper
+  this run had --seed:42
+  help: take several locks always in the same order, do not lock a non-recursive mutex that the thread already holds, and check the condition in a loop when waiting.

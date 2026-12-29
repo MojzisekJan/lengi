@@ -1,0 +1,7 @@
+lengi: error: out-of-bounds: 8-byte write at offset 16 of heap block of 16 bytes
+  at tests/bad/default_heap_bounds.nim(5, 5) in main
+    inlined from std/system.nim
+  called from tests/bad/default_heap_bounds.nim(7, 1) in the top level of default_heap_bounds.nim
+  allocated at tests/bad/default_heap_bounds.nim(4, 41)
+  see its history with --track:1
+  help: check the index and the size that was allocated. Raw pointers and slices of them have no bounds checks.

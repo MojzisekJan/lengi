@@ -1,0 +1,5 @@
+lengi: error: invalid-value: 1-byte read gives 2, which is not a value of bool
+  at tests/bad/invalid_bool.nim(9, 5) in the top level of invalid_bool.nim
+  allocated at tests/bad/invalid_bool.nim(7, 5)
+  see who wrote the value with --track:o+4
+  help: the memory does not hold a value of this type. Look for a cast, a copyMem or a C function that wrote it, or a pointer cast to the wrong type.

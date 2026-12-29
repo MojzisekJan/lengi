@@ -1,0 +1,5 @@
+lengi: error: broken-law: cmp(a, b) and cmp(b, a) are both 1
+  at tests/bad/law_sort_closure.nim(9, 16) in an anonymous proc
+  a is Row(size: 2, name: "c"), compared at tests/bad/law_sort_closure.nim(9, 3)
+  b is Row(size: 2, name: "a"), compared at tests/bad/law_sort_closure.nim(9, 3)
+  help: a sort gives a wrong or changing order with it. Compare one part after the other, where the next one decides only when the parts before it are equal. Equal values need 0, and the difference of two numbers can overflow.

@@ -1,0 +1,5 @@
+lengi: error: invalid-value: 1-byte read gives 7, which is not a value of Color
+  at tests/bad/readme_invalid_value.nim(6, 6) in the top level of readme_invalid_value.nim
+  allocated at tests/bad/readme_invalid_value.nim(4, 5)
+  see who wrote the value with --track:byte
+  help: the memory does not hold a value of this type. Look for a cast, a copyMem or a C function that wrote it, or a pointer cast to the wrong type.

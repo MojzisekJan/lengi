@@ -1,0 +1,5 @@
+lengi: error: invalid-pointer: 4-byte write at address N, which is not a pointer to anything
+  at tests/bad/invalid_pointer_integer.nim(8, 3) in main
+    inlined from std/system.nim
+  called from tests/bad/invalid_pointer_integer.nim(11, 1) in the top level of invalid_pointer_integer.nim
+  help: no data has this address. Perhaps it was computed, cast from a number, or it is the address of a proc.

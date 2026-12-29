@@ -1,0 +1,4 @@
+lengi: error: bad-call: abs of the lowest value has no defined result
+  at tests/bad/abs_lowest.nim(7, 8) in main
+  called from tests/bad/abs_lowest.nim(9, 1) in the top level of abs_lowest.nim
+  help: the called proc or C function does not allow this call. If it was made through a proc pointer, compare the types. For a C function, the manual lists the allowed arguments and the order of the calls.

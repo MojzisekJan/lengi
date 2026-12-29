@@ -1,0 +1,7 @@
+lengi: error: broken-contract: the call of part breaks its requires: of1 > 0 and total >= of1
+  at ../../..tests/bad/contract_requires.nim(9, 8) in show
+  called from ../../..tests/bad/contract_requires.nim(12, 1) in the top level of contract_requires.nim
+  of1 is 4
+  total is 2
+  the clause is at ../../..tests/bad/contract_requires.nim(5, 35)
+  help: the caller has to make sure that the clause of requires is true. The proc may rely on it, and the compiler removes checks because of it.

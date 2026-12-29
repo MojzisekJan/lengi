@@ -1,0 +1,6 @@
+lengi: error: invalid-free: release of variable x of 8 bytes, which is not a heap block
+  at tests/bad/invalid_free_stack.nim(6, 3)
+  called from tests/bad/invalid_free_stack.nim(10, 3) in main
+  called from tests/bad/invalid_free_stack.nim(12, 1) in the top level of invalid_free_stack.nim
+  allocated at tests/bad/invalid_free_stack.nim(9, 7)
+  help: only the start of a block from alloc, alloc0 or realloc can be freed, not a place inside of it, a variable or a literal.

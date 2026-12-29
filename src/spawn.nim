@@ -202,14 +202,17 @@ proc spawn*(s: Spawns; m: Machine; f: CFn; steps, attributes: Pointer; path: var
 
 proc signalSetCall*(m: Machine; f: CFn; a: Regs; dest: var Scalar; problem: var bool): Failure =
   ## `problem` is true for a signal that does not exist.
-  const Signals = when defined(macosx): 32 else: 64
+  const
+    Signals = when defined(macosx): 32 else: 64
+    Hidden = when defined(macosx): 0'u64 else: 0x1_8000_0000'u64    # 32 and 33, which glibc keeps for itself
   let p = toPointer(a[0])
   dest = number(0)
   problem = false
   if f == FnSigEmptySet: return putSet(m, p, 0'u64)
-  if f == FnSigFillSet: return putSet(m, p, when defined(macosx): 0xffff_ffff'u64 else: high(uint64))
+  if f == FnSigFillSet: return putSet(m, p, when defined(macosx): 0xffff_ffff'u64 else: not Hidden)
   let signal = int(int32Of(a[1]))
-  if signal < 1 or signal > Signals:
+  let isHidden = signal in 32 .. 33 and Hidden != 0'u64 and f != FnSigIsMember
+  if signal < 1 or signal > Signals or isHidden:
     problem = true
     dest = number(-1)
     return ok()

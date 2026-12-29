@@ -1,0 +1,6 @@
+lengi: error: out-of-bounds: 8-byte read at offset 2400 of heap block of 64 bytes
+  at tests/bad/writer_constant.nim(10, 8) in main
+  called from tests/bad/writer_constant.nim(12, 1) in the top level of writer_constant.nim
+  allocated at tests/bad/writer_constant.nim(7, 41)
+  see its history with --track:4
+  help: check the index and the size that was allocated. Raw pointers and slices of them have no bounds checks.

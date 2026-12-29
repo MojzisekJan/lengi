@@ -1,0 +1,5 @@
+lengi: error: uninit-use: a comparison uses an uninitialised value
+  at tests/bad/readme_uninit_use.nim(4, 4) in the top level of readme_uninit_use.nim
+    inlined from std/system/comparisons.nim
+  the unset bytes come from the heap block allocated at tests/bad/readme_uninit_use.nim(3, 23)
+  help: alloc and {.noinit.} variables start without a value. Set every byte before it is read, or use alloc0.

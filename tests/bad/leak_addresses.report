@@ -1,0 +1,4 @@
+lengi: error: leak: heap block of 65 bytes refers to itself and is not reachable; 2 more leaks of the same origin, 130 bytes in total
+  block 1 refers to block 1
+  allocated at tests/bad/leak_addresses.nim(5, 11)
+  help: reference counting never frees refs that refer to each other. Set one of these fields to nil when the objects are no longer needed, or declare it {.cursor.} if another ref keeps its target alive for as long as the field is used. If the blocks are from alloc, free each of them with dealloc.

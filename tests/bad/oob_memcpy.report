@@ -1,0 +1,6 @@
+lengi: error: out-of-bounds: 64-byte write at offset 0 of heap block of 48 bytes
+  at tests/bad/oob_memcpy.nim(9, 11) in main
+  called from tests/bad/oob_memcpy.nim(14, 1) in the top level of oob_memcpy.nim
+  allocated at tests/bad/oob_memcpy.nim(8, 14)
+  see its history with --track:5
+  help: check the index and the size that was allocated. Raw pointers and slices of them have no bounds checks.

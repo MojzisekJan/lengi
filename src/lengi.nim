@@ -48,7 +48,7 @@
 import std / [syncio, algorithm, cmdline, strutils, os, osproc, dirs, files, paths, envvars, monotimes]
 import platform, values, modules, cfiles, layout, symbols, eval, messages, capture, orders, report, processes, sandbox
 import signals, inputs, trace, fuzz, keephooks, varparams, keeplaws, keepcontracts, contracts, faults
-import cprogram, sourcefiles, coverage, budget, same
+import cprogram, cachefiles, sourcefiles, coverage, budget, same
 import shortest
 from switches import Choice, NotesPtr, sharedNotes, parseChoices
 
@@ -235,8 +235,10 @@ proc compile(source, compiler, options: string; opts: Options; dir: var string):
               (if opts.hooks: "-hooks" elif opts.exclusive: "-exclusive" elif opts.weak: "-weak"
                elif opts.contracts: "-contracts" else: "") &
               (if opts.laws: "-laws" else: "")
-  try: createDir(paths.path(cache))
-  except: return "cannot create the folder " & cache & " here, start lengi in a folder with write permission"
+  result = prepareCache(cache)
+  if result.len > 0: return
+  let lock = lockFolder(cache)
+  defer: unlock lock
   let log = cache & "/compile.log"
   # lengi replaces the procs of either allocator. This one has fewer of them.
   let cmd = quoteShell(compiler) & " c -d:useMimalloc -d:lengi" & options & " --nimcache:" & quoteShell(cache) & " " &
@@ -283,11 +285,9 @@ proc complain(msg: string): int =
 
 proc refuse(msg: string): Ending = Ending(code: complain(msg), finding: NothingFound)
 
-proc cChmod(path: cstring; mode: uint32): int32 {.importc: "chmod", header: "<sys/stat.h>".}
 proc cOpen(path: cstring; flags: int32): int32 {.importc: "open", header: "<fcntl.h>".}
 proc cCreate(path: cstring; flags: int32; mode: uint32): int32 {.importc: "open", header: "<fcntl.h>".}
 proc cDup2(a, b: int32): int32 {.importc: "dup2", header: "<unistd.h>".}
-proc cGetpid(): int32 {.importc: "getpid", header: "<unistd.h>".}
 proc cClose(fd: int32): int32 {.importc: "close", header: "<unistd.h>".}
 
 proc cSeek(fd: int32; offset: int; whence: int32): int {.importc: "lseek", header: "<unistd.h>".}
@@ -295,9 +295,12 @@ proc cIsatty(fd: int32): int32 {.importc: "isatty", header: "<unistd.h>".}
 proc cPoll(files: pointer; n: uint; timeout: int32): int32 {.importc: "poll", header: "<poll.h>".}
 proc cSockName(fd: int32; address, size: pointer): int32 {.importc: "getsockname", header: "<sys/socket.h>".}
 
-proc openNull(fd, flags: int32) =
+proc openNull(fd, flags: int32): bool =
+  ## Leaves no other descriptor open, or the program would get other numbers than in a plain run.
   var path = "/dev/null"
-  discard cDup2(cOpen(path.toCString, flags), fd)
+  let file = cOpen(path.toCString, flags)
+  result = file >= 0'i32 and cDup2(file, fd) == fd
+  if file > 2'i32: discard cClose(file)
 
 proc inputArrives(): bool =
   ## Data or the end of the input on stdin within a second.
@@ -312,14 +315,10 @@ proc isSocket(fd: int32): bool =
 proc keepInput(): bool =
   ## Makes stdin a file in memory with the whole input, so that every run can read it from the start. A terminal
   ## is replaced by an empty input, and so is a socket on which nothing arrives.
-  if cIsatty(0'i32) != 0'i32:
-    openNull 0'i32, 0'i32
-    return true
+  if cIsatty(0'i32) != 0'i32: return openNull(0'i32, 0'i32)
   if not inputArrives():
     # Tools that start programs often leave a socket open there and never send anything.
-    if isSocket(0'i32):
-      openNull 0'i32, 0'i32
-      return true
+    if isSocket(0'i32): return openNull(0'i32, 0'i32)
     stderr.write "lengi: waiting for the end of the input on stdin, use < /dev/null if there is none\n"
   let copy = hostMemoryFile()
   result = copy >= 0'i32 and copyAll(0'i32, copy) and cDup2(copy, 0'i32) == 0'i32
@@ -422,11 +421,11 @@ proc runOrders(p: Program; args: seq[string]; opts: Options; shortest: int): End
   close c
   if stop != 0'i32: endBy stop
 
-proc parseNumber(option: string; lowest: int; dest: var int): bool =
+proc parseNumber(option: string; lowest: int; dest: var int; highest = high(int)): bool =
   ## Of `--name:N`.
   try: dest = parseInt(option.substr(option.find(':') + 1))
   except: return false
-  result = dest >= lowest
+  result = dest >= lowest and dest <= highest
 
 proc parseTrack(option: string; dest: var Track): bool =
   ## `--track:N`, `--track:N+OFFSET`, `--track:NAME` or `--track:NAME+OFFSET`.
@@ -443,6 +442,7 @@ proc parseTrack(option: string; dest: var Track): bool =
   if plus >= 0 and result: result = parseNumber(":" & place.substr(plus + 1), 0, dest.offset)
 
 proc parseOption(a: string; s: var Settings): bool =
+  const Most = 1_000_000_000     # seconds and megabytes, which are multiplied later
   result = true
   if a == "--sandbox" or a.startsWith("--sandbox:"):
     s.sandbox = true
@@ -475,12 +475,12 @@ proc parseOption(a: string; s: var Settings): bool =
   elif a.startsWith("--many-seeds:"): result = parseNumber(a, 1, s.seeds)
   elif a == "--all-orders" or a.startsWith("--all-orders:"):
     s.opts.orders.mode = Explore
-    if a != "--all-orders": result = parseNumber(a, 0, s.opts.orders.seconds)
+    if a != "--all-orders": result = parseNumber(a, 0, s.opts.orders.seconds, Most)
   elif a.startsWith("--max-switches:"): result = parseNumber(a, 0, s.opts.orders.bound)
   elif a == "--outcomes": s.opts.orders.outcomes = true
   elif a == "--lost-updates": s.opts.lostUpdates = true
   elif a == "--shortest": s.shortest = 60
-  elif a.startsWith("--shortest:"): result = parseNumber(a, 0, s.shortest)
+  elif a.startsWith("--shortest:"): result = parseNumber(a, 0, s.shortest, Most)
   elif a.startsWith("--switches:"):
     var choices: seq[Choice] = @[]
     s.opts.switches = a.substr("--switches:".len)
@@ -494,13 +494,13 @@ proc parseOption(a: string; s: var Settings): bool =
   elif a.startsWith("--inputs:"):
     s.inputs = a.substr("--inputs:".len)
     result = s.inputs.len > 0
-  elif a.startsWith("--time:"): result = parseNumber(a, 1, s.limits.seconds)
+  elif a.startsWith("--time:"): result = parseNumber(a, 1, s.limits.seconds, Most)
   elif a.startsWith("--runs:"): result = parseNumber(a, 1, s.limits.runs)
   elif a.startsWith("--max-steps:"):
     var n = 0
     result = parseNumber(a, 0, n)
     s.opts.maxSteps = int64(n)
-  elif a.startsWith("--max-heap:"): result = parseNumber(a, 0, s.opts.maxHeap)
+  elif a.startsWith("--max-heap:"): result = parseNumber(a, 0, s.opts.maxHeap, Most)
   elif a == "--fail-allocs": s.failAllocs = true
   elif a == "--fail-calls": s.failCalls = true
   elif a.startsWith("--fail-call:") or a.startsWith("--fail-calls-from:"):
@@ -540,7 +540,7 @@ proc parseOption(a: string; s: var Settings): bool =
   elif a.startsWith("-d:") or a.startsWith("--define:") or a.startsWith("--path:"):
     s.compileOptions.add " " & quoteShell(a)
     for name in ["-d:nimMaxHeap=", "--define:nimMaxHeap="]:
-      if a.startsWith(name): result = parseNumber(":" & a.substr(name.len), 0, s.opts.maxHeap)
+      if a.startsWith(name): result = parseNumber(":" & a.substr(name.len), 0, s.opts.maxHeap, Most)
   elif s.isNim and a.len > 2: s.compileOptions.add " " & quoteShell(a)      # the compiler refuses what it does not know
   else: result = false
 
@@ -551,16 +551,14 @@ proc launcher(target, dir: string; options: seq[string]): string =
   result = dir & "/start"
   try:
     createDir(paths.path(result))
+    if not isPlainFolder(result): return ""
     result.add "/" & (if target.endsWith(".nim") or target.endsWith(".c"): splitFile(target).name else: extractFilename(wholePath(dir)))
     var text = "#!/bin/sh\nexec " & quoteShell(getAppFilename()) & " --again"
     for option in options: text.add " " & quoteShell(option)
     text.add " " & quoteShell("--program-name:" & result) & " " & quoteShell(wholePath(dir)) & " \"$@\"\n"
     let known = try: readFile(result) except: ""
     if known == text: return
-    var made = result & "-" & $cGetpid()     # another run of the program may read the file right now
-    writeFile made, text
-    if cChmod(made.toCString, 0o755'u32) != 0'i32: return ""
-    moveFile path(made), path(result)
+    if not replaceFile(result, text, 0o755'u32): return ""
   except: result = ""
 
 proc enterSandbox(target, dir: string; args: seq[string]; s: Settings): string =
@@ -594,7 +592,7 @@ proc startBatch(p: Program; args: seq[string]; opts: Options; b: Batch; traced =
   let at = own.find(FilePlace)
   if not prepareBatch(b, at >= 0, traced): return refuse("cannot keep the output of a run")
   if at >= 0:
-    openNull 0'i32, 0'i32
+    if not openNull(0'i32, 0'i32): return refuse("cannot open /dev/null")
     own[at] = inputName(b)
   parseAll p
   var mine = opts
@@ -781,7 +779,7 @@ proc runFailures(p: Program; args: seq[string]; opts: Options; s: Settings): End
       return refuse(problem)
     inc runs
     stop = passedStop()
-    let crashed = ending.finding == NothingFound and ending.code > 128 and not late
+    let crashed = ending.finding == NothingFound and ending.signal != 0 and not late
     if ending.finding == UnsupportedFound: inc unsupported
     elif ending.finding != NothingFound or crashed or late: inc failed
     if ending.finding != NothingFound or crashed or late or stop != 0'i32:
@@ -821,6 +819,7 @@ proc runChanges(p: Program; args: seq[string]; opts: Options; s: Settings): Endi
   if not keepInput(): return refuse("cannot keep the input for several runs")
   parseAll p
   var mine = opts
+  if mine.style.color == AutoColor: mine.style.color = if useColor(AutoColor): AlwaysColor else: NoColor
   if not startTrials(mine.trial): return refuse("cannot share memory with the runs")
   result = Ending(code: 0, finding: NothingFound)
   var patience = 0'i64
@@ -861,15 +860,19 @@ proc prepareC(target: string; s: Settings; dir: var string): string =
   let name = splitFile(target).name
   let cache = "nimcache/lengi/" & name & "-" & pathKey(target)
   dir = cache & "/c/" & name
-  result = writeProgram(wholePath(cache), name, getEnv("CC", "cc"), sources)
+  result = prepareCache(cache)
+  if result.len == 0: result = writeProgram(wholePath(cache), name, getEnv("CC", "cc"), sources)
 
 proc prepareNim(target: string; s: Settings; dir: var string): string =
   ## Compiles a program in Nim 2 to C and makes the folder for it. Returns "" or the error message.
   if not fileExists(target): return "no file " & target
   let name = splitFile(target).name
-  let cache = wholePath("nimcache/lengi/" & name & "-" & pathKey(target) & "-nim")
-  try: createDir(paths.path(cache))
-  except: return "cannot create the folder " & cache & " here, start lengi in a folder with write permission"
+  let folder = "nimcache/lengi/" & name & "-" & pathKey(target) & "-nim"
+  result = prepareCache(folder)
+  if result.len > 0: return
+  let cache = wholePath(folder)
+  let lock = lockFolder(cache)
+  defer: unlock lock
   let log = cache & "/compile.log"
   # `useMalloc` makes every request a block of its own. Without -f the list of the C files is not complete.
   let code = execShellCmd(quoteShell(s.nim) & " c -f --compileOnly --cc:gcc --lineDir:on --stackTrace:off --hints:off " &
@@ -1030,8 +1033,21 @@ proc knownReport(file: string): string =
       return if words.len > 0: words[0].strip(chars = {',', '.', ':', ';'}) else: ""
     if line.len > 0 and not line.startsWith("#"): return
 
+proc canCome(kind: string; opts: Options): bool =
+  ## False for a report that needs an option which is not given.
+  case kind
+  of "leak": opts.leaks
+  of "broken-hook": opts.hooks
+  of "broken-law": opts.laws
+  of "broken-contract": opts.contracts
+  of "changed-param": opts.exclusive
+  of "lost-update": opts.lostUpdates
+  of "step-limit": opts.maxSteps > 0'i64
+  of "panic": false       # only with inputs, and `lengi test` has none
+  else: true
+
 proc hasReport(errors, kind: string): bool =
-  for line in errors.splitLines():
+  for line in plain(errors).splitLines():
     if line.startsWith("lengi: error: " & kind & ":") or line.startsWith("{\"kind\":\"" & kind & "\""): return true
   result = false
 
@@ -1089,7 +1105,7 @@ proc runTests(folder: string; settings: Settings): int =
   if unreadable.len > 0: return complain(unreadable)
   var s = settings
   if s.opts.style.color == AutoColor: s.opts.style.color = if useColor(AutoColor): AlwaysColor else: NoColor
-  openNull 0'i32, 0'i32
+  if not openNull(0'i32, 0'i32): return complain("cannot open /dev/null")
   s.linesElsewhere = s.opts.coverage != NoLines
   var costs = default(Costs)
   var madeWith = ""
@@ -1114,9 +1130,7 @@ proc runTests(folder: string; settings: Settings): int =
     let stop = passedStop()
     if stop != 0'i32: ending = Ending(code: 128 + int(stop), finding: NothingFound)
     var expected = knownReport(file)
-    if expected == "leak" and not s.opts.leaks or expected == "broken-hook" and not s.opts.hooks or
-        expected == "broken-law" and not s.opts.laws or expected == "broken-contract" and not s.opts.contracts:
-      expected = ""
+    if not canCome(expected, s.opts): expected = ""
     let isKnown = expected.len > 0 and hasReport(errorsOf(c), expected)
     let isGone = expected.len > 0 and not isKnown and ending.finding != UnsupportedFound
     var status = "ok"
@@ -1192,7 +1206,8 @@ proc main(): int =
     let a = paramStr(i)
     if a.startsWith("-") and (testing or targets.len == 0):
       if not parseOption(a, s): return complain("cannot use the option " & a & ", see lengi --help")
-      if not isForWholeRun(a): s.opts.restart.options.add a
+      if a == "--weak-contracts": s.opts.restart.options.add "--contracts"     # one run and not another search
+      elif not isForWholeRun(a): s.opts.restart.options.add a
     elif a == "test" and targets.len == 0 and not (testing or s.fuzzing): testing = true
     elif a == "nim" and targets.len == 0 and not s.isNim: s.isNim = true
     elif a == "fuzz" and targets.len == 0 and not (testing or s.fuzzing): s.fuzzing = true

@@ -1,0 +1,7 @@
+lengi: error: misaligned: 8-byte write at offset 4 of heap block of 32 bytes needs alignment 8
+  at tests/bad/misaligned_write.nim(7, 3) in main
+    inlined from std/system.nim
+  called from tests/bad/misaligned_write.nim(11, 1) in the top level of misaligned_write.nim
+  allocated at tests/bad/misaligned_write.nim(5, 21)
+  see its history with --track:4
+  help: a value of this type must start at a multiple of its alignment. Use copyMem to read it from a byte buffer.

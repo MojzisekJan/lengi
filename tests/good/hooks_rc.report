@@ -1,0 +1,2 @@
+lengi: tested the hooks of 1 type with 3 values
+lengi: the hooks of Rc were not tested completely: no =wasMoved that can be called was found

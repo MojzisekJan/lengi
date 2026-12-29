@@ -1,0 +1,6 @@
+lengi: error: write-to-const: 8-byte write to read-only global of 4096 bytes
+  at tests/bad/const_mapping.nim(7, 3) in main
+    inlined from std/system.nim
+  called from tests/bad/const_mapping.nim(9, 1) in the top level of const_mapping.nim
+  allocated at tests/bad/const_mapping.nim(6, 25)
+  help: constants and string literals are read-only. Copy the value to a variable first.

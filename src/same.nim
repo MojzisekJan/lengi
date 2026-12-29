@@ -131,7 +131,7 @@ proc kindOf(s: Side): string =
   const Mark = "lengi: error: "
   result = ""
   if s.result.verdict != Failing: return
-  for line in s.err.splitLines():
+  for line in plain(s.err).splitLines():
     let at = line.find(Mark)
     if at >= 0:
       let rest = line.substr(at + Mark.len)

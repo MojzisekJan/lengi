@@ -1,0 +1,6 @@
+lengi: error: misaligned: 8-byte read at offset 10 of heap block of 64 bytes needs alignment 8
+  at tests/bad/misaligned_field.nim(11, 12) in main
+  called from tests/bad/misaligned_field.nim(14, 1) in the top level of misaligned_field.nim
+  allocated at tests/bad/misaligned_field.nim(9, 21)
+  see its history with --track:4
+  help: a value of this type must start at a multiple of its alignment. Use copyMem to read it from a byte buffer.

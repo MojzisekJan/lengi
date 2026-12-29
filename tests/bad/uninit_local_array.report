@@ -1,0 +1,6 @@
+lengi: error: uninit-use: a comparison uses an uninitialised value
+  at tests/bad/uninit_local_array.nim(12, 8) in main
+    inlined from std/system/comparisons.nim
+  called from tests/bad/uninit_local_array.nim(16, 1) in the top level of uninit_local_array.nim
+  the unset bytes come from variable buf at tests/bad/uninit_local_array.nim(5, 11)
+  help: alloc and {.noinit.} variables start without a value. Set every byte before it is read, or use alloc0.

@@ -1,0 +1,7 @@
+lengi: error: data-race: read of 8 bytes of global hits of 8 bytes races with the atomic write by thread 1
+  at tests/bad/race_mixed.nim(17, 8) in main
+  called from tests/bad/race_mixed.nim(20, 6) in the top level of race_mixed.nim
+  the atomic write by thread 1 was at tests/bad/race_mixed.nim(11, 29)
+  allocated at tests/bad/race_mixed.nim(7, 3)
+  this run had --seed:0
+  help: protect the variable with a lock, make both accesses atomic, or join the thread first.

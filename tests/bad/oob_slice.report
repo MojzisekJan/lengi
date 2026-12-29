@@ -1,0 +1,7 @@
+lengi: error: out-of-bounds: 8-byte read at offset 32 of heap block of 32 bytes
+  at tests/bad/oob_slice.nim(7, 23)
+  called from tests/bad/oob_slice.nim(13, 8) in main
+  called from tests/bad/oob_slice.nim(16, 1) in the top level of oob_slice.nim
+  allocated at tests/bad/oob_slice.nim(10, 41)
+  see its history with --track:4
+  help: check the index and the size that was allocated. Raw pointers and slices of them have no bounds checks.

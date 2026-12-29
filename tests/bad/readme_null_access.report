@@ -1,0 +1,4 @@
+lengi: error: null-access: 8-byte read through a nil pointer
+  at tests/bad/readme_null_access.nim(4, 6) in the top level of readme_null_access.nim
+  see who wrote the value with --track:p
+  help: the pointer is nil. Was it ever set, or did a call that returns nil on failure go unchecked?

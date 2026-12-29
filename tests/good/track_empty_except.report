@@ -1,0 +1,3 @@
+lengi: block 1 allocated at std/syncio.nim in the top level of syncio.nim
+lengi: block 1 was not freed, it is kept by
+  global stdin of 8 bytes

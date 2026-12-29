@@ -1,0 +1,5 @@
+lengi: error: uninit-use: arithmetic uses an uninitialised value
+  at tests/bad/origin_variable.nim(16, 21) in main
+  called from tests/bad/origin_variable.nim(19, 1) in the top level of origin_variable.nim
+  the unset bytes come from variable port at tests/bad/origin_variable.nim(10, 12)
+  help: alloc and {.noinit.} variables start without a value. Set every byte before it is read, or use alloc0.

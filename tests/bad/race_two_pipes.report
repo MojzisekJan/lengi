@@ -1,0 +1,7 @@
+lengi: error: data-race: write of 8 bytes of global shared of 8 bytes races with the write by thread 1
+  at tests/bad/race_two_pipes.nim(30, 10) in main
+  called from tests/bad/race_two_pipes.nim(34, 6) in the top level of race_two_pipes.nim
+  the write by thread 1 was at tests/bad/race_two_pipes.nim(19, 10)
+  allocated at tests/bad/race_two_pipes.nim(14, 3)
+  this run had --seed:0
+  help: protect the variable with a lock, make both accesses atomic, or join the thread first.

@@ -1,0 +1,7 @@
+lengi: error: invalid-value: 1-byte read gives 9, which is not a value of State
+  at tests/bad/writer_enum.nim(19, 11) in main
+  called from tests/bad/writer_enum.nim(25, 1) in the top level of writer_enum.nim
+  allocated at tests/bad/writer_enum.nim(14, 27)
+  see who wrote the value with --track:4+4
+  see its history with --track:4
+  help: the memory does not hold a value of this type. Look for a cast, a copyMem or a C function that wrote it, or a pointer cast to the wrong type.

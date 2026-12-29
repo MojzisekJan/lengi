@@ -1,0 +1,4 @@
+lengi: error: div-by-zero: division by zero in the C function div
+  at tests/bad/c_div_zero.nim(11, 8) in main
+  called from tests/bad/c_div_zero.nim(13, 1) in the top level of c_div_zero.nim
+  help: test the divisor before the division. C does not define the result, and x86 processors stop the program.

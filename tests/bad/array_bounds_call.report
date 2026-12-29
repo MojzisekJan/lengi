@@ -1,0 +1,6 @@
+lengi: error: out-of-bounds: 8-byte read at offset 32 of array a of 32 bytes in variable t of 40 bytes
+  at tests/bad/array_bounds_call.nim(9, 3)
+  called from tests/bad/array_bounds_call.nim(13, 8) in main
+  called from tests/bad/array_bounds_call.nim(14, 1) in the top level of array_bounds_call.nim
+  allocated at tests/bad/array_bounds_call.nim(12, 7)
+  help: check the index and the size that was allocated. Raw pointers and slices of them have no bounds checks.

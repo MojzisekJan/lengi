@@ -1,0 +1,4 @@
+lengi: error: out-of-bounds: 8-byte write at offset 32 of variable a of 32 bytes
+  at pointer_steps.nim(10, 1) in main
+  allocated at pointer_steps.nim(4, 1)
+  help: check the index and the size that was allocated. Raw pointers and slices of them have no bounds checks.

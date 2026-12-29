@@ -1,0 +1,4 @@
+lengi: error: bad-conversion: conversion of -1.0 to an unsigned integer of 8 bits, which cannot hold it
+  at tests/bad/conversion_negative.nim(9, 16) in the top level of conversion_negative.nim
+  see who wrote the value with --track:4+8
+  help: C does not define the result, and processors give different ones. Test the range before the conversion, NaN is outside of every range.

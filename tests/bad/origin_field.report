@@ -1,0 +1,5 @@
+lengi: error: uninit-use: arithmetic uses an uninitialised value
+  at tests/bad/origin_field.nim(18, 51) in main
+  called from tests/bad/origin_field.nim(26, 1) in the top level of origin_field.nim
+  the unset bytes come from the value created at tests/bad/origin_field.nim(16, 27)
+  help: alloc and {.noinit.} variables start without a value. Set every byte before it is read, or use alloc0.

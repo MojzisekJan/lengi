@@ -602,9 +602,11 @@ proc countContents*(m: var Memory; id: AllocId) =
   begin m.copies, id, int32(m.infos[int(id)].site)
   entry(m, id).tracked = true
 
+const LastNumber = int(high(int32))   ## of a heap block. All later ones share it.
+
 proc countBlock(m: var Memory; id: AllocId) {.inline.} =
   inc m.heapBlocks
-  m.infos[int(id)].number = int32(m.heapBlocks)
+  m.infos[int(id)].number = int32(min(m.heapBlocks, LastNumber))
   if m.heapBlocks >= m.notable: noteBlock m, id
 
 proc allocate*(m: var Memory; size: int; align: int; class: AllocClass; site: Site): Pointer =
@@ -1606,6 +1608,11 @@ proc allocationSite*(m: Memory; id: AllocId): Site =
 proc blockNumber*(m: Memory; id: AllocId): int =
   ## For `--track`, 0 if it is no heap block.
   if known(m, id): int(m.infos[int(id)].number) else: 0
+
+proc ownNumber*(m: Memory; id: AllocId): int =
+  ## The same, and 0 as well for a block that shares its number with others.
+  result = blockNumber(m, id)
+  if result == LastNumber: result = 0
 
 proc isAlive*(m: Memory; id: AllocId): bool =
   int(id) > 0 and int(id) < m.allocs.len and m.allocs[int(id)].live

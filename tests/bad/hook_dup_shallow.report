@@ -1,0 +1,11 @@
+lengi: error: broken-hook: double-free: release of released heap block of 32 bytes
+  at tests/bad/hook_dup_shallow.nim(11, 18) in =destroy
+  the test ran a = =dup(x), =destroy(a), =destroy(x)
+  x is the value that the program destroys at tests/bad/hook_dup_shallow.nim(42, 5)
+  allocated at tests/bad/hook_dup_shallow.nim(31, 68)
+  called from tests/bad/hook_dup_shallow.nim(40, 7)
+  called from tests/bad/hook_dup_shallow.nim(46, 1)
+  freed at tests/bad/hook_dup_shallow.nim(11, 18)
+  called from tests/bad/hook_dup_shallow.nim(10, 1)
+  called from tests/bad/hook_dup_shallow.nim(42, 5)
+  help: after =wasMoved(x), =destroy(x) must do nothing, and all other hooks must still work with x. A value and its copy must be independent: each is destroyed once, in any order. =copy(x, x) must keep the value.

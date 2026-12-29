@@ -1,0 +1,4 @@
+lengi: error: leak: heap block of 78 bytes is not reachable and was not freed; 1 more leak of the same origin, 78 bytes in total
+  allocated at tests/bad/leak_thread_var.nim(9, 8)
+  see its history with --track:4
+  help: the thread variable line had this block when its thread ended, and Nimony does not destroy thread variables. Empty it or set it to nil before the thread ends.

@@ -1,0 +1,7 @@
+lengi: error: out-of-bounds: 1-byte write at offset 5 of heap block of 5 bytes
+  at tests/bad/oob_heap_write.nim(9, 10) in main
+    inlined from std/system.nim
+  called from tests/bad/oob_heap_write.nim(13, 1) in the top level of oob_heap_write.nim
+  allocated at tests/bad/oob_heap_write.nim(6, 42)
+  see its history with --track:4
+  help: check the index and the size that was allocated. Raw pointers and slices of them have no bounds checks.

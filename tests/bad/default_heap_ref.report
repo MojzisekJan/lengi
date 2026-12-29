@@ -1,0 +1,10 @@
+lengi: error: use-after-free: 8-byte read of released heap block of 24 bytes
+  at std/system/atomicarc.nim in arcInc
+  called from tests/bad/default_heap_ref.nim(16, 16) in main
+  called from tests/bad/default_heap_ref.nim(19, 1) in the top level of default_heap_ref.nim
+  allocated at tests/bad/default_heap_ref.nim(11, 18)
+  called from tests/bad/default_heap_ref.nim(15, 7)
+  freed at tests/bad/default_heap_ref.nim(6, 8)
+  called from tests/bad/default_heap_ref.nim(15, 7)
+  see its history with --track:4
+  help: a reference was released that was not counted, for example by `GC_unref`, a wrong hook or a copy of the bits, or a {.cursor.} field or variable was used after the last counted reference was gone. The history shows each change of the count.

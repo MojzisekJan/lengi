@@ -1,0 +1,6 @@
+lengi: error: leak: heap block of 16 bytes is not reachable and was not freed
+  allocated at tests/bad/leak_block.nim(9, 29)
+  called from tests/bad/leak_block.nim(14, 8)
+  called from tests/bad/leak_block.nim(16, 1)
+  see its history with --track:4
+  help: the program cannot reach this block any more. Free it on every way out, or let a ref, seq or =destroy hook own it.

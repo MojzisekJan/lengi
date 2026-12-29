@@ -1,0 +1,7 @@
+lengi: error: out-of-bounds: 8-byte write at offset 24 of variable a of 24 bytes
+  at tests/bad/oob_stack_write.nim(6, 7)
+    inlined from std/system.nim
+  called from tests/bad/oob_stack_write.nim(10, 3) in main
+  called from tests/bad/oob_stack_write.nim(13, 1) in the top level of oob_stack_write.nim
+  allocated at tests/bad/oob_stack_write.nim(9, 7)
+  help: check the index and the size that was allocated. Raw pointers and slices of them have no bounds checks.

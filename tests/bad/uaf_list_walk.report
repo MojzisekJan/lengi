@@ -1,0 +1,8 @@
+lengi: error: use-after-free: 8-byte read of released heap block of 16 bytes
+  at tests/bad/uaf_list_walk.nim(19, 16) in main
+  called from tests/bad/uaf_list_walk.nim(22, 1) in the top level of uaf_list_walk.nim
+  allocated at tests/bad/uaf_list_walk.nim(9, 27)
+  called from tests/bad/uaf_list_walk.nim(14, 7)
+  freed at tests/bad/uaf_list_walk.nim(18, 5)
+  see its history with --track:6
+  help: a raw pointer does not keep its target alive. A seq or string may move to a new block when it grows, so take the address again after that, or keep an index.

@@ -1,0 +1,7 @@
+lengi: error: double-free: release of released heap block of 16 bytes
+  at tests/bad/double_free_realloc.nim(9, 3) in main
+  called from tests/bad/double_free_realloc.nim(11, 1) in the top level of double_free_realloc.nim
+  allocated at tests/bad/double_free_realloc.nim(5, 11)
+  freed at tests/bad/double_free_realloc.nim(6, 11)
+  see its history with --track:4
+  help: the block was already freed at the place shown above. If two objects own it, their type probably has a =destroy hook but no =copy or =wasMoved hook.

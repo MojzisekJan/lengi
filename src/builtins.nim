@@ -67,6 +67,19 @@ proc update(m: Machine; op: IntrinsicOp; a: Regs; width: int; dest: var Scalar):
   result = storeAny(m, toPointer(a[0]), width, now)
   dest = if op in {AtomicAddFetchOp, AtomicSubFetchOp}: now else: old
 
+proc orderError(order: Scalar; isLoad: bool): Failure =
+  ## C and C++ define no store that acquires and no load that releases.
+  const
+    Consume = 1
+    Acquire = 2
+    Release = 3
+    AcqRel = 4
+  let x = int(order.bits and 0xff'u64)
+  result = ok()
+  if isLoad and x in Release .. AcqRel: result = failure(BadCall, "an atomic load with a memory order that releases")
+  elif not isLoad and (x in Consume .. Acquire or x == AcqRel):
+    result = failure(BadCall, "an atomic store with a memory order that acquires")
+
 proc callIntrinsic*(m: Machine; op: IntrinsicOp; a: Regs; n, width: int; dest: var Scalar): Failure =
   for i in 0 ..< n:
     if not a[i].init and not (i == 1 and op in {AtomicStoreOp, AtomicExchangeOp}):
@@ -77,9 +90,15 @@ proc callIntrinsic*(m: Machine; op: IntrinsicOp; a: Regs; n, width: int; dest: v
   of CtzOp, ClzOp, PopcountOp, BswapOp: dest = bitOperation(op, a[0].bits, width)
   of SqrtOp, FloorOp, CeilOp, TruncOp, RoundOp: dest = floatIntrinsic(op, a[0], width)
   of AtomicThreadFenceOp, AtomicSignalFenceOp, CpuRelaxOp: discard
-  of AtomicLoadOp: result = loadNoted(m.mem, toPointer(a[0]), width, width, dest)
-  of AtomicStoreOp: result = storeAny(m, toPointer(a[0]), width, a[1])
-  of AtomicClearOp: result = storeScalar(m.mem, toPointer(a[0]), 1, 1, number(0))
+  of AtomicLoadOp:
+    if n > 1: result = orderError(a[1], true)
+    if not result.failed: result = loadNoted(m.mem, toPointer(a[0]), width, width, dest)
+  of AtomicStoreOp:
+    if n > 2: result = orderError(a[2], false)
+    if not result.failed: result = storeAny(m, toPointer(a[0]), width, a[1])
+  of AtomicClearOp:
+    if n > 1: result = orderError(a[1], false)
+    if not result.failed: result = storeScalar(m.mem, toPointer(a[0]), 1, 1, number(0))
   of AtomicTestAndSetOp:
     result = loadScalar(m.mem, toPointer(a[0]), 1, 1, dest)
     if not result.failed: result = storeScalar(m.mem, toPointer(a[0]), 1, 1, number(1))

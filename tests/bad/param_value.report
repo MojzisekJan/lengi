@@ -1,0 +1,7 @@
+lengi: error: changed-param: parameter old is read after its value has changed, and it is not var
+  at tests/bad/param_value.nim(18, 11) in play
+  called from tests/bad/param_value.nim(21, 1) in the top level of param_value.nim
+  the other write was at tests/bad/param_value.nim(14, 48)
+  in the call at tests/bad/param_value.nim(17, 3)
+  allocated at tests/bad/param_value.nim(20, 16)
+  help: a `var` parameter needs its location for itself until the call ends, and any other parameter keeps its value. Copy the value to a variable and pass that, or make the change through the parameter.

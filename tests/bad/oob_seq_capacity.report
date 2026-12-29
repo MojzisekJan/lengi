@@ -1,0 +1,7 @@
+lengi: error: out-of-bounds: 8-byte write at offset 24 of heap block of 24 bytes
+  at tests/bad/oob_seq_capacity.nim(8, 5) in main
+    inlined from std/system.nim
+  called from tests/bad/oob_seq_capacity.nim(11, 1) in the top level of oob_seq_capacity.nim
+  allocated at tests/bad/oob_seq_capacity.nim(5, 7)
+  see its history with --track:4
+  help: check the index and the size that was allocated. Raw pointers and slices of them have no bounds checks.

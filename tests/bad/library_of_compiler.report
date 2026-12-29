@@ -1,0 +1,6 @@
+lengi: error: uninit-use: a comparison uses an uninitialised value
+  at std/json.nim in getStr
+  called from tests/bad/library_of_compiler.nim(10, 8) in main
+  called from tests/bad/library_of_compiler.nim(12, 1) in the top level of library_of_compiler.nim
+  the unset bytes come from the heap block allocated at tests/bad/library_of_compiler.nim(6, 11)
+  help: alloc and {.noinit.} variables start without a value. Set every byte before it is read, or use alloc0.

@@ -28,9 +28,16 @@ type
     all: seq[uint64]           ## and the read-write locks, `ReadOnly` higher if it holds them for reading
     clock: Clock
 
+  Group = object
+    ## The requests of threads that held the same lock, the oldest first.
+    requests: seq[Request]
+    wanted: Table[uint64, seq[int]]   ## where they are in `requests`, by the lock they wait for
+
   LockGraph* = object
     held: seq[seq[HeldLock]]   ## by thread, in the order they were taken
-    requests: seq[Request]
+    groups: seq[Group]
+    groupOf: Table[uint64, int]
+    wanted: HashSet[uint64]    ## the locks of all requests
     clocks: seq[Clock]         ## of the threads, without the order that locks make
     released: Table[uint64, Clock]   ## by the address of an atomic variable
     takes: int
@@ -38,9 +45,11 @@ type
 
 const ReadOnly* = 1'u64
 
+proc newGroup(): Group = Group(requests: @[], wanted: initTable[uint64, seq[int]]())
+
 proc initLockGraph*(): LockGraph =
-  LockGraph(held: @[newSeq[HeldLock](0)], requests: @[], clocks: @[@[1'u32]], released: initTable[uint64, Clock](),
-            takes: 0, locks: initHashSet[uint64]())
+  LockGraph(held: @[newSeq[HeldLock](0)], groups: @[], groupOf: initTable[uint64, int](), wanted: initHashSet[uint64](),
+            clocks: @[@[1'u32]], released: initTable[uint64, Clock](), takes: 0, locks: initHashSet[uint64]())
 
 proc addThread*(o: var LockGraph; parent: int) =
   ## The new thread has the next number.
@@ -55,8 +64,11 @@ proc addThread*(o: var LockGraph; parent: int) =
 proc joined*(o: var LockGraph; me, other: int; alone: bool) =
   let c = o.clocks[other]
   join o.clocks[me], c
+  o.clocks[other] = @[]        # each clock is as long as the number of threads before it
   if alone:
-    o.requests = @[]
+    o.groups = @[]
+    o.groupOf = initTable[uint64, int]()
+    o.wanted = initHashSet[uint64]()
     o.released = initTable[uint64, Clock]()
 
 proc isPartOfLock(o: LockGraph; address: uint64): bool =
@@ -76,6 +88,11 @@ proc acquire*(o: var LockGraph; me: int; address: uint64) =
   let c = o.released.getOrDefault(address, newSeq[uint32](0))
   join o.clocks[me], c
 
+proc forget*(o: var LockGraph; address: uint64) =
+  ## The 8 bytes there are gone, and no other variable gets their address.
+  if o.released.len == 0: return
+  for k in 0'u64 .. 7'u64: o.released.del address + k
+
 proc orders(a, b: Request): bool =
   ## Whatever thread `a` did before its request, thread `b` had seen the request.
   a.clock[a.thread] <= seen(b.clock, a.thread)
@@ -93,12 +110,13 @@ proc closes(o: LockGraph; path: var seq[Request]): bool =
   let last = path[path.len-1]
   if last.wanted.lock.address == path[0].held.lock.address: return true
   result = false
-  for r in o.requests:
-    if r.held.lock.address != last.wanted.lock.address: continue
+  let at = o.groupOf.getOrDefault(last.wanted.lock.address, -1)
+  if at < 0: return
+  for i in 0 ..< o.groups[at].requests.len:
     var fits = true
-    for p in path: fits = fits and canMeet(p, r)
+    for p in path: fits = fits and canMeet(p, o.groups[at].requests[i])
     if fits:
-      path.add r
+      path.add o.groups[at].requests[i]
       if closes(o, path): return true
       discard path.pop()
 
@@ -106,18 +124,34 @@ proc sameRequest(a, b: Request): bool =
   a.thread == b.thread and a.held.lock.address == b.held.lock.address and
     a.wanted.lock.address == b.wanted.lock.address and a.all == b.all
 
-proc remember(o: var LockGraph; r: Request) =
+proc add(g: var Group; r: Request) =
   ## Of equal ones the newest is enough.
-  for i in 0 ..< o.requests.len:
-    if sameRequest(o.requests[i], r):
-      o.requests[i] = r
+  let lock = r.wanted.lock.address
+  var places = g.wanted.getOrDefault(lock, newSeq[int](0))
+  for i in places:
+    if sameRequest(g.requests[i], r):
+      g.requests[i] = r
       return
-  o.requests.add r
+  places.add g.requests.len
+  g.wanted[lock] = places
+  g.requests.add r
+
+proc remember(o: var LockGraph; r: Request) =
+  let lock = r.held.lock.address
+  var at = o.groupOf.getOrDefault(lock, -1)
+  if at < 0:
+    at = o.groups.len
+    o.groups.add newGroup()
+    o.groupOf[lock] = at
+  add o.groups[at], r
+  o.wanted.incl r.wanted.lock.address
 
 proc isHeld*(o: LockGraph; me: int; address: uint64): bool =
   result = false
   for h in o.held[me]:
     if h.lock.address == address: return true
+
+proc holdsAny*(o: LockGraph; me: int): bool {.inline.} = o.held[me].len > 0
 
 proc request*(o: var LockGraph; me: int; lock: Pointer; site: Site; threaded: bool;
               guards: seq[uint64]): seq[Request] =
@@ -165,8 +199,15 @@ proc locksOf*(o: LockGraph; thread: int): seq[HeldLock] = o.held[thread]
 
 proc destroyed*(o: var LockGraph; address: uint64) =
   ## Another lock may get this address.
-  for i in countdown(o.requests.len - 1, 0):
-    if o.requests[i].held.lock.address == address or o.requests[i].wanted.lock.address == address:
-      o.requests.delete i
+  let own = o.groupOf.getOrDefault(address, -1)
+  if own >= 0: o.groups[own] = newGroup()
+  if o.wanted.contains(address):
+    o.wanted.excl address
+    for i in 0 ..< o.groups.len:
+      if not o.groups[i].wanted.hasKey(address): continue
+      var left = newGroup()
+      for r in o.groups[i].requests:
+        if r.wanted.lock.address != address: add left, r
+      o.groups[i] = left
   for thread in 0 ..< o.held.len:
     while drop(o, thread, address): discard

@@ -1,0 +1,4 @@
+lengi: error: unsupported: emit
+  at tests/bad/unsupported_emit.nim(6, 11) in main
+  called from tests/bad/unsupported_emit.nim(9, 1) in the top level of unsupported_emit.nim
+  help: this is a limit of lengi and says nothing about your program. Other code for lengi can be chosen with `when defined(lengi)`. See the limits in doc/guide.md.

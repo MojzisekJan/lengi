@@ -103,27 +103,43 @@ proc pointee(c: var Lower; n: Cursor): Val =
   result = memVal(inReg(c, p), 0'i64, e, e.align)
   c.isEnd = true
 
-proc index*(c: var Lower; n: Cursor; onlyAddress: bool): Val =
+proc hasDistance(index, size: int64): bool =
+  ## The element is not beyond all addresses. `OpIndex` reports the others.
+  result = true
+  {.keepOverflowFlag.}:
+    discard index * size
+    if overflowFlag(): result = false
+
+type
+  IndexUse* = enum
+    Accessed, AddressTaken,
+    BecomesPointer   ## in a cast to a pointer: an element that is an array gives its address, any other its value
+
+proc index*(c: var Lower; n: Cursor; use: IndexUse): Val =
   ## (at Array I) and (pat Pointer I). The address of the element after the last one is legal.
   var base = if n.exprKind == AtC: place(c, sub(n)) else: expr(c, sub(n))
   if isBad(base): return base
   let e = elemTy(c, base.ty)
   if e.kind == TBad: return unknownType(c, "index into an unknown type", e)
   var len = -1
-  if base.ty.kind == TPtr: base = memVal(inReg(c, load(c, base)), 0'i64, base.ty, e.align)
+  if base.ty.kind == TPtr:
+    let fromArray = unpar(sub(n)).exprKind == CastC and c.arrayAlign > 0'i32   # how C files write an array of length 1
+    let align = if fromArray: c.arrayAlign else: e.align
+    base = memVal(inReg(c, load(c, base)), 0'i64, base.ty, align)
   elif base.ty.kind == TAgg: len = arrayLen(c.m.layout, base.ty.cur)
   let align = min(e.align, base.align)
   let i = expr(c, second(n))
   at c, n
   c.isEnd = n.exprKind == PatC
   if isBad(i): return i
-  if i.kind == VImm and (len < 0 or (i.imm >= 0'i64 and i.imm < int64(len))):
-    return memVal(base.reg, base.imm + i.imm * int64(e.size), e, align)
+  if i.kind == VImm and (if len < 0: hasDistance(i.imm, e.size) else: i.imm >= 0'i64 and i.imm < int64(len)):
+    return memVal(base.reg, base.imm + i.imm * e.size, e, align)
   let r = inReg(c, i)
   if len > 1:
+    let onlyAddress = use == AddressTaken or use == BecomesPointer and arrayLen(c.m.layout, e.cur) >= 0
     emit c, instr(OpBound, 0'i32, r, 0'i32, int64(len), uint8(ord(onlyAddress)))
   let a = tmp(c)
-  emit c, OpIndex, a, base.reg, r, int64(e.size)
+  emit c, OpIndex, a, base.reg, r, e.size
   result = memVal(a, base.imm, e, align)
 
 proc isChunk(c: Lower; t: Cursor): bool =
@@ -190,8 +206,8 @@ proc withBounds(c: var Lower; v, obj: Val; depth: int; f: FieldInfo): Val =
   var isLast = false
   if not arrayBounds(c.m.layout, obj.ty.cur, depth, f, first, last, isLast): return
   let site = newSite(c.m.mem, symName(c.m.prog, f.sym), noPos())
-  c.m.arrays.add ArrayField(before: int32(f.offset - first), size: int32(last - first),
-                            rest: obj.ty.size - int32(first), isLast: isLast and c.isEnd, site: site)
+  c.m.arrays.add ArrayField(before: int64(f.offset - first), size: int64(last - first),
+                            rest: obj.ty.size - int64(first), isLast: isLast and c.isEnd, site: site)
   result.reg = tmp(c)
   result.imm = 0'i64
   emit c, OpArray, result.reg, v.reg, int32(c.m.arrays.len - 1), v.imm
@@ -217,7 +233,7 @@ proc field*(c: var Lower; n: Cursor): Val =
   let t = tyOf(c.m, info.typ)
   if t.kind == TBad: return unknownType(c, "type of field " & symName(c.m.prog, f), t)
   if obj.kind != VMem: return unsupported(c, "field of a value that is not in memory")
-  if info.bitWidth > 0: result = bitsVal(obj.reg, obj.imm, t, info)
+  if info.bitWidth > 0: result = bitsVal(obj, t, info)
   else: result = fieldPlace(obj, t, int64(info.offset))
   if levels > 0 and isArray(c, info.typ, levels): result = withBounds(c, result, obj, depth, info)
   if c.isEnd and c.m.mem.parts.on:
@@ -229,7 +245,7 @@ proc place*(c: var Lower; n: Cursor): Val =
   at c, n
   case n.exprKind
   of DerefC: result = pointee(c, sub(n))
-  of AtC, PatC: result = index(c, n, false)
+  of AtC, PatC: result = index(c, n, Accessed)
   of DotC: result = field(c, n)
   of ParC: result = place(c, sub(n))
   of BaseobjC:
@@ -257,7 +273,7 @@ proc addressOf(c: var Lower; n: Cursor; want: int32): Val =
   if isProcSymbol(c, x): return symbol(c, x)
   at c, x
   seekArray c, x, false
-  let v = if x.exprKind in {AtC, PatC}: index(c, x, true) else: place(c, x)
+  let v = if x.exprKind in {AtC, PatC}: index(c, x, AddressTaken) else: place(c, x)
   if isBad(v): return v
   if v.kind != VMem or cursorIsNil(v.ty.cur): return unsupported(c, "address of a value")
   let t = tyOf(c.m, pointerTo(c.m.layout, v.ty.cur))
@@ -283,14 +299,15 @@ proc withoutBounds(c: var Lower; r: int32): int32 =
   emit c, OpObject, result, r, 0'i32, high(int64)
 
 proc pointerArith(c: var Lower; n: Cursor; a, b: Val; t: Ty; want: int32): Val =
-  ## As in C the number counts elements, not bytes. A `void` has size 1 for GCC.
+  ## As in C the number counts elements, not bytes. A `void` has size 1 for GCC, an empty struct has size 0.
   let base = if a.ty.kind == TPtr: a else: b
   let e = elemTy(c, base.ty)
   if e.kind in {TBad, TFlex} or n.exprKind == SubC and a.ty.kind != TPtr:
     return unsupported(c, "arithmetic on this pointer")
-  let size = max(int64(e.size), 1'i64)
+  let size = if e.kind == TVoid: 1'i64 else: e.size
   if a.ty.kind == TPtr and b.ty.kind == TPtr:
     if n.exprKind == AddC: return unsupported(c, "sum of two pointers")
+    if size == 0'i64: return unsupported(c, "difference of two pointers to a type of size 0")
     let x = withoutBounds(c, inReg(c, a))
     let y = withoutBounds(c, inReg(c, b))
     result = regVal(tmp(c), plain(TInt, 8))
@@ -300,7 +317,7 @@ proc pointerArith(c: var Lower; n: Cursor; a, b: Val; t: Ty; want: int32): Val =
     let i = convert(c, (if a.ty.kind == TPtr: b else: a), plain(TInt, 8))
     let p = inReg(c, base)
     let step = if n.exprKind == SubC: -size else: size
-    if i.kind == VImm:
+    if i.kind == VImm and hasDistance(i.imm, step):
       result = regVal(tmp(c), base.ty)
       emit c, OpLea, result.reg, p, 0'i32, i.imm * step
     else:
@@ -422,7 +439,7 @@ proc arith(c: var Lower; n: Cursor; signedOp: Op; want: int32): Val =
   let x = convert(c, a, ct)
   let y = convert(c, b, (if isShift: promote(b.ty) else: ct))
   result = emitIntegerOp(c, op, x, y, ct, want)
-  if op in {OpAdd, OpSub, OpMul, OpShl, OpDivS} and ct.size < 8'i32:   # the smallest integer div -1 wraps too
+  if op in {OpAdd, OpSub, OpMul, OpShl, OpDivS} and ct.size < 8'i64:   # the smallest integer div -1 wraps too
     if t.kind in {TInt, TUInt} and t.size <= ct.size: result.ty = t
     wrap c, result.reg, result.ty
   result = convert(c, result, t, want)
@@ -746,7 +763,7 @@ proc blockOp(c: var Lower; op: IntrinsicOp; args: Cursor; want: int32): Val =
     src = location(c, a, other)
     skip a
   let u64 = plain(TUInt, 8)
-  let size = if a.hasMore: convert(c, expr(c, a), u64) else: immVal(int64(ty.size), u64)
+  let size = if a.hasMore: convert(c, expr(c, a), u64) else: immVal(ty.size, u64)
   if isBad(size): return size
   result = none(voidTy())
   if size.kind == VImm and op == ZeroMemOp: emit c, OpZero, dest, 0'i32, 0'i32, size.imm
@@ -786,7 +803,7 @@ proc intrinsic*(c: var Lower; n: Cursor; want: int32): Val =
   if op in {ZeroMemOp, CopyMemOp, CmpMemOp}: return blockOp(c, op, args, want)
   let num = count(args)
   if problemWith(sig, num).len > 0: return unsupported(c, "instruction " & symName(c.m.prog, s))
-  var width = 0'i32
+  var width = 0'i64
   if sig.params.len > 0:
     let t = sig.params[0]
     width = if t.kind == TPtr: elemTy(c, t).size else: t.size
@@ -811,7 +828,7 @@ type
     value*: Cursor
 
 proc partPlace*(dest: Val; p: Part): Val =
-  if p.info.bitWidth > 0: bitsVal(dest.reg, dest.imm, p.ty, p.info)
+  if p.info.bitWidth > 0: bitsVal(dest, p.ty, p.info)
   else: fieldPlace(dest, p.ty, int64(p.info.offset))
 
 proc parts*(c: var Lower; n: Cursor; ty: Ty; dest: var seq[Part]; bytes: var int): bool =
@@ -845,7 +862,7 @@ proc buildObject(c: var Lower; dest: Val; n: Cursor) =
   if not parts(c, n, dest.ty, list, bytes):
     unsupported c, "object constructor"
     return
-  if bytes < int(dest.ty.size): emit c, OpZero, addressReg(c, dest), 0'i32, 0'i32, int64(dest.ty.size)
+  if bytes < int(dest.ty.size): emit c, OpZero, addressReg(c, dest), 0'i32, 0'i32, dest.ty.size
   for p in list:
     build c, partPlace(dest, p), p.value
 
@@ -856,13 +873,19 @@ proc buildArray(c: var Lower; dest: Val; n: Cursor) =
     return
   var k = sub(n)
   skip k
-  let len = count(k)
+  var len = 0      # without the gaps
+  var i = k
+  while i.hasMore:
+    if i.substructureKind != KvU: inc len
+    skip i
   if dest.ty.kind == TAgg and len * int(e.size) < int(dest.ty.size):
-    emit c, OpZero, addressReg(c, dest), 0'i32, 0'i32, int64(dest.ty.size)
+    emit c, OpZero, addressReg(c, dest), 0'i32, 0'i32, dest.ty.size
   var off = dest.imm
   while k.hasMore:
-    build c, memVal(dest.reg, off, e, min(e.align, dest.align)), k
-    off += int64(e.size)
+    if k.substructureKind == KvU: off += intVal(sub(k)) * e.size      # a gap, from ctoleng.nim
+    else:
+      build c, memVal(dest.reg, off, e, min(e.align, dest.align)), k
+      off += e.size
     skip k
 
 proc build*(c: var Lower; dest: Val; n: Cursor) =
@@ -883,7 +906,7 @@ proc build*(c: var Lower; dest: Val; n: Cursor) =
     emit c, OpCopy, a, src.reg, 0'i32, int64(s.len + 1)
   elif x.kind == StrLit and arrayLen(c.m.layout, dest.ty.cur) >= 0:     # an array of characters in a C file
     let s = strVal(x, c.m.prog.pool)
-    let size = int64(dest.ty.size)
+    let size = dest.ty.size
     let src = addrConst(c, stringAddress(c.m, s), plain(TPtr, 8))
     let a = addressReg(c, dest)
     if size > int64(s.len + 1): emit c, OpZero, a, 0'i32, 0'i32, size
@@ -966,7 +989,7 @@ proc toObject(c: var Lower; v: Val; old: Ty; want: int32): Val =
     let before = resolve(c.m.layout, elemType(c.m.layout, old.cur))
     if not cursorIsNil(before) and before.toUniqueId == resolve(c.m.layout, e.cur).toUniqueId: return
   result = regVal(target(c, want), v.ty)
-  emit c, OpObject, result.reg, v.reg, 0'i32, int64(e.size)
+  emit c, OpObject, result.reg, v.reg, 0'i32, e.size
 
 proc expr*(c: var Lower; n: Cursor; want = Anywhere): Val =
   ## The value of a scalar is in a register or a constant, that of an aggregate in memory.
@@ -1021,8 +1044,11 @@ proc expr*(c: var Lower; n: Cursor; want = Anywhere): Val =
     if t.kind == TBad: return unknownType(c, "conversion to an unknown type", t)
     let operand = pageOperand(c, n)
     if t.kind == TPtr: seekArray c, operand, true
-    let v = expr(c, operand, want)
+    let x = unpar(operand)
+    let v = if t.kind == TPtr and x.exprKind == AtC: load(c, index(c, x, BecomesPointer), want)
+            else: expr(c, operand, want)
     at c, n
+    c.arrayAlign = if v.kind == VMem and v.ty.kind == TAgg and t.kind == TPtr: v.align else: 0'i32
     result = toObject(c, convert(c, v, t, want), v.ty, want)
   of CallC: result = call(c, sub(n), none(voidTy()), want)
   of InstrC: result = intrinsic(c, n, want)

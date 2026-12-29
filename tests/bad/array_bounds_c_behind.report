@@ -1,0 +1,5 @@
+lengi: error: out-of-bounds: 2-byte read at offset 6 of array a of 6 bytes in variable p of 12 bytes
+  at tests/bad/c/array_bounds_c_behind.c(7, 10) in run
+  called from tests/bad/array_bounds_c_behind.nim(6, 6) in the top level of array_bounds_c_behind.nim
+  allocated at tests/bad/c/array_bounds_c_behind.c(4, 15)
+  help: check the index and the size that was allocated. Raw pointers and slices of them have no bounds checks.

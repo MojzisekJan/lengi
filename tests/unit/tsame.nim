@@ -48,6 +48,8 @@ lengi: input: "=x", saved as quits-2dac19d6.input
 check "an error in the new version", same("--runs:4000 " & pair("old.nim", "behind.nim")).substr(0, 106), """101
 lengi: old.nim ends with exit code 0, behind.nim ends with the report out-of-bounds
 lengi: error: out-o"""
+check "an error in colour", same("--runs:4000 --color:always " & pair("old.nim", "behind.nim")).splitLines()[1],
+  "lengi: old.nim ends with exit code 0, behind.nim ends with the report out-of-bounds"
 check "a given input is made shorter", same("--runs:1 " & pair("old.nim", "quits.nim"), "< " & Folder & "example"), """101
 lengi: old.nim ends with exit code 0, quits.nim ends with exit code 3
 lengi: input: "=x", saved as quits-2dac19d6.input
@@ -77,7 +79,9 @@ lengi: the outputs differ in line 1
   nim2/new.nim  "2"
 lengi: input: ",,", saved as new-2dac1cd6.input
 """
-else: echo "tsame: NIM is not set, no test of Nim 2"
+else:
+  echo "tsame: NIM is not set, no test of Nim 2"
+  if getEnv("LENGI_ALL_TESTS", "").len > 0: inc errors
 check "contracts", same("--contracts --runs:2000 " & pair("half_old.nim", "half_new.nim")).substr(0, 158),
   """101
 lengi: half_old.nim ends with exit code 0, half_new.nim ends with the report broken-contract

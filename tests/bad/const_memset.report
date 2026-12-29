@@ -1,0 +1,4 @@
+lengi: error: write-to-const: 4-byte write to read-only constant string literal of 10 bytes
+  at tests/bad/const_memset.nim(8, 11) in main
+  called from tests/bad/const_memset.nim(11, 1) in the top level of const_memset.nim
+  help: constants and string literals are read-only. Copy the value to a variable first.

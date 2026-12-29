@@ -1,0 +1,5 @@
+lengi: error: bad-call: __builtin_clz of 0 has no defined result
+  at tests/bad/clz_zero.nim(6, 21) in bitLength
+  called from tests/bad/clz_zero.nim(10, 8) in main
+  called from tests/bad/clz_zero.nim(12, 1) in the top level of clz_zero.nim
+  help: the called proc or C function does not allow this call. If it was made through a proc pointer, compare the types. For a C function, the manual lists the allowed arguments and the order of the calls.

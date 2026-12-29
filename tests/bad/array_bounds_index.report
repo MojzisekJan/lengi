@@ -1,0 +1,7 @@
+lengi: error: out-of-bounds: 4-byte write at offset 16 of array a of 16 bytes in heap block of 20 bytes
+  at tests/bad/array_bounds_index.nim(12, 5) in main
+    inlined from std/system.nim
+  called from tests/bad/array_bounds_index.nim(14, 1) in the top level of array_bounds_index.nim
+  allocated at tests/bad/array_bounds_index.nim(8, 23)
+  see its history with --track:1
+  help: check the index and the size that was allocated. Raw pointers and slices of them have no bounds checks.

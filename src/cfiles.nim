@@ -80,7 +80,8 @@ proc callFolder(folder, source: string): string =
     if fileExists(at & "/" & source): return at
 
 proc preprocessed(source: CSource; command, root, temporary: string; problem: var string): string =
-  var line = "LC_ALL=C " & command & source.options & " -E -O0 -D__NO_CTYPE -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0"   # macOS checks if it is not defined
+  # With `__BLOCKS__` the headers of macOS have declarations with `^`.
+  var line = "LC_ALL=C " & command & source.options & " -E -O0 -U__BLOCKS__ -D__NO_CTYPE -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0"   # macOS checks if it is not defined
   for m in Undefined: line.add " -U" & m
   for m in Plain: line.add " -D" & m
   line.add " -o " & quoteShell(temporary & ".i") & " " & quoteShell(source.path) & " > " &

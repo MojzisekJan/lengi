@@ -1,0 +1,6 @@
+lengi: error: uninit-use: a C function reads an uninitialised byte
+  at tests/bad/uninit_write_call.nim(11, 11) in main
+  called from tests/bad/uninit_write_call.nim(14, 1) in the top level of uninit_write_call.nim
+  allocated at tests/bad/uninit_write_call.nim(7, 42)
+  see its history with --track:4
+  help: alloc and {.noinit.} variables start without a value. Set every byte before it is read, or use alloc0.

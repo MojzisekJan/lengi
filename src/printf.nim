@@ -12,6 +12,11 @@ type
     bits: int              ## of an integer argument
     letter: char
 
+  Span* = object
+    ## Bytes that a call has read as text.
+    place*: Pointer
+    size*: int
+
   Arguments = object
     regs: Regs
     next, count: int
@@ -123,10 +128,16 @@ proc fetchWideText(m: Machine; p: Pointer; most: int; dest: var Buffer): Failure
 
 proc format*(m: Machine; format: Pointer; a: Regs; first, count: int; dest: var Buffer): Failure =
   ## `first` is the first argument behind the format, `count` the number of all.
+  var texts: seq[Span] = @[]
+  result = format(m, format, a, first, count, dest, texts)
+
+proc format*(m: Machine; format: Pointer; a: Regs; first, count: int; dest: var Buffer; texts: var seq[Span]): Failure =
+  ## `texts` gets the places of the format and of each `%s`, with their zeros.
   var f: Buffer = @[]
   dest = @[]
   result = fetchText(m, format, high(int), f)
   if result.failed: return
+  texts.add Span(place: format, size: f.len + 1)
   var args = Arguments(regs: a, next: first, count: count)
   var i = 0
   while i < f.len:
@@ -150,6 +161,7 @@ proc format*(m: Machine; format: Pointer; a: Regs; first, count: int; dest: var 
         let most = if spec.precision >= 0: spec.precision else: high(int)
         result = if isWide(spec): fetchWideText(m, toPointer(s), most, text) else: fetchText(m, toPointer(s), most, text)
         if result.failed: return
+        texts.add Span(place: toPointer(s), size: min(text.len + 1, most) * (if isWide(spec): 4 else: 1))
         for ch in padded(text, spec): dest.add ch
       else:
         if isWide(spec):

@@ -1,0 +1,5 @@
+lengi: error: overlap: memcpy of 32 bytes to a place that is 8 bytes away
+  at std/system/memory.nim in copyMem
+  called from tests/bad/readme_overlap.nim(4, 1) in the top level of readme_overlap.nim
+  allocated at tests/bad/readme_overlap.nim(3, 5)
+  help: the bytes may be copied in any order, so some can be overwritten before they are read. Use moveMem, for C strings with the length plus 1, or copy to another place first.

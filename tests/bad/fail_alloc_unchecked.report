@@ -1,0 +1,9 @@
+lengi: error: null-access: 8-byte write through a nil pointer
+  at tests/bad/fail_alloc_unchecked.nim(24, 14)
+    inlined from std/system.nim
+  called from tests/bad/fail_alloc_unchecked.nim(27, 7) in main
+  called from tests/bad/fail_alloc_unchecked.nim(31, 1) in the top level of fail_alloc_unchecked.nim
+  help: the pointer is nil. Was it ever set, or did a call that returns nil on failure go unchecked?
+lengi: allocation 2 returned nil at tests/bad/fail_alloc_unchecked.nim(21, 54), called from tests/bad/fail_alloc_unchecked.nim(27, 7) and tests/bad/fail_alloc_unchecked.nim(31, 1)
+lengi: repeat with: lengi --fail-alloc:2 PROGRAM
+lengi: 4 allocations at 4 places, 8 runs with a failure: 6 ok, 2 failed, 0 unsupported, 1 different report

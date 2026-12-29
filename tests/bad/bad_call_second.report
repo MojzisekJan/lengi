@@ -1,0 +1,4 @@
+lengi: error: bad-call: scale: a proc with 2 parameters is called with 1
+  at tests/bad/bad_call_second.nim(12, 10) in main
+  called from tests/bad/bad_call_second.nim(14, 1) in the top level of bad_call_second.nim
+  help: the called proc or C function does not allow this call. If it was made through a proc pointer, compare the types. For a C function, the manual lists the allowed arguments and the order of the calls.

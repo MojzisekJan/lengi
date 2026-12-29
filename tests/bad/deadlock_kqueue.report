@@ -1,0 +1,3 @@
+lengi: error: deadlock: the only thread waits for descriptor 5
+  at tests/bad/deadlock_kqueue.nim(18, 9) in the top level of deadlock_kqueue.nim
+  help: take several locks always in the same order, do not lock a non-recursive mutex that the thread already holds, and check the condition in a loop when waiting.

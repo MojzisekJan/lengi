@@ -1,0 +1,10 @@
+lengi: error: double-free: release of released heap block of 24 bytes
+  at tests/bad/double_free_two_owners.nim(13, 5)
+  called from tests/bad/double_free_two_owners.nim(20, 3) in main
+  called from tests/bad/double_free_two_owners.nim(22, 1) in the top level of double_free_two_owners.nim
+  allocated at tests/bad/double_free_two_owners.nim(9, 55)
+  called from tests/bad/double_free_two_owners.nim(16, 7)
+  freed at tests/bad/double_free_two_owners.nim(13, 5)
+  called from tests/bad/double_free_two_owners.nim(19, 3)
+  see its history with --track:4
+  help: the block was already freed at the place shown above. If two objects own it, their type probably has a =destroy hook but no =copy or =wasMoved hook.

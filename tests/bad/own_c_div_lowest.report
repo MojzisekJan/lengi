@@ -1,0 +1,4 @@
+lengi: error: div-by-zero: division of the smallest integer by -1, the result does not fit
+  at tests/bad/c/own_c_div_lowest.c(3, 12) in rest
+  called from tests/bad/own_c_div_lowest.nim(6, 6) in the top level of own_c_div_lowest.nim
+  help: test the divisor before the division. C does not define the result, and x86 processors stop the program.

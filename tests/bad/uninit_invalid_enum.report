@@ -1,0 +1,6 @@
+lengi: error: uninit-use: a comparison uses an uninitialised value
+  at tests/bad/uninit_invalid_enum.nim(17, 6) in main
+    inlined from std/system/comparisons.nim
+  called from tests/bad/uninit_invalid_enum.nim(20, 1) in the top level of uninit_invalid_enum.nim
+  the unset bytes come from variable result at tests/bad/uninit_invalid_enum.nim(8, 3)
+  help: alloc and {.noinit.} variables start without a value. Set every byte before it is read, or use alloc0.

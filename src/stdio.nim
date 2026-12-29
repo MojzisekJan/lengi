@@ -9,6 +9,7 @@ import platform, values, memory, code, cnames, messages, transfer, printf, exter
 const
   Eof = -1
 
+proc hostClose(fd: int32): int32 {.importc: "close", header: "<unistd.h>".}
 proc hostFdopen(fd: int32; mode: pointer): unchecked pointer {.importc: "fdopen", header: "<stdio.h>".}
 proc hostFopen(path, mode: pointer): unchecked pointer {.importc: "fopen", header: "<stdio.h>".}
 proc hostFflush(f: nil pointer): int32 {.importc: "fflush", header: "<stdio.h>".}
@@ -24,6 +25,7 @@ proc hostRewind(f: pointer) {.importc: "rewind", header: "<stdio.h>".}
 proc hostFeof(f: pointer): int32 {.importc: "feof", header: "<stdio.h>".}
 proc hostFerror(f: pointer): int32 {.importc: "ferror", header: "<stdio.h>".}
 proc hostClearerr(f: pointer) {.importc: "clearerr", header: "<stdio.h>".}
+proc hostSetvbuf(f: pointer; buffer: nil pointer; mode: int32; size: uint): int32 {.importc: "setvbuf", header: "<stdio.h>".}
 proc hostFreopen(path, mode, f: pointer): nil pointer {.importc: "freopen", header: "<stdio.h>".}
 proc hostFileno(f: pointer): int32 {.importc: "fileno", header: "<stdio.h>".}
 
@@ -41,11 +43,15 @@ proc openFile(m: Machine; h: var Host; f: CFn; a: Regs; dest: var Scalar): Failu
   result = if f == FnFopen: fetchCString(m, toPointer(a[0]), path) else: ok()
   if not result.failed: result = fetchCString(m, toPointer(a[1]), mode)
   if result.failed: return
-  let file = if f == FnFopen: hostFopen(data(path), data(mode)) else: hostFdopen(int32Of(a[0]), data(mode))
+  let file = if f == FnFopen: hostFopen(data(path), data(mode)) else: hostFdopen(visible(int32Of(a[0])), data(mode))
   keepErrno m, h
   if file == nil: return
-  result = heapAlloc(m, FileSize, false, h.site, dest)
-  h.files[int32(dest.prov)] = file
+  if f == FnFopen and opensMemory(hostFileno(file)):
+    discard hostFclose(file)
+    return memoryFailure(f)
+  result = blockFor(m, h, FileSize, false, dest)
+  if result.failed or dest.bits == 0'u64: discard hostFclose(file)
+  else: h.files[int32(dest.prov)] = Handle(kind: OpenFile, at: file)
 
 proc fileArg(f: CFn): int =
   ## Where the function takes its `FILE`.
@@ -59,6 +65,21 @@ proc closeFile(m: Machine; h: var Host; p: Pointer; file: pointer; dest: var Sca
   h.files.del int32(p.prov)
   dest = number(int(hostFclose(file)))
   result = heapFree(m, p, h.site)
+
+proc closeStream(m: Machine; h: var Host; p: Pointer; dest: var Scalar): Failure =
+  ## `fclose` of stdin, stdout or stderr. Only the descriptor of the host is closed, lengi may still use its own `FILE`.
+  var isWritten = true
+  var fd = 0'i32
+  if p.prov == m.streams[1].prov:
+    fd = 1'i32
+    isWritten = flushPrinted(h)
+  elif p.prov == m.streams[2].prov:
+    fd = 2'i32
+    isWritten = hostFflush(hostStderr) == 0'i32
+  let isClosed = hostClose(fd) == 0'i32
+  dest = number(if isWritten and isClosed: 0 else: Eof)
+  keepErrno m, h
+  result = release(m.mem, p, Global, h.site)
 
 proc writeText(s: Buffer; file: pointer): Scalar =
   if s.len == 0: return number(0)
@@ -109,7 +130,9 @@ proc openAgain(m: Machine; h: var Host; a: Regs; p: Pointer; file: pointer; dest
   if result.failed: return
   let opened = hostFreopen(data(path), data(mode), file)
   keepErrno m, h
-  if opened != nil: dest = a[2]
+  if opened != nil:
+    if opensMemory(hostFileno(file)): return memoryFailure(FnFreopen)
+    dest = a[2]
   elif h.files.hasKey(int32(p.prov)):
     h.files.del int32(p.prov)
     result = heapFree(m, p, h.site)
@@ -128,8 +151,15 @@ proc printedCall(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Sca
     s.shrink total          # `fetch` of nothing gives one byte
   of FnFflush: return callExtern(m, h, f, a, n, dest)
   of FnFileno: dest = number(1)
-  of FnFerror, FnFeof: dest = number(0)
-  of FnClearerr: discard
+  of FnFerror: dest = number(ord(h.printError))
+  of FnFeof: dest = number(0)
+  of FnClearerr: h.printError = false
+  of FnSetvbuf:
+    let mode = int32Of(a[2])
+    if mode >= 0'i32 and mode <= Unbuffered: h.buffering = mode
+    else: dest = number(-1)
+    if mode == Unbuffered: flushPrinted h
+    return
   else: return failure(Unsupported, $f & " of stdout")
   if result.failed: return
   case f
@@ -137,7 +167,7 @@ proc printedCall(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Sca
   of FnFputc: dest = number(int(s[0]))
   of FnFwrite: dest = if a[1].bits == 0'u64: number(0) else: a[2]
   else: discard
-  printText h, s
+  if not putText(m, h, s): dest = number(if f == FnFwrite: 0 else: Eof)
 
 proc callStdio(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Scalar): Failure =
   if f == FnFopen or f == FnFdopen: return openFile(m, h, f, a, dest)
@@ -147,10 +177,14 @@ proc callStdio(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Scala
   let p = settled(m.mem, toPointer(a[fileArg(f)]))
   var file: nil pointer = nil
   result = ok()
+  if p.prov != NoAlloc and (p.prov == m.streams[0].prov or p.prov == m.streams[1].prov or p.prov == m.streams[2].prov):
+    result = checkRead(m.mem, p, FileSize)       # an error after `fclose`
+    if result.failed: return
+    if f == FnFclose: return closeStream(m, h, p, dest)
   if p.prov != NoAlloc and p.prov == m.streams[1].prov: return printedCall(m, h, f, a, n, dest)
   if p.prov != NoAlloc and p.prov == m.streams[0].prov: file = hostStdin
   elif p.prov != NoAlloc and p.prov == m.streams[2].prov: file = hostStderr
-  else: result = openHandle(m, h, f, p, FileSize, "FILE", file)
+  else: result = openHandle(m, h, f, p, FileSize, OpenFile, file)
   if result.failed or file == nil: return
   case f
   of FnFclose: result = closeFile(m, h, p, file, dest)
@@ -159,7 +193,9 @@ proc callStdio(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Scala
     var s: Buffer = @[]
     result = if f == FnFputs: fetchText(m, toPointer(a[0]), high(int), s) else: format(m, toPointer(a[1]), a, 2, n, s)
     if not result.failed: dest = writeText(s, file)
-  of FnFputc: dest = writeText(@[uint8(a[0].bits and 0xff'u64)], file)
+  of FnFputc:
+    dest = number(int(hostFputc(int32Of(a[0]), file)))
+    if file == hostStderr: noteOutput 2'i32, uint8(a[0].bits and 0xff'u64)
   of FnFgets: result = readLine(m, a, file, dest)
   of FnFgetc: dest = number(int(hostFgetc(file)))
   of FnUngetc: dest = number(int(hostUngetc(int32Of(a[0]), file)))
@@ -170,6 +206,7 @@ proc callStdio(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Scala
   of FnFeof: dest = number(int(hostFeof(file)))
   of FnFerror: dest = number(int(hostFerror(file)))
   of FnClearerr: hostClearerr file
+  of FnSetvbuf: dest = number(int(hostSetvbuf(file, nil, int32Of(a[2]), 0'u)))
   of FnFreopen: result = openAgain(m, h, a, p, file, dest)
   of FnFileno: dest = number(int(hostFileno(file)))
   else: result = misplaced(f)

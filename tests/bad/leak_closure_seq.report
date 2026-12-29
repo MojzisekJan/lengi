@@ -1,0 +1,16 @@
+lengi: error: leak: 3 heap blocks, 72 bytes in total, refer to each other and are not reachable
+  block 4 refers to block 5
+  allocated at tests/bad/leak_closure_seq.nim(10, 3)
+  called from tests/bad/leak_closure_seq.nim(16, 11)
+  called from tests/bad/leak_closure_seq.nim(20, 1)
+  block 5 refers to block 6
+  allocated at tests/bad/leak_closure_seq.nim(10, 18)
+  called from tests/bad/leak_closure_seq.nim(16, 11)
+  called from tests/bad/leak_closure_seq.nim(20, 1)
+  block 6 refers to block 4
+  allocated at tests/bad/leak_closure_seq.nim(11, 14)
+  called from tests/bad/leak_closure_seq.nim(16, 11)
+  called from tests/bad/leak_closure_seq.nim(20, 1)
+  block 4 holds the variables of setup that closures capture
+  the closure at tests/bad/leak_closure_seq.nim(11, 23) captures e, and e.handlers[0] holds this closure
+  help: a closure keeps the variables that it captures alive, and here one of them leads back to the closure. Set the place that holds the closure to nil when the object is no longer needed, let the closure capture a {.cursor.} copy of the variable if the object lives longer than the closure, or pass the object to the closure as a parameter.

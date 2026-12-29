@@ -1,0 +1,7 @@
+lengi: error: held-lock: thread 1 ends and still holds global lock of 200 bytes
+  at std/rawthreads.nim in threadProcWrapper
+  thread 1 took global lock of 200 bytes at tests/bad/held_rwlock.nim(18, 11)
+  allocated at tests/bad/held_rwlock.nim(12, 3)
+  in thread 1, created at tests/bad/held_rwlock.nim(22, 3)
+  this run had --seed:0
+  help: release the lock on every way out, `withLock` does that. A thread that waits for this lock later waits forever.

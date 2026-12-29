@@ -1,0 +1,4 @@
+lengi: error: uninit-use: the exit code of the program
+  at tests/bad/uninit_exit_code.nim(2, 1) in the start of the program
+  the unset bytes come from variable buf at tests/bad/uninit_exit_code.nim(3, 11)
+  help: alloc and {.noinit.} variables start without a value. Set every byte before it is read, or use alloc0.

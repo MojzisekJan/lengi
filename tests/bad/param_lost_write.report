@@ -1,0 +1,6 @@
+lengi: error: changed-param: this write to parameter entry discards one that did not go through entry
+  at tests/bad/param_lost_write.nim(17, 10) in adjust
+  called from tests/bad/param_lost_write.nim(20, 1) in the top level of param_lost_write.nim
+  the other write was at tests/bad/param_lost_write.nim(16, 22)
+  allocated at tests/bad/param_lost_write.nim(19, 30)
+  help: a `var` parameter needs its location for itself until the call ends, and any other parameter keeps its value. Copy the value to a variable and pass that, or make the change through the parameter.

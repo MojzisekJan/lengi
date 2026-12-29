@@ -1,0 +1,6 @@
+lengi: error: misaligned: 4-byte read at offset 1 of heap block of 16 bytes needs alignment 4
+  at tests/bad/misaligned_read.nim(10, 8) in main
+  called from tests/bad/misaligned_read.nim(13, 1) in the top level of misaligned_read.nim
+  allocated at tests/bad/misaligned_read.nim(6, 48)
+  see its history with --track:4
+  help: a value of this type must start at a multiple of its alignment. Use copyMem to read it from a byte buffer.

@@ -15,6 +15,8 @@ type
     thread: int32
     count: uint32          ## of its thread
     earlier: uint64        ## the operations that come before it, one bit for each, with all that come before those
+    address: uint64        ## of a load from a variable without a history, else 0
+    width: int
 
   StrictSet* = object
     ## Some operations with sequential consistency.
@@ -26,6 +28,7 @@ type
     count*: int            ## of all such operations and fences up to now
     window: int
     floor*: int            ## up to this number they come before all new ones
+    fenced*: int           ## the same, but only because of a fence and not because there are so many operations
     operations: seq[Operation]
 
 const
@@ -45,7 +48,7 @@ proc join*(dest: var Clock; source: Clock) =
 proc seen*(c: Clock; thread: int): uint32 {.inline.} =
   if thread < c.len: c[thread] else: 0'u32
 
-proc initStrictOrder*(): StrictOrder = StrictOrder(count: 0, window: 0, floor: 0, operations: @[])
+proc initStrictOrder*(): StrictOrder = StrictOrder(count: 0, window: 0, floor: 0, fenced: 0, operations: @[])
 
 proc noStrict*(): StrictSet {.inline.} = StrictSet(first: NoStrict, window: 0, members: 0'u64)
 
@@ -54,10 +57,15 @@ proc close(o: var StrictOrder) =
   inc o.window
   o.operations.shrink 0
 
+proc endWindow*(o: var StrictOrder) =
+  ## From now on all operations up to now come before the new ones. For fences and variables whose history is lost.
+  close o
+  o.fenced = o.floor
+
 proc strictFence*(o: var StrictOrder): int =
   ## The number of a new fence.
   inc o.count
-  close o
+  endWindow o
   result = o.count
 
 proc makeRoom*(o: var StrictOrder) =
@@ -78,7 +86,10 @@ proc knownBefore*(o: StrictOrder; clock: Clock): uint64 =
 
 proc mustComeBefore*(o: StrictOrder; s: StrictSet; known: uint64): bool {.inline.} =
   ## One of `s` comes before every new operation for which `knownBefore` gives `known`.
-  s.first <= o.floor or (membersNow(o, s) and known) != 0'u64
+  s.first <= o.fenced or (membersNow(o, s) and known) != 0'u64
+
+proc isTooOld*(o: StrictOrder; s: StrictSet): bool {.inline.} = s.first <= o.floor
+  ## One of `s` is said to come before all new operations, because nobody knows any more whether it has to.
 
 proc unite*(o: StrictOrder; dest: var StrictSet; source: StrictSet) =
   dest.first = min(dest.first, source.first)
@@ -99,5 +110,21 @@ proc add*(o: var StrictOrder; thread: int; clock: Clock; before, after: uint64):
     for i in 0 ..< o.operations.len:
       if ((o.operations[i].earlier or (1'u64 shl uint64(i))) and after) != 0'u64:
         o.operations[i].earlier = o.operations[i].earlier or earlier or own
-  o.operations.add Operation(thread: int32(thread), count: seen(clock, thread), earlier: earlier)
+  o.operations.add Operation(thread: int32(thread), count: seen(clock, thread), earlier: earlier, address: 0'u64,
+                             width: 0)
   result = StrictSet(first: o.count, window: o.window, members: own)
+
+proc addLoad*(o: var StrictOrder; thread: int; clock: Clock; address: uint64; width: int) =
+  ## A load of a variable without a history. It is in no order with other loads of the same value.
+  discard add(o, thread, clock, 0'u64, 0'u64)
+  let i = o.operations.len - 1
+  o.operations[i].address = address
+  o.operations[i].width = width
+
+proc loadsOf*(o: StrictOrder; address: uint64; width: int): StrictSet =
+  ## The loads that have read one of these bytes while there was no history. Those of older windows come first anyway.
+  result = noStrict()
+  for i in 0 ..< o.operations.len:
+    let x = addr o.operations[i]
+    if x.width == 0 or x.address + uint64(x.width) <= address or address + uint64(width) <= x.address: continue
+    unite o, result, StrictSet(first: o.floor + 1 + i, window: o.window, members: 1'u64 shl uint64(i))

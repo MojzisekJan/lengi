@@ -314,11 +314,12 @@ proc parseLazy(p: Program; s: SymId): Cursor =
 proc fileText(r: var Reader): StringView =
   ## The mapped file, empty when it does not start with a NIF directive.
   jumpTo r, 0
+  let isNif = startsWith(r, "(.nif")
   var t = default(ExpandedToken)
   next r, t
   result = StringView(p: t.data.p, len: 0)
-  if t.tk == ParLe and startsWith(t.data, ".nif"):
-    result.p = cast[pchar](cast[int](t.data.p) + t.data.len - offset(r))
+  if isNif:      # the name of the directive begins behind the parenthesis
+    result.p = cast[pchar](cast[int](t.data.p) - 1)
     result.len = fileSize(r)
 
 proc skipDirectives(r: var Reader) =

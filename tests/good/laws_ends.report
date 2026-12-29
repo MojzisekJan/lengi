@@ -1,0 +1,3 @@
+lengi: tested the laws of 0 procs with 0 values
+lengi: == of Id was not tested completely: it uses a variable that is empty at the end of the program
+lengi: == of Place was not tested completely: with these values it ends the program

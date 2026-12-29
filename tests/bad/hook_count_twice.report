@@ -1,0 +1,7 @@
+lengi: error: broken-hook: heap block of 8 bytes is not freed when all values are destroyed
+  at tests/bad/hook_count_twice.nim(22, 1) in =dup
+  the test ran a = =dup(x), =destroy(a), =destroy(x)
+  x is the value that the program destroys at tests/bad/hook_count_twice.nim(48, 5)
+  allocated at tests/bad/hook_count_twice.nim(34, 46)
+  called from tests/bad/hook_count_twice.nim(52, 1)
+  help: after =wasMoved(x), =destroy(x) must do nothing, and all other hooks must still work with x. A value and its copy must be independent: each is destroyed once, in any order. =copy(x, x) must keep the value.

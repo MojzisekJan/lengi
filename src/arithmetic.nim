@@ -138,26 +138,25 @@ proc checkedOp*(k: OvfOp; a, b: uint64; size: int; overflow: var bool): uint64 =
   elif size > 0: overflow = wraps(k, cast[int64](a), cast[int64](b), cast[int64](result))
   else: overflow = wrapsUnsigned(k, a, b, result)
 
+func ctz64(x: uint64): int32 {.intrinsic: "Ctz", noSideEffect.}
+func clz64(x: uint64): int32 {.intrinsic: "Clz", noSideEffect.}
+func bswap64(x: uint64): uint64 {.intrinsic: "Bswap", noSideEffect.}
+
 proc popCount*(x: uint64): int =
-  result = 0
-  var left = x
-  while left != 0'u64:
-    left = left and (left - 1'u64)
-    inc result
+  ## Adds the bits of each pair, then of each 4 bits and of each byte. The product has the sum of all bytes on top.
+  var n = x - ((x shr 1'u64) and 0x5555555555555555'u64)
+  n = (n and 0x3333333333333333'u64) + ((n shr 2'u64) and 0x3333333333333333'u64)
+  n = (n + (n shr 4'u64)) and 0x0f0f0f0f0f0f0f0f'u64
+  result = int((n * 0x0101010101010101'u64) shr 56'u64)
 
 proc trailingZeros*(x: uint64; bits: int): int =
   ## `bits` for 0.
-  result = 0
-  while result < bits and ((x shr uint64(result)) and 1'u64) == 0'u64: inc result
+  if x == 0'u64: bits else: min(int(ctz64(x)), bits)
 
 proc leadingZeros*(x: uint64; bits: int): int =
   ## `bits` for 0.
-  result = bits
-  var left = x
-  while left != 0'u64:
-    left = left shr 1'u64
-    dec result
+  if x == 0'u64: bits else: bits - 64 + int(clz64(x))
 
 proc swapBytes*(x: uint64; size: int): uint64 =
-  result = 0'u64
-  for i in 0 ..< size: result = (result shl 8'u64) or ((x shr uint64(8 * i)) and 0xff'u64)
+  ## `size` is from 1 to 8.
+  bswap64(x) shr uint64(64 - 8 * size)

@@ -1,0 +1,5 @@
+lengi: error: out-of-bounds: 8-byte read at offset 32 of heap block of 32 bytes
+  at tests/bad/readme_out_of_bounds.nim(4, 6) in the top level of readme_out_of_bounds.nim
+  allocated at tests/bad/readme_out_of_bounds.nim(3, 39)
+  see its history with --track:4
+  help: check the index and the size that was allocated. Raw pointers and slices of them have no bounds checks.

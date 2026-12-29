@@ -1,0 +1,7 @@
+lengi: error: use-after-free: 8-byte read of released global mine of 8 bytes
+  at tests/bad/uaf_threadvar.nim(21, 21) in main
+  called from tests/bad/uaf_threadvar.nim(23, 6) in the top level of uaf_threadvar.nim
+  allocated at tests/bad/uaf_threadvar.nim(7, 8)
+  freed at tests/bad/uaf_threadvar.nim(18, 3)
+  this run had --seed:0
+  help: a raw pointer does not keep its target alive. A seq or string may move to a new block when it grows, so take the address again after that, or keep an index.

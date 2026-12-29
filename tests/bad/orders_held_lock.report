@@ -1,0 +1,8 @@
+lengi: order 2 fails, repeat it with --order:0.1t2
+lengi: error: held-lock: thread 1 ends and still holds global guard of 24 bytes
+  at std/rawthreads.nim in threadProcWrapper
+  thread 1 took global guard of 24 bytes at tests/bad/orders_held_lock.nim(12, 3)
+  allocated at tests/bad/orders_held_lock.nim(8, 3)
+  in thread 1, created at tests/bad/orders_held_lock.nim(20, 3)
+  this run had --order:0.1t2
+  help: release the lock on every way out, `withLock` does that. A thread that waits for this lock later waits forever.

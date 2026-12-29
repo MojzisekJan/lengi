@@ -4,7 +4,7 @@
 ## 0 or 1, floats are their IEEE bits. Aggregates and variables with a taken address live in the simulated memory, their
 ## registers hold the address.
 
-import std / [tables, sets]
+import std / [tables, sets, algorithm]
 import values, memory, modules, layout, hooks, laws, faults, contracts
 
 type
@@ -14,7 +14,8 @@ type
   Ty* = object
     ## `kind` and `size` decide how a value is computed, `cur` is the Leng type for fields and elements.
     kind*: TyKind
-    size*, align*: int32
+    align*: int32
+    size*: int64
     cur*: Cursor
 
   Op* = enum
@@ -43,8 +44,8 @@ type
     OpLoadU, OpLoadS,   ## a = k bytes at b + imm, alignment x. OpLoadS extends the sign of 1, 2 or 4 bytes
     OpLoadValid,    ## the same for a bool or an enum, c is made by `validOperand`
     OpStore,        ## k bytes at a + imm = b, alignment x
-    OpLoadBits,     ## a = bit field at b + imm, bits k to k + x, with a sign if c is 1
-    OpStoreBits,    ## bit field at a + imm = b
+    OpLoadBits,     ## a = bit field at b + imm, bits k to k + x, see `bitOperand` for c
+    OpStoreBits,    ## bit field at a + imm = b, see `bitOperand` for c
     OpStoreI,       ## k bytes at a + imm = the number b, alignment x
     OpLea,          ## a = b + imm
     OpIndex,        ## a = b + c * imm
@@ -107,17 +108,19 @@ type
   ValidValues* = object
     ## Of a bool or an enum, as registers hold them.
     lo*, hi*: int64
-    list*: seq[int64]   ## all of them when there are holes, else empty
+    list*: seq[int64]   ## all of them in ascending order when there are holes, else empty
+    start*: int32       ## the values from 0 up to this one are allowed, at most 0x7fff
     name*: string
 
   VarInfo* = object
     site*: Site
-    size*, align*: int32
+    align*: int32
+    size*: int64
 
   ArrayField* = object
     ## The memory that a pointer to an array in an object may use. With a union that is all of the union.
-    before*: int32       ## bytes in front of the array
-    size*, rest*: int32  ## see `Part` in parts.nim
+    before*: int64       ## bytes in front of the array
+    size*, rest*: int64  ## see `Part` in parts.nim
     isLast*: bool        ## nothing of a larger object follows it
     site*: Site
 
@@ -126,10 +129,11 @@ type
     ret*: Ty
     varargs*: bool
     hasEnv*: bool      ## the last parameter is the environment of a closure in Nim 2. If it is nil, Nim calls the proc without it.
+    accepted*: int32   ## in `sigs`: the proc that the last call went to, plus 1, or 0
 
   AggParam* = object
-    reg*: int32
-    size*, align*: int32       ## the size is `VariableArguments` for all arguments behind the last parameter
+    reg*, align*: int32
+    size*: int64        ## `VariableArguments` for all arguments behind the last parameter
     site*: Site
 
   Position* = object
@@ -257,7 +261,7 @@ type
     fromLib*: seq[int8]      ## by FileId: 0 not known, 1 a file of the standard library, 2 another one
   Machine* = ref MachineObj
 
-const VariableArguments* = -1'i32
+const VariableArguments* = -1'i64
 
 proc isJump*(op: Op): bool {.inline.} =
   ## Its target is in `a`.
@@ -287,15 +291,18 @@ proc isScalar*(t: Ty): bool {.inline.} = t.kind in {TInt, TUInt, TBool, TPtr, TF
 
 proc contains*(v: ValidValues; x: int64): bool =
   if x < v.lo or x > v.hi: return false
-  result = v.list.len == 0
-  for y in v.list:
-    if x == y: return true
+  if v.list.len == 0: return true
+  let i = lowerBound(v.list, x)
+  result = i < v.list.len and v.list[i] == x
 
 proc validOperand*(m: MachineObj; index: int): int32 =
   ## For OpLoadValid: the index in `valid`, and above it the first value to look up, 0 unless all below are allowed.
   let v = addr m.valid[index]
-  let simple = v.lo == 0'i64 and v.list.len == 0 and v.hi < 0x7fff'i64
-  result = ((if simple: int32(v.hi) + 1'i32 else: 0'i32) shl 16'i32) or int32(index)
+  result = (v.start shl 16'i32) or int32(index)
+
+proc bitOperand*(signed: bool; align, skew: int32): int32 =
+  ## For the instructions of bit fields: `skew` bytes before the address is a multiple of `align`, at most 8.
+  int32(ord(signed)) or (align shl 8'i32) or (skew shl 16'i32)
 
 proc instr*(op: Op; a, b, c: int32; imm: int64 = 0'i64; k = 0'u8; x = 0'i16): Instr =
   Instr(op: op, k: k, x: x, a: a, b: b, c: c, imm: imm)
@@ -312,6 +319,6 @@ proc newMachine*(prog: Program; seed: int): Machine =
           procOfAlloc: initTable[int32, int32](),
           globals: initTable[SymId, GlobalVar](), threadVars: @[], strings: initTable[string, Pointer](),
           consts: @[], vars: @[], arrays: @[], sigs: @[], tables: @[],
-          valid: @[ValidValues(lo: 0'i64, hi: 1'i64, list: @[], name: "bool")], validOf: initTable[int, int32](),
+          valid: @[ValidValues(lo: 0'i64, hi: 1'i64, list: @[], start: 2'i32, name: "bool")], validOf: initTable[int, int32](),
           messages: @[], pending: @[], errv: nilPointer(), fromLib: @[], noAllocs: initHashSet[string](),
           noAllocRuns: 0)

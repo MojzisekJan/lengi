@@ -1,0 +1,4 @@
+lengi: error: write-to-const: 1-byte write to read-only constant string literal of 5 bytes
+  at tests/bad/readme_write_to_const.nim(4, 3) in the top level of readme_write_to_const.nim
+    inlined from std/system.nim
+  help: constants and string literals are read-only. Copy the value to a variable first.

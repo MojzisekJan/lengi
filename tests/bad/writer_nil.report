@@ -1,0 +1,7 @@
+lengi: error: null-access: 8-byte write through a nil pointer
+  at tests/bad/writer_nil.nim(24, 3)
+    inlined from std/system.nim
+  called from tests/bad/writer_nil.nim(31, 3) in main
+  called from tests/bad/writer_nil.nim(34, 1) in the top level of writer_nil.nim
+  see who wrote the value with --track:4+0
+  help: the pointer is nil. Was it ever set, or did a call that returns nil on failure go unchecked?

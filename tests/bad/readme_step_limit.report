@@ -1,0 +1,4 @@
+lengi: error: step-limit: stopped after 1000 steps
+  at tests/bad/readme_step_limit.nim(5, 12) in the top level of readme_step_limit.nim
+    inlined from std/system/comparisons.nim
+  help: the limit of --max-steps was reached. Raise it if the program just needs longer.

@@ -1,0 +1,6 @@
+lengi: error: out-of-bounds: 1-byte read at offset 4 of heap block of 4 bytes
+  at tests/bad/oob_strlen.nim(11, 12) in main
+  called from tests/bad/oob_strlen.nim(14, 1) in the top level of oob_strlen.nim
+  allocated at tests/bad/oob_strlen.nim(8, 42)
+  see its history with --track:4
+  help: check the index and the size that was allocated. Raw pointers and slices of them have no bounds checks.

@@ -31,6 +31,7 @@ var
 proc orderOf(c: char; stores: bool): MemoryOrder =
   case c
   of 'r': moRelaxed
+  of 'm': (if stores: moRelaxed else: moSequentiallyConsistent)
   of 'a': (if stores: moRelease else: moAcquire)
   of 'q': moAcquire
   of 'b': (if stores: moAcquireRelease else: moAcquire)

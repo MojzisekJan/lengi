@@ -1,0 +1,4 @@
+lengi: error: null-access: 8-byte write at address 8, probably a field or element of nil
+  at tests/bad/null_write_field.nim(15, 4) in main
+  called from tests/bad/null_write_field.nim(18, 1) in the top level of null_write_field.nim
+  help: the pointer is nil. Was it ever set, or did a call that returns nil on failure go unchecked?

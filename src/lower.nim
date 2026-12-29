@@ -111,7 +111,7 @@ proc assignObject(c: var Lower; lhs, rhs: Cursor) =
     let d = place(c, lhs)
     at c, lhs
     if d.kind != VMem: return
-    if bytes < int(ty.size): emit c, OpZero, addressReg(c, d), 0'i32, 0'i32, int64(ty.size)
+    if bytes < int(ty.size): emit c, OpZero, addressReg(c, d), 0'i32, 0'i32, ty.size
     for i in 0 ..< list.len:
       store c, partPlace(d, list[i]), vals[i]
   else:
@@ -410,7 +410,7 @@ proc returnStmt(c: var Lower; n: Cursor) =
       if v.kind == VMem:
         let reg = addressReg(c, v)
         callEnds c
-        emit c, instr(OpRetAgg, 0'i32, reg, c.retReg, int64(ty.size), smallAlign(v), 0'i16)
+        emit c, instr(OpRetAgg, 0'i32, reg, c.retReg, ty.size, smallAlign(v), 0'i16)
       elif not isBad(v): unsupported c, "result value"
   else:
     let v = convert(c, expr(c, x), ty)
@@ -525,7 +525,7 @@ proc lend(c: var Lower; d: ParamDecl; reg: int32; ty: Ty; n: Cursor) =
   let isValue = not cursorIsNil(findPragma(d.pragmas, ConstrefP))
   if not (isVar or isValue): return
   let size = tyOf(c.m, sub(ty.cur)).size
-  if size <= 0'i32 or size > int32(MaxLoan): return
+  if size <= 0'i64 or size > int64(MaxLoan): return
   let name = newSite(c.m.mem, symName(c.m.prog, s), posOf(c.m.prog, n))
   emit c, instr(OpLend, reg, c.slot, int32(name), int64(size), uint8(ord(if isVar: VarLoan else: ValueLoan)))
   inc c.slot

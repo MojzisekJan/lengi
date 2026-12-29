@@ -126,6 +126,68 @@ proc limits() =
                        "/err </dev/null & sleep 1; kill $!; wait $!")
   check "SIGTERM", $contents(Work & "/err").contains("lengi: stopped during order "), "true"
 
+# --- programs in C
+
+const
+  Beside = [("BESIDE_SB", "01, 10, 11"), ("BESIDE_UPDATE", "002, 012, 201, 211, 212"),
+            ("BESIDE_MP", "00, 01, 10, 11"), ("BESIDE_RACE", "error"), ("OVERWRITTEN", "21, 90")]
+  Assigned = [("ASSIGN", "10 44, 11 44, 20 44, 21 44"), ("ASSIGN_RACE", "99, error")]
+  Failures = [("WEAK_FAILURE", "001, 010, 011, 100, 101"), ("FAILURE W=SC R=RLX", "00, 01, 10, 11"),
+              ("FAILURE W=RLX R=SC", "01, 10, 11"), ("FAILURE W=SC R=SC", "01, 10, 11")]
+  Widths = [("TWO_WIDTHS", "00, 01, 11"), ("WIDE_BUFFERING", "01, 10, 11"),
+            ("HALF W=REL R=ACQ", "19, 99"), ("HALF W=REL R=ACQ PART=0", "19, 99"),
+            ("HALF WIDE_LOAD W=REL R=ACQ", "19, 99"),
+            ("HALF THROUGH W=REL R=ACQ", "19, 99"), ("HALF REST W=REL R=ACQ", "19, 99"),
+            ("HALF W=RLX R=ACQ", "99, error"), ("HALF WIDE_LOAD W=REL R=RLX", "99, error"),
+            ("HALF APART W=REL R=ACQ", "error")]
+  Locks = [("SYNC_RELEASE", "00, 01, 10, 11"), ("SYNC_TAKE", "00, 01, 10, 11"), ("SYNC_LOCK", "12, 21")]
+  Others = [("FIRST_VALUE", "39, 99"), ("FIRST_VALUE TOO_EARLY", "error")]
+  Fences = [("X86_FENCES", "00, 01, 11"), ("X86_FENCES BUFFERS", "00, 01, 10, 11"), ("X86_FENCES FULL", "01, 10, 11")]
+  Classics = [
+    ("BUFFERING W=RLX", "00, 01, 10, 11"), ("BUFFERING W=REL R=ACQ", "00, 01, 10, 11"), ("BUFFERING W=SC", "01, 10, 11"),
+    ("MESSAGE W=RLX", "00, 01, 10, 11"), ("MESSAGE W=REL R=ACQ", "00, 01, 11"), ("MESSAGE W=RLX R=ACQ", "00, 01, 10, 11"),
+    ("MESSAGE W=REL R=RLX", "00, 01, 10, 11"), ("LOAD_FIRST W=RLX", "00, 01, 10"),
+    ("TWO_STORES W=RLX", "11, 12, 21, 22"), ("TWO_STORES W=SC", "12, 21, 22"),
+    ("LOAD_TWICE", "00, 01, 02, 11, 12, 22"), ("OWN_STORE", "10, 11, 20, 21"),
+    ("LOADED", "01, 10, 11"), ("LOADED MORE=40", "01, 10, 11"),
+    ("FENCED_BUFFERING W=AR", "00, 01, 10, 11"), ("FENCED_BUFFERING W=SC R=AR", "00, 01, 10, 11"),
+    ("FENCED_BUFFERING W=SC", "01, 10, 11"), ("FENCED_DATA W=REL R=ACQ", "09, 11"),
+    ("FENCED_DATA W=RLX R=ACQ", "09, error"), ("FENCED_DATA W=REL R=RLX", "09, error"),
+    ("UPDATE_BETWEEN", "09, 19, 21"), ("STORE_BETWEEN", "09, 19, error"),
+    ("FAILED_ACQUIRES W=REL R=ACQ", "09, 11"), ("FAILED_ACQUIRES W=ACQ R=RLX", "09, error"), ("ONCE", "66"),
+    ("MUTEX", "12, 21"), ("READERS", "error")]
+
+proc inC(list: openArray[(string, string)]) =
+  ## The options for programs/c/model.c and all results that C allows. `error` is a report of lengi.
+  for (options, want) in list:
+    var command = "--all-orders:60 --outcomes"
+    for o in split(options, ' '): command.add " --c-option:-D" & o
+    let r = start(command, "tests/unit/programs/c/model.c")
+    var got: seq[string] = @[]
+    for text in outcomes(r): got.add split(text, " | ")[^1]
+    sort got
+    check "results of model.c with " & options, join(got, ", "), want
+    check "end of model.c with " & options, $(count(r) notin ["", "not all"]), "true"
+
+proc many() =
+  ## With too many operations some results are missing, and the output says so.
+  inC [("MANY=3", "00, 01, 10, 11"), ("MANY=3 FENCED", "00, 01, 10, 11"), ("MANY=40 BUFFERS", "01, 10, 11")]
+  const NotCovered = "not covered: values older than 32 sequentially consistent operations or fences"
+  for (options, isCut) in [("MANY=3", false), ("MANY=3 FENCED", false), ("MANY=40", true), ("MANY=40 FENCED", true)]:
+    var command = "--all-orders:60"
+    for o in split(options, ' '): command.add " --c-option:-D" & o
+    let r = start(command, "tests/unit/programs/c/model.c")
+    check "what " & options & " does not cover", $r.text.contains(NotCovered), $isCut
+
+proc wrongOrders() =
+  const Model = "tests/unit/programs/c/model.c"
+  let store = start("--c-option:-DWRONG_ORDER", Model)
+  check "a store that acquires", $store.code & " " & store.lines[0],
+    "101 error: bad-call: an atomic store with a memory order that acquires"
+  let load = start("--c-option:-DWRONG_ORDER --c-option:-DLOADS", Model)
+  check "a load that releases", $load.code & " " & load.lines[0],
+    "101 error: bad-call: an atomic load with a memory order that releases"
+
 # --- random programs
 
 var random = 0'u64
@@ -183,5 +245,15 @@ known()
 bounded()
 handOver()
 limits()
+inC Classics
+inC Beside
+inC Assigned
+inC Failures
+inC Widths
+inC Locks
+inC Others
+many()
+wrongOrders()
+when not defined(macosx): inC Fences      # these functions are for x86-64
 randomPrograms(argument(2, 1), argument(1, 30))
 finish()

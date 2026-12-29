@@ -11,7 +11,7 @@ type
 
 proc isPrinted(f: CFn; a: Regs): bool =
   ## Output, which is the same in every run.
-  f in {FnPrintf, FnVprintf, FnPuts, FnPutchar, FnFflush, FnAtexit} or
+  f in {FnPrintf, FnVprintf, FnPuts, FnPutchar, FnFflush, FnSetvbuf, FnAtexit} or
     f in {FnWrite, FnWritev, FnDprintf} and a[0].bits in 1'u64 .. 2'u64
 
 proc isThreadCall(f: CFn): bool = f >= FnPthreadCreate and f <= FnNanosleep

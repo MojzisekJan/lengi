@@ -1,0 +1,6 @@
+lengi: error: broken-law: a == b and b == c are true, but a == c is false
+  at tests/bad/law_equal_third.nim(6, 1) in ==
+  a is Point(x: 0.0, y: 0.0), compared at tests/bad/law_equal_third.nim(9, 13)
+  b is Point(x: 0.07, y: 0.0), compared at tests/bad/law_equal_third.nim(9, 13)
+  c is Point(x: 0.14, y: 0.0), compared at tests/bad/law_equal_third.nim(9, 27)
+  help: a table loses keys or stores them twice when `==` and hash contradict each other. Compute the hash only from what `==` compares, and in the same way.

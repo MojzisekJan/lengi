@@ -1,0 +1,12 @@
+lengi: error: lock-order: threads take these locks in different orders, so another run may end in a deadlock
+  at std/private/syslocks.nim in acquireSys
+  called from std/locks.nim in acquire
+  called from tests/bad/readme_lock_order.nim(15, 3)
+  called from tests/bad/readme_lock_order.nim(22, 3) in main
+  called from tests/bad/readme_lock_order.nim(25, 6) in the top level of readme_lock_order.nim
+  the main thread took global account of 24 bytes at tests/bad/readme_lock_order.nim(14, 3)
+  and then asked for global log of 24 bytes at tests/bad/readme_lock_order.nim(15, 3)
+  thread 1 took global log of 24 bytes at tests/bad/readme_lock_order.nim(8, 3)
+  and then asked for global account of 24 bytes at tests/bad/readme_lock_order.nim(9, 3)
+  this run had --seed:0
+  help: take these locks in the same order in all threads. This run did not hang, which depends on the timing.

@@ -1,0 +1,5 @@
+lengi: error: out-of-bounds: 1-byte read at offset 4 of array name of 4 bytes in global u of 16 bytes
+  at tests/bad/c/array_bounds_c_length.c(8, 15) in run
+  called from tests/bad/array_bounds_c_length.nim(6, 6) in the top level of array_bounds_c_length.nim
+  allocated at tests/bad/c/array_bounds_c_length.c(4, 20)
+  help: check the index and the size that was allocated. Raw pointers and slices of them have no bounds checks.

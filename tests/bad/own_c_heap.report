@@ -1,0 +1,6 @@
+lengi: error: out-of-bounds: 1-byte write at offset 5 of heap block of 5 bytes
+  at tests/bad/c/own_c_heap.c(5, 3) in run
+  called from tests/bad/own_c_heap.nim(5, 6) in the top level of own_c_heap.nim
+  allocated at tests/bad/c/own_c_heap.c(4, 16)
+  see its history with --track:4
+  help: check the index and the size that was allocated. Raw pointers and slices of them have no bounds checks.

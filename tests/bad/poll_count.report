@@ -1,0 +1,5 @@
+lengi: error: out-of-bounds: 4-byte read at offset 8 of variable one of 8 bytes
+  at tests/bad/poll_count.nim(9, 11) in main
+  called from tests/bad/poll_count.nim(10, 1) in the top level of poll_count.nim
+  allocated at tests/bad/poll_count.nim(8, 7)
+  help: check the index and the size that was allocated. Raw pointers and slices of them have no bounds checks.

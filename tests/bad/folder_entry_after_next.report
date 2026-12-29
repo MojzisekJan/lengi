@@ -1,0 +1,7 @@
+lengi: error: use-after-free: 1-byte read of released heap block of 280 bytes
+  at tests/bad/folder_entry_after_next.nim(13, 10) in main
+  called from tests/bad/folder_entry_after_next.nim(14, 1) in the top level of folder_entry_after_next.nim
+  allocated at tests/bad/folder_entry_after_next.nim(10, 15)
+  freed at tests/bad/folder_entry_after_next.nim(11, 16)
+  see its history with --track:5
+  help: a raw pointer does not keep its target alive. A seq or string may move to a new block when it grows, so take the address again after that, or keep an index.

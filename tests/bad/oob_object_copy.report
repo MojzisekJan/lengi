@@ -1,0 +1,6 @@
+lengi: error: out-of-bounds: 12-byte read at offset 0 of heap block of 8 bytes
+  at tests/bad/oob_object_copy.nim(12, 14) in main
+  called from tests/bad/oob_object_copy.nim(16, 1) in the top level of oob_object_copy.nim
+  allocated at tests/bad/oob_object_copy.nim(11, 27)
+  see its history with --track:4
+  help: check the index and the size that was allocated. Raw pointers and slices of them have no bounds checks.

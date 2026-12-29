@@ -1,11 +1,14 @@
 ## Tests of programs in C and in Nim 2. Run it in the root folder of the project, after `build.sh`. The part for Nim 2 needs
 ## a compiler of Nim 2 in the variable `NIM`.
 
-import std / [syncio, os, envvars, strutils]
+import std / [syncio, os, envvars, strutils, dirs, paths]
 
 const
   Out = "nimcache/tcprogram.out"
   Folder = "tests/unit/programs"
+  FileSize = when defined(macosx): "152" else: "216"    ## of a `FILE`
+  RwLockSize = when defined(macosx): "200" else: "56"
+  PageSize = when defined(macosx): "16384" else: "4096"
 
 {.feature: "assumeSync".}
 
@@ -16,9 +19,9 @@ proc check(what, got, expected: string) =
     inc errors
     stderr.write "tcprogram: " & what & ": got\n" & got & "\nexpected\n" & expected & "\n"
 
-proc lengi(args: string; lines = 100): string =
-  ## The exit code and the first lines of stdout and stderr.
-  result = $execShellCmd("bin/lengi " & args & " >" & Out & " 2>&1") & "\n"
+proc lengi(args: string; lines = 100; before = ""): string =
+  ## The exit code and the first lines of stdout and stderr. `before` is a command of the shell.
+  result = $execShellCmd(before & "bin/lengi " & args & " >" & Out & " 2>&1") & "\n"
   var left = lines
   try:
     for line in splitLines(readFile(Out)):
@@ -38,6 +41,8 @@ check "an error in C", lengi(Folder & "/c/bounds.c", 3),
 check "C without main", lengi(Folder & "/c/add.c", 0), "2\n"
 check "a folder with the name of the program", lengi(Folder & "/c/halve/halve.c"), "0\n7\n"
 check "overflow checks of GCC", lengi(Folder & "/c/overflow.c"), "0\nf629fb0eddd6a8f4\n"
+check "overflow checks with constants", lengi(Folder & "/c/constants.c"),
+  "0\n1 1\n1 -1\n1 0\n1 4\n1 0\n0 fffffffffffffffe\n0 -21\n"
 check "functions with float", lengi(Folder & "/c/floats.c"),
   "0\n0.7754 0.7954 0.6107 0.7586 1.2552 0.6044 1.6245 1.0138 0.5306 0.8879 0.6527 1.1232 0.8673 " &
   "0.6778 0.3222 1.2981 0.2609 2.0000 4.0000 0.7616 0.7000 -1.0000 1.7900 -0x1p+1 0x0p+0 0x1.0000000000001p+0 0x1p-1 0x1p-54\n"
@@ -47,7 +52,43 @@ check "types with a lower alignment", lengi(Folder & "/c/unaligned.c", 3),
 check "setjmp and longjmp", lengi(Folder & "/c/jumps.c"), "0\n8984 630\nstep 11\n"
 check "longjmp to a function that has returned", lengi(Folder & "/c/jumps.c x", 4),
   "101\n8984 630\nstep 11\nlengi: error: bad-call: longjmp to a function that has returned\n" &
-  "  at " & Folder & "/c/jumps.c(61, 5) in main\n"
+  "  at " & Folder & "/c/jumps.c(71, 5) in main\n"
+check "longjmp to a function that has returned and runs again", lengi(Folder & "/c/jumps.c x y", 4),
+  "101\n8984 630\nstep 11\nlengi: error: bad-call: longjmp to a function that has returned\n" &
+  "  at " & Folder & "/c/jumps.c(42, 15) in again\n"
+check "indexes near the end of all addresses", lengi(Folder & "/c/huge.c"), "0\n1 8 4 8\n"
+for (extra, place) in [(" x", "(17, 28)"), (" x x", "(18, 28)"), (" x x x", "(19, 31)")]:
+  check "an index beyond all addresses" & extra, lengi(Folder & "/c/huge.c" & extra, 3),
+    "101\n1 8 4 8\nlengi: error: out-of-bounds: index 2305843009213693952 for elements of 8 bytes, that is beyond " &
+    "all addresses\n  at " & Folder & "/c/huge.c" & place & " in main\n"
+check "types larger than 2 GB", lengi(Folder & "/c/sizes.c"),
+  "0\n5000000000 5000000000 5000000000 5000000000\n3000000008 3000000004\n5\n"
+for (way, what) in [("x", "copy"), ("x y", "parameter")]:
+  check "a " & what & " larger than 2 GB", lengi(Folder & "/c/sizes.c " & way, 3),
+    "101\n5000000000 5000000000 5000000000 5000000000\n3000000008 3000000004\n" &
+    "lengi: error: out-of-bounds: 3000000008-byte read at offset 0 of heap block of 16 bytes\n"
+check "the row behind the last one", lengi(Folder & "/c/rows.c"), "0\n12 12 8 12\n"
+for (way, problem) in [("a", "index 3 into an array of 3 elements"), ("b", "index 3 into an array of 3 elements"),
+                       ("c", "index 3 into an array of 3 elements"),
+                       ("d", "4-byte read at offset 48 of global grid of 48 bytes"),
+                       ("e", "4-byte write at offset 48 of global grid of 48 bytes"),
+                       ("f", "index 4 into an array of 3 elements"),
+                       ("g", "index 3 into an array of 3 elements")]:
+  check "an access behind the last row, " & way, lengi(Folder & "/c/rows.c " & way, 2),
+    "101\n12 12 8 12\nlengi: error: out-of-bounds: " & problem & "\n"
+check "bit fields in one byte", lengi(Folder & "/c/bitfields.c"), "0\n3 1\n5 9 7 2\n"
+check "a bit field that fills its byte", lengi(Folder & "/c/bitfields.c u", 3),
+  "101\n3 1\n5 9 7 2\nlengi: error: uninit-use: a comparison uses an uninitialised value\n"
+check "pointers to an empty struct", lengi(Folder & "/c/empty.c"), "0\n0 0 0 0 1\n"
+check "the difference of pointers to an empty struct", lengi(Folder & "/c/empty.c x", 2),
+  "103\n0 0 0 0 1\nlengi: error: unsupported: difference of two pointers to a type of size 0\n"
+for (way, what) in [("r", "read"), ("w", "write")]:
+  check "a bit field at a wrong address, " & what, lengi(Folder & "/c/bitfields.c " & way, 3),
+    "101\n3 1\n5 9 7 2\nlengi: error: misaligned: 4-byte " & what &
+    " at offset 5 of heap block of 32 bytes needs alignment 4\n"
+check "arrays of length 0 and 1 at the end of packed structs", lengi(Folder & "/c/tails.c"), "0\n7 8 9 7\n5 6 11\n"
+check "an array of length 1 at a wrong address", lengi(Folder & "/c/tails.c x", 3),
+  "101\n7 8 9 7\n5 6 11\nlengi: error: misaligned: 4-byte read at offset 5 of heap block of 32 bytes needs alignment 4\n"
 check "less used functions of the C library", lengi(Folder & "/c/library.c"), "0\n0 32 41 3\n1 0\n1:53 dst 0 CET\n3:00 dst 1 CEST\n0:53 dst 0 UTC\n1:00 dst 0 UTC\n19:53 dst 0 EST\n21:00 dst 1 EDT\nmsync 0\nOne two\n-1 1 0\nOne two\nthree\n8192 1048576 1\n000\n"
 check "pointers copied in parts", lengi(Folder & "/c/bytes.c"),
   "0\n" &
@@ -107,6 +148,59 @@ check "sockets", lengi("--c-option:-std=gnu2x " & Folder & "/c/net.c"),
   "2 0 131\n" &
   "6 1 3 pac 1\n" &
   "-1 1 0 1 0 1 1 -1 1\n"
+const Results = "--c-option:-std=gnu2x " & Folder & "/c/results.c "
+for (what, args, expected) in [
+    ("dlerror", "l", "1 1 1\n"),
+    ("flockfile of two files", "f", "100\n"),
+    ("the variables of the program", "v", "1 1 2\n1 5 1 Q=1\n[52]\n[25]\n"),
+    ("a handler for abort", "a", "handler\n1\nback\n"),
+    ("mmap and munmap with wrong arguments", "p", "1 1 1 1 -1 1 0\n")]:
+  check what, lengi(Results & args), "0\n" & expected
+check "a signal that was ignored at the start", lengi(Results & "i", before = "trap '' INT; "), "0\n1 1 1\n"
+check "qsort without memory", lengi("--max-heap:1 " & Results & "s", 2), "0\n1\n"
+when defined(linux):      # macOS makes a file of a name without XXXXXX
+  check "mkstemp of a constant", lengi(Results & "m"), "0\n-1 1\n"
+  check "output that cannot be written", lengi(Results & "o"), "0\n-1 1 1 0\n"
+  check "calls with wrong arguments", lengi(Results & "w"), "0\n-1 1 kept 1 0 -1 1 -1 1\n"
+for (args, expected) in [("b", "error: overlap"), ("c", "error: overlap"), ("d", "")]:
+  check "sprintf of its own result, " & args, lengi(Folder & "/c/unseen.c " & args & " 2>&1 | grep -o 'error: [a-z-]*'"),
+    (if expected.len > 0: "0\n" & expected & "\n" else: "1\n")
+check "sprintf to another part", lengi(Folder & "/c/unseen.c d"), "0\nabc abab\n"
+when defined(linux):
+  check "a read of an eventfd", lengi(Folder & "/c/unseen.c a 2>&1 | grep -o 'error: [a-z-]*'"), "0\nerror: out-of-bounds\n"
+check "the result of fputc", lengi("--c-option:-std=gnu2x " & Folder & "/c/system.c p", 3), "0\n!97 200 33\n"
+check "fclose of stdin", lengi("--c-option:-std=gnu2x " & Folder & "/c/system.c i", 3), "0\n0\n"
+check "fgetc after fclose of stdin", lengi("--c-option:-std=gnu2x " & Folder & "/c/system.c i x", 2),
+  "101\n0\nlengi: error: use-after-free: " & FileSize & "-byte read of released global stdin of " & FileSize & " bytes\n"
+check "nanosleep without a signal", lengi("--c-option:-std=gnu2x " & Folder & "/c/system.c s", 3), "0\n0 5 6\n1000\n"
+check "the old handler of sigaction", lengi("--c-option:-std=gnu2x " & Folder & "/c/system.c a", 4), "0\n0 0 1 1 1 0 1 0\n0 1\n-1 1\n"
+check "a write of more than there is room for", lengi("--c-option:-std=gnu2x " & Folder & "/c/system.c w", 3), "0\n1 1 0  1 1 0  1 1 0  1 1 0  \n"
+check "recv with MSG_WAITALL", lengi("--c-option:-std=gnu2x " & Folder & "/c/system.c r", 3), "0\n4 abcd 0\n"
+check "a signal ends a write that has sent a part", lengi("--c-option:-std=gnu2x " & Folder & "/c/system.c c", 3), "0\n1\n"
+check "a write that nobody reads", lengi("--c-option:-std=gnu2x " & Folder & "/c/system.c l", 1), "101\nlengi: error: deadlock: the only thread waits for descriptor 4\n"
+when defined(macosx):     # there `send` waits in spite of MSG_DONTWAIT, only O_NONBLOCK helps
+  const
+    PartSent = "1 1"
+    NobodyReads = "101\nlengi: error: deadlock: the only thread waits for descriptor 4\n"
+  check "send with O_NONBLOCK", lengi("--c-option:-std=gnu2x " & Folder & "/c/system.c n", 3), "0\n8192 -1 1\n"
+else:
+  const
+    PartSent = "0 1"
+    NobodyReads = "0\n1\n"
+check "send with MSG_DONTWAIT", lengi("--c-option:-std=gnu2x " & Folder & "/c/system.c m", 3), "0\n" & PartSent & "\n"
+check "send with MSG_DONTWAIT that nobody reads", lengi("--c-option:-std=gnu2x " & Folder & "/c/system.c k", 1), NobodyReads
+check "an address with bytes that nobody reads", lengi("--c-option:-std=gnu2x " & Folder & "/c/system.c u", 3), "0\n0 0\n"
+check "an address without a value", lengi("--c-option:-std=gnu2x " & Folder & "/c/system.c u x", 2),
+  "101\n0 0\nlengi: error: uninit-use: a C function reads an uninitialised byte\n"
+when defined(linux): check "a timer with a very long time", lengi("--c-option:-std=gnu2x " & Folder & "/c/system.c t", 3), "0\n0 0 1 0 0  1 8 1 0\n"
+when defined(linux): check "the bit sets of a futex", lengi("--c-option:-std=gnu2x " & Folder & "/c/system.c f", 3), "0\n0 1 0 1 -1 1\n"
+when defined(linux): check "epoll_ctl without an event", lengi("--c-option:-std=gnu2x " & Folder & "/c/system.c e", 3), "0\n-1 1 0 0\n"
+check "strftime and mktime", lengi("--c-option:-std=gnu2x " & Folder & "/c/system.c d", 3), "0\n8 2026 26% 0 [] 0\n-1 -1 1\n"
+for (format, error) in [("%_m", "uninit-use: a C function reads an uninitialised byte"),
+                        ("%^Z", "unsupported: strftime with the time zone"),
+                        ("%_5z", "unsupported: strftime with the time zone")]:
+  check "strftime with " & format, lengi("--c-option:-std=gnu2x " & Folder & "/c/system.c d '" & format & "' 2>&1 | grep error:"),
+    "0\nlengi: error: " & error & "\n"
 check "conversions and rounding", lengi("--c-option:-std=gnu2x " & Folder & "/c/numbers.c"),
   "0\n" &
   "-2 -1 1431655763 -4\n" &
@@ -144,12 +238,112 @@ check "rare parts of C", lengi(Folder & "/c/older.c"),
   "3\n" &
   "0 0 0\n" &
   "wide|   abc|ab    |x 12\n"
+check "volatile places that are not read", lengi(Folder & "/c/volatile.c"), "0\nend 1\n"
+for (name, report) in items([("a", "1-byte read of released heap block of 4 bytes"),
+                             ("b", "4-byte read of released heap block of 4 bytes"),
+                             ("c", "4-byte read of released heap block of 16 bytes"),
+                             ("d", "4-byte read of released heap block of 16 bytes"),
+                             ("e", "4-byte read of released heap block of 16 bytes"),
+                             ("f", "4-byte read of released heap block of 16 bytes")]):
+  check "a volatile place that is read, " & name, lengi(Folder & "/c/volatile.c " & name, 1),
+    "101\nlengi: error: use-after-free: " & report & "\n"
+check "writev and readv", lengi(Folder & "/c/parts.c"), "0\n0 7 6 hid den\n"
+check "the streams are closed", lengi(Folder & "/c/streams.c"), "0\n0 0\nclosed 0\n"
+for (name, stream) in items([("i", "stdin"), ("e", "stderr"), ("o", "stdout"), ("t", "stdin")]):
+  check "a closed stream, " & name, lengi(Folder & "/c/streams.c " & name, 2),
+    "101\n0 0\nlengi: error: use-after-free: " & FileSize & "-byte read of released global " & stream & " of " &
+    FileSize & " bytes\n"
+check "a full heap", lengi("--max-heap:1 " & Folder & "/c/full.c"),       # never without the limit
+  "0\ngetcwd 1 1\nown 0 0\nrealpath 1 1\nstrdup 1 1\nfopen 1 1\nopendir 1 1\nglob 1 1\ngetaddrinfo 1 1\n"
+check "memchr with a large size", lengi(Folder & "/c/search.c"), "0\n3 7 1\n"
+check "memchr behind the end", lengi(Folder & "/c/search.c x", 2),
+  "101\n3 7 1\nlengi: error: out-of-bounds: 1-byte read at offset 8 of constant string literal of 8 bytes\n"
+check "mmap with an address", lengi(Folder & "/c/fixed.c"), "0\n1 0 1\n"
+check "mmap with MAP_FIXED", lengi(Folder & "/c/fixed.c x", 2),
+  "103\n1 0 1\nlengi: error: unsupported: mmap with MAP_FIXED\n"
+check "ldexp with any power", lengi(Folder & "/c/scale.c"),
+  "0\n0 -0 inf\n0x1p+1023 1 1\n"
+check "initial values with gaps", lengi(Folder & "/c/gaps.c"),
+  "0\n0 1 2\n0,0 0,0 1,2 0,0 0,3 0,0 \n0 0 0 0 0 0 5 0 0 0 0 6 5 0 9 0 7 8\n2 0 1 0 3 0 0 0 5 0 7 0 0 9\n0 4 0 0 5 0 0 4 0\n"
+check "switches in switches and jumps into blocks", lengi(Folder & "/c/nested.c"),
+  "0\n0 -1 -2 -3 -4 -5 10 11 12 12 12 10 30 22 30 30 30 30 0 1 2 3 4 5 \n108 243\n"
 check "locks and threads", lengi(Folder & "/c/locks.c"),
   "0\n" &
   "1 1\n" &
   "42 42\n" &
   "1\n" &
   "0 1 1048576 1\n"
+check "threads and locks", lengi("--leaks " & Folder & "/c/order.c"), "0\n2 2 2 0 1\n6\n1\n1 1 1\n3\n1 0 1 1 0\n0 0 1 " &
+  (if defined(macosx): "0 0" else: "1 1") & " 0\n"     # macOS gives EDEADLK for a lock of the same thread, others EBUSY
+const Misuse = [
+  ("a", "uninit-use: the mutex was not initialised"),
+  ("b", "uninit-use: the condition variable was not initialised"),
+  ("c", "bad-call: use of a destroyed mutex"),
+  ("d", "bad-call: use of a destroyed read-write lock"),
+  ("e", "bad-call: destroy of a locked read-write lock"),
+  ("f", "bad-call: unlock of a read-write lock that this thread does not hold"),
+  ("g", "bad-call: join of a thread that was already joined"),
+  ("h", "bad-call: detach of a thread that was already joined or detached"),
+  ("i", "bad-call: join of a detached thread"),
+  ("j", "uninit-use: the time is not initialised"),
+  ("k", "data-race: write of 2 bytes of global bytes of 24 bytes races with the write by the main thread"),
+  ("l", "data-race: write of 2 bytes of global bytes of 24 bytes races with the write by the main thread"),
+  ("m", "data-race: write of 2 bytes of heap block of 24 bytes races with the write by the main thread"),
+  ("n", "data-race: the release of heap block of 24 bytes races with the write by the main thread"),
+  ("o", "data-race: write of 8 bytes of global fresh of 8 bytes races with the atomic read by the main thread"),
+  ("p", "data-race: write of 1 byte of global bytes of 24 bytes races with the write by thread 1"),
+  ("q", "data-race: write of 1 byte of global bytes of 24 bytes races with the write by thread 2"),
+  ("r", "data-race: write of 1 byte of global bytes of 24 bytes races with the write by thread 1"),
+  ("s", "data-race: write of 1 byte of global bytes of 24 bytes races with the write by thread 2"),
+  ("t", "data-race: the release of heap block of 8 bytes races with the allocation by thread 1"),
+  ("u", "data-race: write of 1 byte of heap block of 8 bytes races with the allocation by thread 1"),
+  ("v", "bad-call: join of a thread that does not exist"),
+  ("w", "bad-call: detach of a thread that does not exist"),
+  ("x", "uninit-use: the condition variable was not initialised"),
+  ("y", "bad-call: unlock of a mutex that this thread does not hold"),
+  ("z", "deadlock: both threads wait"),
+  ("A", "held-lock: thread 1 ends and still holds global two of " & RwLockSize & " bytes"),
+  ("B", "deadlock: the only thread waits for descriptor 3")]
+for m in Misuse: check "wrong use of threads, " & m[0], lengi(Folder & "/c/misuse.c " & m[0], 1), "101\nlengi: error: " & m[1] & "\n"
+check "what threads hand over", lengi("--leaks " & Folder & "/c/handover.c"),
+  "0\none 1\nall 2\nfar 1 0\nnot held 1\nreaders 0\nonce 1\nhalf 7\nmade 0 0 0 " & PageSize & " 1 1\npipe 98\ntime 1 1 1\nnil -1\ndetach 0\n"
+check "signals for threads that sleep", lengi(Folder & "/c/alarms.c"), "0\nsleep 1 1\nusleep -1 1 2\nwhole 0 0\nchild 7\n"
+when defined(linux):
+  check "calls of the futex", lengi("--leaks " & Folder & "/c/futex.c"),
+    "0\nrelative -1 1 1\nmonotonic -1 1 1\nreal -1 1 1\nwoken 1 1 0 0\ndata 5\n"
+  check "a futex without a value", lengi(Folder & "/c/futex.c u", 1), "101\nlengi: error: uninit-use: a futex wait reads an uninitialised value\n"
+  check "another call of the futex", lengi(Folder & "/c/futex.c o", 1), "103\nlengi: error: unsupported: futex operation 3\n"
+
+proc turns(program: string; options = " --outcomes"): string =
+  ## The number of orders, then what the program printed or the error, each once, or who waits in a deadlock.
+  discard execShellCmd("bin/lengi --all-orders" & options & " " & Folder & "/c/turns.c " & program & " >" & Out & " 2>&1")
+  result = ""
+  try:
+    for line in splitLines(readFile(Out)):
+      if line.contains(" orders of the threads were tried"): result = split(line, ' ')[2] & result
+      elif line.contains(": lengi: error: "): result.add ", " & split(line, "lengi: error: ")[1]
+      elif line.contains(" waits for "): result.add ", " & line.strip
+      elif options.len == 0: discard      # the places in the source
+      elif line.len > 0 and not line.startsWith("lengi: "): result.add ", " & line
+  except: result.add "no output"
+
+check "orders with a recursive lock", turns("a"), "2, 21, 12"
+check "orders with a read-write lock", turns("b"), "2, 1, 0"
+check "orders with a sleep", turns("c"), "2, 0, 1"
+check "orders with one signal for two threads", turns("e"), "36, 0 1, 0 2, 1 1, 1 2, 2 1, 2 2"
+check "orders with a detached thread", turns("g"), "4, 0, 1"
+check "orders with a thread that nobody joins", turns("l"),
+  "2, unfinished-thread: the main thread ended, but thread 1 still runs"
+check "orders with a plain write to an atomic variable", turns("m"), "4, 5, 0, -1"
+when defined(linux):
+  check "orders with a futex", turns("d"), "6, done"
+  check "orders with a pipe", turns("f"), "2, 98"
+  check "a deadlock with a futex", turns("k", ""), ", the main thread waits for the end of thread 1, thread 1 waits for a futex"
+check "a deadlock with a lock", turns("h", ""), ", the main thread waits for the end of thread 1, thread 1 waits for a mutex"
+check "a deadlock with a read-write lock", turns("i", ""),
+  ", the main thread waits for the end of thread 1, thread 1 waits for a read-write lock"
+check "a deadlock with a loop", turns("j", ""), ", the main thread waits for the end of thread 1, " &
+  "thread 1 waits for a value that no other thread will write. It reads the value again and again"
 check "rare calls of the C library", lengi(Folder & "/c/calls.c"),
   "0\n" &
   "err\n" &
@@ -166,6 +360,16 @@ check "a time that is not set", lengi(Folder & "/c/locks.c n", 1), "101\nlengi: 
 check "a writer that waits for a reader", lengi(Folder & "/c/locks.c w", 1), "101\nlengi: error: deadlock: both threads wait\n"
 check "a condition variable that nobody signals", lengi(Folder & "/c/locks.c c", 1), "101\nlengi: error: deadlock: the only thread waits for a condition variable\n"
 check "free of a number", lengi(Folder & "/c/calls.c f", 1), "101\nlengi: error: invalid-free: release of address 4096, which is not a pointer to anything\n"
+check "common calls of the C library", lengi(Folder & "/c/common.c"),
+  "0\n5 x\n5 x\n5 x\n5 12 -7 31 99\n0 1 1 0\ng\n1 0 7\n0 1 1\n1 3\nhi\n"
+const WrongCalls = [
+  ("a", "bad-shift: shift of a 128 bit value by 128"),
+  ("b", "div-by-zero: division by zero"),
+  ("c", "uninit-use: a va_list before va_start"),
+  ("d", "invalid-pointer: a va_list without arguments"),
+  ("e", "bad-call: the alignment 3 is no power of two"),
+  ("f", "bad-call: fclose of a pointer that is no open FILE")]
+for w in WrongCalls: check "a wrong call, " & w[0], lengi(Folder & "/c/wrongcalls.c " & w[0], 1), "101\nlengi: error: " & w[1] & "\n"
 check "main is a variable", lengi(Folder & "/c/nomain.c"), "2\nlengi: no function main in the C files\n"
 when not defined(macosx):
   check "iconv and dlsym", lengi(Folder & "/c/iconv.c"), "0\n1 1 4 0 3\n0 0 8: 61 00 e9 00 ac 20 21 00\n0 1\n7 1 0\n"
@@ -181,6 +385,138 @@ check "functions before and after main", lengi(Folder & "/c/around.c"), "3\n" &
   "early 15\n" &
   "late 16\n" &
   "both 17\n"
+# --- repeats, callbacks, the end of a program, one mistake for each letter
+check "jumps, signals and the end", lengi(Folder & "/c/repeats.c"), "3\n" &
+  "0x1p-54 0x1p-26\n-0x1p+1 0x1p+1\n100 12 7 21\n3141\n3141 1\n-3 -1 3 4\nthrough a pointer\nfirst\nlast\ntail\n"
+const Callbacks = [
+  ("a", "0\n5\n"), ("b", "9\n"), ("c", "0\n012345\n"), ("d", "0\n012345\n"), ("e", "0\nworker\njoined\n012345\n"),
+  ("f", "0\n524130\nworker\njoined\n"), ("g", "0\n524130\nchild\n4\n"), ("h", "0\n524130\nagain\nagain\nagain\n"),
+  ("i", "6\n524130\nleaves\nafter\n"), ("j", "0\n524130\njumped\nsignal\nslept\n"), ("l", "0\n524130\nworker\n"),
+  ("m", "0\n1\n524130\n")]
+for c in Callbacks: check "callbacks, " & c[0], lengi(Folder & "/c/callbacks.c " & c[0]), c[1]
+check "callbacks before main", lengi("--c-option:-DEARLY " & Folder & "/c/callbacks.c z"),
+  "0\nchild\nworker\nslept\nsignal\n4\njumped\n524130\n"
+const Ends = [
+  ("a", "6\ntwo\none\nafter\nover\n"), ("b", "6\ntwo\none\nafter\nover\n"), ("c", "8\nnow\n"),
+  ("e", "3\nafter\nover\n"), ("f", "5\nxyz\nafter\nover\n"), ("g", "5\n0x\ny\nafter\nover\n"),
+  ("h", "5\n0 1\nafter\nover\n"), ("i", "5\ntext\nafter\nover\n")]
+for e in Ends: check "the end of a program, " & e[0], lengi(Folder & "/c/ends.c " & e[0]), e[1]
+check "atexit with a C function", lengi(Folder & "/c/ends.c d", 1),
+  "103\nlengi: error: unsupported: atexit with the C function abort\n"
+const Mistakes = [
+  ("a", "uninit-use: a case selector uses an uninitialised value"),
+  ("b", "uninit-use: call through an uninitialised proc pointer"),
+  ("c", "uninit-use: argument 1 of the C function free"),
+  ("d", "uninit-use: argument 3 of the C function memset"),
+  ("e", "uninit-use: arithmetic uses an uninitialised value"),
+  ("f", "uninit-use: longjmp uses a buffer that setjmp did not fill"),
+  ("g", "out-of-bounds: an array of variable length with -4 bytes"),
+  ("h", "uninit-use: argument 2 of the C function printf"),
+  ("i", "deadlock: all 4 threads wait"),
+  ("j", "data-race: write of 1 byte of global shared of 8 bytes races with the write by the main thread"),
+  ("k", "data-race: write of 1 byte of global shared of 8 bytes races with the read by the main thread"),
+  ("l", "unfinished-thread: the main thread ended, but thread 1 has not started yet"),
+  ("m", "unfinished-thread: the main thread ended, but thread 1 still waits for the end of its sleep, and 1 more"),
+  ("n", "use-after-free: 4-byte read of released heap block of 4 bytes"),
+  ("o", "bad-call: other: a proc with 2 parameters is called with 0"),
+  ("p", "bad-call: the pointer does not point to a proc"),
+  ("q", "bad-call: the pointer does not point to a proc"),
+  ("r", "bad-call: other: a proc with 2 parameters is called with 1"),
+  ("s", "uninit-use: the exit code of the program"),
+  ("v", "bad-call: call of a nil proc"),
+  ("w", "bad-conversion: conversion of 1e+30 to a signed integer of 32 bits, which cannot hold it"),
+  ("x", "uninit-use: a conversion uses an uninitialised value"),
+  ("y", "uninit-use: arithmetic uses an uninitialised value"),
+  ("z", "out-of-bounds: 1-byte read at offset 4 of heap block of 4 bytes")]
+for m in Mistakes: check "a mistake in C, " & m[0], lengi(Folder & "/c/mistakes.c " & m[0], 1), "101\nlengi: error: " & m[1] & "\n"
+when defined(linux):
+  check "syscall with a wrong size", lengi(Folder & "/c/mistakes.c t", 1),
+    "101\nlengi: error: out-of-bounds: 1-byte write at offset 8 of heap block of 8 bytes\n"
+  check "syscall without a number", lengi(Folder & "/c/mistakes.c u", 1),
+    "101\nlengi: error: uninit-use: argument 1 of the C function syscall\n"
+check "a signal ends the program", lengi(Folder & "/c/mistakes.c A", 1), "143\nlengi: stopped by SIGTERM\n"
+check "a signal ends the program in a thread", lengi(Folder & "/c/mistakes.c B", 2),
+  "143\nlengi: stopped by SIGTERM\n  the main thread waits for the end of its sleep\n"
+check "a line that is too long", lengi(Folder & "/c/longline.c", 4),
+  "101\nlengi: error: out-of-bounds: 4-byte write at offset 24 of heap block of 4 bytes\n  at " & Folder &
+  "/c/longline.c(5, 343) in main\n    5 | ... " & repeat("ž€😀 ", 7) & "\"; p[strlen(s) / 50] = 1; const char *t = \"" &
+  repeat("čárka ", 4) & "čá...\n      | " & repeat(' ', 36) & "^\n"
+const WrongOptions = [
+  ("--costs --track:1", "--costs and --track cannot be used together"),
+  ("--hooks --costs", "--hooks cannot be used with --costs, --track, --inputs, --all-orders, --order or fuzz"),
+  ("--coverage --fail-allocs",
+   "--coverage cannot be used with --inputs, --fail-allocs, --fail-calls, --hooks, --all-orders, --order or fuzz"),
+  ("--time:3", "--time and --runs are for fuzz, --fail-allocs, --fail-calls and --weak-contracts"),
+  ("--all-orders --many-seeds:2", "--all-orders and --order cannot be combined with --many-seeds or --max-heap"),
+  ("--outcomes", "--outcomes and --max-switches need --all-orders"),
+  ("--growth --all-orders", "--growth is for one run, it cannot be used with test, fuzz, --inputs, --all-orders, --order, " &
+    "--hooks, --laws, --contracts, --exclusive, --fail-allocs or --fail-calls"),
+  ("--track:-1", "cannot use the option --track:-1, see lengi --help"),
+  ("--fail-calls-from:0", "cannot use the option --fail-calls-from:0, see lengi --help"),
+  ("--time:10000000000", "cannot use the option --time:10000000000, see lengi --help"),
+  ("--max-heap:10000000000000", "cannot use the option --max-heap:10000000000000, see lengi --help"),
+  ("--nim:", "cannot use the option --nim:, see lengi --help")]
+for w in WrongOptions: check "options " & w[0], lengi(w[0] & " " & Folder & "/c/add.c"), "2\nlengi: " & w[1] & "\n"
+check "allocations and calls fail", lengi("--fail-allocs --fail-calls " & Folder & "/c/fails.c", 1),
+  "0\nlengi: 1 allocation at 1 place and 3 calls at 3 places, 8 runs with a failure: 8 ok, 0 failed, 0 unsupported\n"
+check "all calls fail from one on", lengi("--fail-calls-from:2 " & Folder & "/c/fails.c"),
+  "3\nlengi: call 2 and the 1 after it failed, read with errno 5, the first at " & Folder & "/c/fails.c(6, 11)\n"
+check "a run that ends with a signal", lengi("--fail-allocs " & Folder & "/c/fails.c x", 1),
+  "101\nlengi: the run ended with exit code 134\n"
+check "a run that ends with 255", lengi("--fail-allocs " & Folder & "/c/fails.c x y"),
+  "0\nlengi: 1 allocation at 1 place, 2 runs with a failure: 2 ok, 0 failed, 0 unsupported\n"
+check "an error before any failure", lengi("--fail-allocs " & Folder & "/c/bounds.c", 1),
+  "101\nlengi: error: out-of-bounds: 4-byte write at offset 16 of heap block of 16 bytes\n"
+proc leng(name, body: string; lines = 1): string =
+  ## Runs a program in Leng with these statements in `main`.
+  let folder = "nimcache/refused/" & name
+  try:
+    createDir path(folder)
+    writeFile folder & "/part.c.nif", """
+(.nif27)
+(stmts@,1,part.nim
+ (type :Pair.0. . (object . (fld :a.0 . (i 8)) (fld :b.0 . (i 32))))
+ (proc@,1 :zero.0. (params (param :d.0 . (ptr Pair.0.)) (param :n.0 . (u 64))) (void) (pragmas (intrinsic "zeroMemIns")) .)
+ (proc@,1 :copy.0. (params (param :d.0 . (ptr Pair.0.)) (param :s.0 . (ptr Pair.0.)) (param :n.0 . (u 64))) (void)
+  (pragmas (intrinsic "copyMemIns")) .)
+ (proc@,1 :compare.0. (params (param :d.0 . (ptr Pair.0.)) (param :s.0 . (ptr Pair.0.)) (param :n.0 . (u 64))) (i 32)
+  (pragmas (intrinsic "cmpMemIns")) .)
+ (proc@,1 :one.0. (params (param :x.0 . (i 32))) (i 32) . (stmts (ret x.0)))
+ (proc@,1 :main.0. (params) (i 32) (pragmas (exportc "main")) (stmts
+  (var :n.0 . (i 32) 1)
+  (var :x.0 . Pair.0. .)
+  (var :y.0 . Pair.0. .)
+  (var :p.0 . (ptr (i 32)) (addr n.0))
+""" & body & """
+  (ret 0))))
+"""
+  except: return "cannot write " & folder
+  result = lengi(folder, lines)
+# Leng that the compiler never makes. lengi has to refuse it and not to guess.
+const Refused = [
+  ("case", "(case n.0 (of (ranges n.0) (stmts)))", "case value"),
+  ("pointers", "(asgn p.0 (add (ptr (i 32)) p.0 p.0))", "sum of two pointers"),
+  ("aggregates", "(if (elif (eq x.0 y.0) (stmts)))", "comparison of aggregates"),
+  ("value", "(call n.0)", "call through a value that is no proc pointer"),
+  ("arguments", "(call one.0.)", "call with a wrong number of arguments"),
+  ("offset", "(asgn n.0 (offsetof Pair.0. c.0))", "offsetof"),
+  ("size", "(asgn n.0 (sizeof (array Lost.0. 3)))", "size of an unknown type"),
+  ("raise", "(raise .)", "C++ exceptions")]
+for r in Refused: check "Leng, " & r[0], leng(r[0], r[1]), "103\nlengi: error: unsupported: " & r[2] & "\n"
+check "memory instructions", leng("memory", """
+  (instr zero.0. (addr x.0) 8u)
+  (asgn (dot x.0 b.0) 5)
+  (var :size.0 . (u 64) 8u)
+  (instr copy.0. (addr y.0) (addr x.0) size.0)
+  (asgn n.0 (instr compare.0. (addr x.0) (addr y.0) 8u))
+  (if (elif (neq n.0 0) (stmts (ret 1))))
+  (asgn (dot y.0 b.0) 6)
+  (asgn n.0 (instr compare.0. (addr x.0) (addr y.0) 8u))
+  (if (elif (le 0 n.0) (stmts (ret 2))))
+  (instr zero.0. (addr y.0) size.0)
+  (if (elif (neq (dot y.0 b.0) 0) (stmts (ret 3))))
+  (ret (dot x.0 b.0))"""), "5\n"
+# ---
 check "integers of 128 bits", lengi(Folder & "/c/wide.c"), "0\n" &
   "e6b0cc0bd3523abe\n" &
   "0 ffffffffffffffff\n" &
@@ -199,6 +535,9 @@ check "integers of 128 bits", lengi(Folder & "/c/wide.c"), "0\n" &
   "second 00000000000000000000000000000001\n" &
   "named 00000000000000000000000000000012\n"
 when defined(linux):     # headers and functions that other systems do not have
+  check "errno", lengi(Folder & "/c/errno.c"),
+    "0\nexp ERANGE\nlog ERANGE\nsqrt EDOM\nsqrtf EDOM\npow ERANGE\nldexp ERANGE\nldexp ERANGE\nldexp -\n" &
+    "malloc ENOMEM\ncalloc ENOMEM\nrealloc ENOMEM\nmmap ENOMEM\nkept ERANGE\n"
   check "a transparent union", lengi(Folder & "/c/address.c"), "0\n0 0 127.0.0.1 1 16 -1\n"
   check "a file and a library", lengi(Folder & "/c/files.c " & Folder & "/c/files.c", 2),
     "103\n1 1 5 -1 /dev/tty 1\nlengi: error: unsupported: a call of dlopen for libresolv.so.2\n"
@@ -254,6 +593,8 @@ if getEnv("NIM", "").len > 0:
   for way in ["goto", "setjmp"]:
     check "pages of refc", lengi("nim --mm:refc --exceptions:" & way & " " & Folder & "/nim2/pages.nim"), "0\ncaught\n26 689\n"
   check "an option that nobody knows", lengi("nim --leakz " & Folder & "/nim2/race.nim", 0), "2\n"
-else: echo "tcprogram: NIM is not set, no tests of Nim 2"
+else:
+  echo "tcprogram: NIM is not set, no tests of Nim 2"
+  if getEnv("LENGI_ALL_TESTS", "").len > 0: inc errors
 echo "tcprogram: ", errors, " errors"
 if errors > 0: quit 1

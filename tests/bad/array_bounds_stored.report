@@ -1,0 +1,6 @@
+lengi: error: out-of-bounds: 1-byte write at offset 8 of array data of 8 bytes in variable b of 16 bytes
+  at tests/bad/array_bounds_stored.nim(18, 14) in main
+    inlined from std/system.nim
+  called from tests/bad/array_bounds_stored.nim(20, 1) in the top level of array_bounds_stored.nim
+  allocated at tests/bad/array_bounds_stored.nim(16, 7)
+  help: check the index and the size that was allocated. Raw pointers and slices of them have no bounds checks.

@@ -1,0 +1,5 @@
+lengi: error: write-to-const: 1-byte write to read-only constant string literal of 8 bytes
+  at tests/bad/const_cstring.nim(6, 5) in main
+    inlined from std/system.nim
+  called from tests/bad/const_cstring.nim(9, 1) in the top level of const_cstring.nim
+  help: constants and string literals are read-only. Copy the value to a variable first.

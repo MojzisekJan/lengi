@@ -1,0 +1,9 @@
+lengi: error: lock-order: threads take these locks in different orders, so another run may end in a deadlock
+  at tests/bad/lock_order_readers.nim(43, 11) in main
+  called from tests/bad/lock_order_readers.nim(50, 1) in the top level of lock_order_readers.nim
+  the main thread took global b of 200 bytes at tests/bad/lock_order_readers.nim(42, 11)
+  and then asked for global a of 200 bytes at tests/bad/lock_order_readers.nim(43, 11)
+  thread 1 took global a of 200 bytes at tests/bad/lock_order_readers.nim(28, 11)
+  and then asked for global b of 200 bytes at tests/bad/lock_order_readers.nim(29, 11)
+  this run had --seed:0
+  help: take these locks in the same order in all threads. This run did not hang, which depends on the timing.

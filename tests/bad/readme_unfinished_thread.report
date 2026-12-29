@@ -1,0 +1,7 @@
+lengi: error: unfinished-thread: the main thread ended, but thread 1 still waits for the end of its sleep
+  at std/os.nim in sleep
+  called from tests/bad/readme_unfinished_thread.nim(7, 3) in save
+  called from std/rawthreads.nim in threadProcWrapper
+  in thread 1, created at tests/bad/readme_unfinished_thread.nim(11, 3)
+  this run had --seed:0
+  help: join the thread before the main thread ends. If it may stop anywhere, detach it or end the program with `quit`.

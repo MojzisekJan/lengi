@@ -386,7 +386,10 @@ proc typeOf(k: Keeper; s: SymId; names: Names): Cursor =
   if cursorIsNil(result): result = k.globals.getOrDefault(s, default(Cursor))
 
 proc isOpenArray(k: Keeper; typ: Cursor): bool =
-  typ.kind == Symbol and symName(typ, k.pool).startsWith("openArray.0.")
+  ## `var openArray` is the type `MutOpenArray` in newer compilers and `(mut openArray)` in older ones.
+  if typ.kind != Symbol: return false
+  let name = symName(typ, k.pool)
+  result = name.startsWith("openArray.0.") or name.startsWith("MutOpenArray.0.")
 
 proc isAddress(k: Keeper; typ: Cursor): bool =
   ## A `var openArray` is passed as it is.

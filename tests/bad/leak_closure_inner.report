@@ -1,0 +1,8 @@
+lengi: error: leak: heap block of 40 bytes refers to itself and is not reachable
+  block 4 refers to block 4
+  allocated at tests/bad/leak_closure_inner.nim(6, 3)
+  called from tests/bad/leak_closure_inner.nim(13, 7)
+  called from tests/bad/leak_closure_inner.nim(16, 1)
+  block 4 holds the variables of make that closures capture
+  its variable inner holds the closure at tests/bad/leak_closure_inner.nim(7, 20), which uses these variables too
+  help: a closure that another closure of the same proc captures is stored with the variables it uses itself, and reference counting never frees such a block. Declare the captured one as a nested proc and call it by its name, or make the variable nilable and set it to nil after the last call.

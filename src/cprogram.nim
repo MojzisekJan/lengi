@@ -4,7 +4,7 @@
 ## The compiler of Nim 2 makes C files with the lines of the Nim files, so its programs are run in the same way.
 
 import std / [strutils, syncio, os, paths, files, dirs]
-import values, cheaders, cfiles, modules
+import values, cheaders, cachefiles, cfiles, modules
 
 type
   CFile* = object
@@ -33,11 +33,10 @@ proc writeProgram*(folder, name, compiler: string; sources: seq[CFile]; library 
     for option in source.options: text.add " " & escaped(option)
     text.add "))\n"
   text.add ")\n"
-  try:
-    createDir path(folder & "/c/" & name)
-    writeFile folder & "/c/" & name & ".final.build.nif", text
-    result = ""
-  except: result = "cannot write to the folder " & folder
+  let dir = folder & "/c/" & name
+  try: createDir path(dir)
+  except: discard
+  result = if replaceFile(dir & ".final.build.nif", text): "" else: "cannot write to the folder " & folder
 
 proc isCProgram*(dir: string): bool = buildFile(dir).contains(ProgramMark)
 
@@ -47,7 +46,9 @@ proc loadCProgram*(p: Program; dir: string): string =
   let at = build.find(NimMark)
   if at >= 0:
     p.hasNim = true
-    nimFolder = quotedParts(build.substr(at, build.find(')', at)))[0]
+    let folders = quotedParts(build.substr(at, build.find(')', at)))
+    if folders.len == 0: return "the build file of " & dir & " does not name the library of Nim"
+    nimFolder = folders[0]
   loadCFiles p, dir
   result = ""
   if p.cProblems.len > 0: return p.cProblems[0]

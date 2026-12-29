@@ -49,6 +49,10 @@ proc poll*(files: var seq[WaitFile]; timeout: int32): int32 =
   elif timeout > 0'i32: hostPoll(nil, 0'u, timeout)
   else: 0'i32
 
+proc later*(time, wait: int64): int64 =
+  ## The largest time below `Never` when the sum is too large.
+  if wait >= Never - time: Never - 1'i64 else: time + wait
+
 proc hasInner*(d: Descriptors): bool {.inline.} = d.inner.len > 0
 
 proc addInner*(d: var Descriptors; fd: int32) = d.inner.add fd
@@ -137,9 +141,11 @@ proc runTimers*(d: var Descriptors; now: int64): bool =
     let next = d.timers[i].next
     if next <= now:
       var count = 1'u64
-      if d.timers[i].interval > 0'i64:
-        count = uint64((now - next) div d.timers[i].interval + 1'i64)
-        d.timers[i].next = next + int64(count) * d.timers[i].interval
+      let interval = d.timers[i].interval
+      if interval > 0'i64:
+        let missed = (now - next) div interval
+        count = uint64(missed + 1'i64)
+        d.timers[i].next = later(next + missed * interval, interval)
       else: d.timers[i].next = Never
       discard hostWrite(d.timers[i].fd, cast[pointer](addr count), 8)
       result = true

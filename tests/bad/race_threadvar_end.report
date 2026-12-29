@@ -1,0 +1,7 @@
+lengi: error: data-race: the release of global mine of 8 bytes races with the write by the main thread
+  at std/rawthreads.nim in threadProcWrapper
+  the write by the main thread was at tests/bad/race_threadvar_end.nim(25, 3)
+  allocated at tests/bad/race_threadvar_end.nim(10, 8)
+  in thread 1, created at tests/bad/race_threadvar_end.nim(23, 3)
+  this run had --seed:0
+  help: protect the variable with a lock, make both accesses atomic, or join the thread first.

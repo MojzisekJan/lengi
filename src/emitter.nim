@@ -22,6 +22,7 @@ type
     imm*: int64
     ty*: Ty
     pos, width: int32
+    skew: int32    ## how far a bit field is behind a multiple of `align`
 
   LengthKind* = enum
     NoLength, SeqLength, StringLength   ## see `lengthStored` in lower.nim
@@ -45,6 +46,7 @@ type
     ovfReg*, retReg*: int32
     arrayNode*: int               ## the field that `seekArray` has found, or 0
     arrayLevels*: int             ## how many times it has to be an array
+    arrayAlign*: int32            ## of the array that the last cast made a pointer, or 0. In a packed struct it is low.
     isEnd*: bool                  ## nothing of a larger object follows the last `place`, for `--array-bounds`
     locals*: Table[SymId, Val]
     types*: LocalTypes            ## of `locals`, only with `FusesProducts`
@@ -149,9 +151,10 @@ proc regVal*(r: int32; ty: Ty): Val = Val(kind: VReg, reg: r, align: 1'i32, imm:
 proc memVal*(r: int32; off: int64; ty: Ty; align: int32): Val =
   Val(kind: VMem, reg: r, align: align, imm: off, ty: ty)
 
-proc bitsVal*(r: int32; off: int64; ty: Ty; info: FieldInfo): Val =
-  Val(kind: VBits, reg: r, align: 1'i32, imm: off + int64(info.offset), ty: ty, pos: int32(info.bitPos),
-      width: int32(info.bitWidth))
+proc bitsVal*(obj: Val; ty: Ty; info: FieldInfo): Val =
+  let align = min(min(ty.align, obj.align), 8'i32)
+  Val(kind: VBits, reg: obj.reg, align: align, imm: obj.imm + int64(info.offset), ty: ty, pos: int32(info.bitPos),
+      width: int32(info.bitWidth), skew: int32(info.offset mod int(align)))
 
 proc unsupported*(c: var Lower; what: string): Val {.discardable.} =
   ## Reported when the program gets there, a program may contain what it never runs.
@@ -252,15 +255,15 @@ proc addressReg*(c: var Lower; v: Val; want = Anywhere): int32 =
 proc extOp(t: Ty): Op =
   if t.kind == TInt:
     case t.size
-    of 1'i32: result = OpSext8
-    of 2'i32: result = OpSext16
-    of 4'i32: result = OpSext32
+    of 1'i64: result = OpSext8
+    of 2'i64: result = OpSext16
+    of 4'i64: result = OpSext32
     else: result = OpNop
   else:
     case t.size
-    of 1'i32: result = OpZext8
-    of 2'i32: result = OpZext16
-    of 4'i32: result = OpZext32
+    of 1'i64: result = OpZext8
+    of 2'i64: result = OpZext16
+    of 4'i64: result = OpZext32
     else: result = OpNop
 
 proc extend(x: int64; t: Ty): int64 =
@@ -275,7 +278,7 @@ proc extend(x: int64; t: Ty): int64 =
 
 proc fitsIn(a, b: Ty): bool =
   ## Every value of the integer type `a` has the same canonical form in `b`.
-  if b.size == 8'i32 or a.kind == TBool: return true
+  if b.size == 8'i64 or a.kind == TBool: return true
   if a.kind == TInt: return b.kind == TInt and a.size <= b.size
   result = a.size < b.size or (a.size == b.size and b.kind != TInt)
 
@@ -285,8 +288,8 @@ proc wrap*(c: var Lower; r: int32; ty: Ty) =
 
 proc bitsOf32(x: float32): int64 = int64(cast[uint32](x))
 
-proc floatBits(x: float64; size: int32): int64 =
-  if size == 4'i32: bitsOf32(float32(x))
+proc floatBits(x: float64; size: int64): int64 =
+  if size == 4'i64: bitsOf32(float32(x))
   else: cast[int64](x)
 
 proc floatConv(c: var Lower; k: FloatConv; v: Val; ty: Ty; want: int32; imm = 0'i64): Val =
@@ -295,19 +298,19 @@ proc floatConv(c: var Lower; k: FloatConv; v: Val; ty: Ty; want: int32; imm = 0'
   emit c, instr(OpFloatConv, result.reg, s, 0'i32, imm, uint8(ord(k)), int16(v.ty.size))
 
 proc toFloat(c: var Lower; v: Val; ty: Ty; want: int32): Val =
-  let small = ty.size == 4'i32
+  let small = ty.size == 4'i64
   if v.ty.kind == TFloat:
     if v.ty.size == ty.size:
       result = v
       result.ty = ty
-    elif v.kind == VImm and small: result = immVal(floatBits(cast[float64](v.imm), 4'i32), ty)
+    elif v.kind == VImm and small: result = immVal(floatBits(cast[float64](v.imm), 4'i64), ty)
     else: result = floatConv(c, (if small: F64ToF32 else: F32ToF64), v, ty, want)
   elif v.ty.kind == TInt:
     result = floatConv(c, (if small: IntToF32 else: IntToF64), v, ty, want)
   else:
     result = floatConv(c, (if small: UIntToF32 else: UIntToF64), v, ty, want)
 
-proc emitFloat*(c: var Lower; f: FloatOp; dest, a, b: int32; size: int32) =
+proc emitFloat*(c: var Lower; f: FloatOp; dest, a, b: int32; size: int64) =
   emit c, instr(OpFloat, dest, a, b, 0'i64, uint8(ord(f)), int16(size))
 
 proc convert*(c: var Lower; v: Val; ty: Ty; want = Anywhere): Val =
@@ -329,7 +332,7 @@ proc convert*(c: var Lower; v: Val; ty: Ty; want = Anywhere): Val =
       result = regVal(target(c, want), ty)
       emitFloat c, FNe, result.reg, s, zero, v.ty.size
     else:
-      result = floatConv(c, FloatToInt, v, ty, want, (if ty.kind == TInt: int64(ty.size) else: -int64(ty.size)))
+      result = floatConv(c, FloatToInt, v, ty, want, (if ty.kind == TInt: ty.size else: -ty.size))
   elif ty.kind == TBool:
     if v.kind == VImm: result = immVal(int64(ord(v.imm != 0'i64)), ty)
     elif v.ty.kind == TBool: result = v
@@ -345,12 +348,12 @@ proc convert*(c: var Lower; v: Val; ty: Ty; want = Anywhere): Val =
     emit c, extOp(ty), result.reg, v.reg, 0'i32
 
 proc promote*(t: Ty): Ty =
-  if t.kind == TFloat or t.size >= 4'i32: t else: plain(TInt, 4)
+  if t.kind == TFloat or t.size >= 4'i64: t else: plain(TInt, 4)
 
 proc usual*(a, b: Ty): Ty =
   ## The usual arithmetic conversions.
   if a.kind == TFloat or b.kind == TFloat:
-    let wide = (a.kind == TFloat and a.size == 8'i32) or (b.kind == TFloat and b.size == 8'i32)
+    let wide = (a.kind == TFloat and a.size == 8'i64) or (b.kind == TFloat and b.size == 8'i64)
     return plain(TFloat, if wide: 8 else: 4)
   let x = promote(a)
   let y = promote(b)
@@ -364,15 +367,15 @@ proc load*(c: var Lower; v: Val; want = Anywhere): Val =
   if v.kind notin {VMem, VBits} or not isScalar(v.ty): return v
   result = regVal(target(c, want), v.ty)
   if v.kind == VBits:
-    let signed = int32(ord(v.ty.kind == TInt))
-    emit c, instr(OpLoadBits, result.reg, v.reg, signed, v.imm, uint8(v.pos), int16(v.width))
+    let place = bitOperand(v.ty.kind == TInt, v.align, v.skew)
+    emit c, instr(OpLoadBits, result.reg, v.reg, place, v.imm, uint8(v.pos), int16(v.width))
     return
   let valid = validIndex(c.m, v.ty)
-  if v.ty.size == 8'i32 and v.align == 8'i32 and valid < 0'i32:
+  if v.ty.size == 8'i64 and v.align == 8'i32 and valid < 0'i32:
     emit c, OpLoad8, result.reg, v.reg, 0'i32, v.imm
   else:
     let op = if valid >= 0'i32: OpLoadValid
-             elif v.ty.kind == TInt and v.ty.size < 8'i32: OpLoadS
+             elif v.ty.kind == TInt and v.ty.size < 8'i64: OpLoadS
              else: OpLoadU
     let values = if valid >= 0'i32: validOperand(c.m[], int(valid)) else: 0'i32
     emit c, instr(op, result.reg, v.reg, values, v.imm, uint8(v.ty.size), int16(v.align))
@@ -385,7 +388,8 @@ proc store*(c: var Lower; dest, v: Val) =
   else:
     let x = convert(c, v, dest.ty)
     if dest.kind == VBits:
-      emit c, instr(OpStoreBits, dest.reg, inReg(c, x), 0'i32, dest.imm, uint8(dest.pos), int16(dest.width))
+      let place = bitOperand(false, dest.align, dest.skew)
+      emit c, instr(OpStoreBits, dest.reg, inReg(c, x), place, dest.imm, uint8(dest.pos), int16(dest.width))
     elif x.kind == VImm and x.imm == int64(cast[int32](x.imm)):
       emit c, instr(OpStoreI, dest.reg, int32(x.imm), 0'i32, dest.imm, uint8(dest.ty.size), int16(dest.align))
     else:
@@ -397,10 +401,10 @@ proc smallAlign*(v: Val): uint8 =
 
 proc copyAgg*(c: var Lower; dest, v: Val) =
   if dest.kind != VMem or v.kind != VMem: return
-  if dest.ty.size > 0'i32:
+  if dest.ty.size > 0'i64:
     let a = addressReg(c, dest)
     let b = addressReg(c, v)
-    emit c, instr(OpCopy, a, b, 0'i32, int64(dest.ty.size), smallAlign(v), int16(smallAlign(dest)))
+    emit c, instr(OpCopy, a, b, 0'i32, dest.ty.size, smallAlign(v), int16(smallAlign(dest)))
 
 proc addrConst*(c: var Lower; p: Pointer; ty: Ty; want = Anywhere): Val =
   c.m.consts.add p
@@ -421,7 +425,8 @@ proc tempFor*(c: var Lower; ty: Ty): Val =
 
 proc newLower*(m: Machine; p: Proc; node: Cursor): Lower =
   Lower(m: m, p: p, node: node, user: node, nodeIdx: -1'i32, next: 0'i32, slot: 0'i32, temp: 0'i32,
-        ovfReg: 0'i32, retReg: 0'i32, arrayNode: 0, arrayLevels: 0, isEnd: false, locals: initTable[SymId, Val](),
+        ovfReg: 0'i32, retReg: 0'i32, arrayNode: 0, arrayLevels: 0, arrayAlign: 0'i32,
+        isEnd: false, locals: initTable[SymId, Val](),
         types: initTable[SymId, Cursor](), taken: initHashSet[SymId](),
         vflags: initHashSet[SymId](), labels: @[], named: initTable[SymId, int32](), blocks: @[], blk: -1'i32,
         breaks: @[], varCount: 0'i32, tempCount: 0'i32, triesLock: false, start: default(NifLineInfo), usesOvf: false,

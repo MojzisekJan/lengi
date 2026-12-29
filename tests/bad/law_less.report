@@ -1,0 +1,4 @@
+lengi: error: broken-law: a < a is true
+  at tests/bad/law_less.nim(7, 1) in `<`
+  a is Task(priority: 1, name: "a"), compared at tests/bad/law_less.nim(10, 61)
+  help: a sort gives a wrong or changing order with it. Compare one part after the other, where the next one decides only when the parts before it are equal. Equal values need 0, and the difference of two numbers can overflow.

@@ -1,0 +1,7 @@
+lengi: error: data-race: write of 8 bytes of global guard of 64 bytes races with the atomic read by thread 1
+  at tests/bad/race_lock_end.nim(27, 11) in main
+  called from tests/bad/race_lock_end.nim(30, 6) in the top level of race_lock_end.nim
+  the atomic read by thread 1 was at tests/bad/race_lock_end.nim(19, 11)
+  allocated at tests/bad/race_lock_end.nim(14, 3)
+  this run had --seed:0
+  help: protect the variable with a lock, make both accesses atomic, or join the thread first.

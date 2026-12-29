@@ -1,3 +1,4 @@
+# exit: 7
 # A program may end with an exit code of its own.
 import std/syncio
 

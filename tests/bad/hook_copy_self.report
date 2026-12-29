@@ -1,0 +1,13 @@
+lengi: error: broken-hook: use-after-free: 32-byte read of released heap block of 32 bytes
+  at std/system/memory.nim in copyMem
+  called from tests/bad/hook_copy_self.nim(20, 5) in clone
+  called from tests/bad/hook_copy_self.nim(27, 10) in =copy
+  the test ran =copy(x, x), =destroy(x)
+  x is the value that the program destroys at tests/bad/hook_copy_self.nim(41, 5)
+  allocated at tests/bad/hook_copy_self.nim(19, 56)
+  called from tests/bad/hook_copy_self.nim(22, 59)
+  called from tests/bad/hook_copy_self.nim(40, 11)
+  freed at tests/bad/hook_copy_self.nim(11, 18)
+  called from tests/bad/hook_copy_self.nim(25, 3)
+  called from tests/bad/hook_copy_self.nim(10, 1)
+  help: after =wasMoved(x), =destroy(x) must do nothing, and all other hooks must still work with x. A value and its copy must be independent: each is destroyed once, in any order. =copy(x, x) must keep the value.

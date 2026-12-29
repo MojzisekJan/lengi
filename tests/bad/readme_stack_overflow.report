@@ -1,0 +1,5 @@
+lengi: error: stack-overflow: the calls are 1200000 deep, lengi cannot run more
+  at tests/bad/readme_stack_overflow.nim(3, 29) in sum
+  ... 49 more calls from the same line
+  ... and 1199950 more callers
+  help: does every path of the recursion come to an end? lengi does not know the size of the real stack, often it is 8 MB for the main thread and less for others. The compiled program can stop earlier than lengi.

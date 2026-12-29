@@ -1,0 +1,12 @@
+lengi: error: lock-order: threads take these locks in different orders, so another run may end in a deadlock
+  at tests/bad/lock_order_three.nim(18, 96) in work
+  called from std/rawthreads.nim in threadProcWrapper
+  thread 3 took heap block of 192 bytes at tests/bad/lock_order_three.nim(18, 79)
+  and then asked for heap block of 192 bytes at tests/bad/lock_order_three.nim(18, 96)
+  thread 1 took heap block of 192 bytes at tests/bad/lock_order_three.nim(18, 79)
+  and then asked for heap block of 192 bytes at tests/bad/lock_order_three.nim(18, 96)
+  thread 2 took heap block of 192 bytes at tests/bad/lock_order_three.nim(18, 79)
+  and then asked for heap block of 192 bytes at tests/bad/lock_order_three.nim(18, 96)
+  in thread 3, created at tests/bad/lock_order_three.nim(26, 21)
+  this run had --seed:0
+  help: take these locks in the same order in all threads. This run did not hang, which depends on the timing.

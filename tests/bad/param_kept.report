@@ -1,0 +1,7 @@
+lengi: error: changed-param: parameter item is read after a write to its location that did not go through item
+  at tests/bad/param_kept.nim(26, 16) in take
+  called from tests/bad/param_kept.nim(30, 6) in the top level of param_kept.nim
+  the other write was at tests/bad/param_kept.nim(21, 12)
+  in the call at tests/bad/param_kept.nim(25, 3)
+  allocated at tests/bad/param_kept.nim(29, 22)
+  help: a `var` parameter needs its location for itself until the call ends, and any other parameter keeps its value. Copy the value to a variable and pass that, or make the change through the parameter.

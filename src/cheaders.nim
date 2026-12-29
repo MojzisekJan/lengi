@@ -4,7 +4,7 @@
 ## its answer.
 
 import std / [tables, strutils, os, files, dirs, paths, syncio]
-import platform
+import platform, cachefiles
 
 type
   Question* = object
@@ -26,12 +26,12 @@ const
 proc hostGetpid(): int32 {.importc: "getpid", header: "<unistd.h>".}
 
 proc unescaped*(s: string): string =
-  ## Of a NIF string, where `\3A` is a colon.
+  ## Of a NIF string, where `\3A` is a colon. A backslash without two digits stays, so that no other name comes out.
+  const Digits = "0123456789ABCDEF"
   result = ""
   var i = 0
   while i < s.len:
-    if s[i] == '\\' and i + 2 < s.len:
-      const Digits = "0123456789ABCDEF"
+    if s[i] == '\\' and i + 2 < s.len and Digits.find(s[i + 1]) >= 0 and Digits.find(s[i + 2]) >= 0:
       result.add char(Digits.find(s[i + 1]) * 16 + Digits.find(s[i + 2]))
       i += 3
     else:
@@ -187,19 +187,19 @@ proc refuse(answers: var Answers; questions: seq[Question]; q: Query; problem: s
 
 const Endings = [".c", ".o", ".log"]
 
+proc removeFiles*(name: string) =
+  for ending in Endings: discard tryRemoveFile(path(name & ending))
+  if name.endsWith("/headers"): discard tryRemoveFinalDir(path(name.substr(0, name.len - len("/headers") - 1)))
+
 proc writableName*(dir: string): string =
   ## For files that `removeFiles` deletes, their names have one of `Endings`. The folder of the program is read-only in
   ## a sandbox. In a folder for all users the files are in one of their own, where nobody else can put a link.
   result = dir & "/headers-" & $hostGetpid()
-  try: writeFile result & ".c", ""
-  except:
+  removeFiles result           # links with these names
+  if not createNew(result & ".c"):
     result = getEnv("TMPDIR", "/tmp") & "/lengi-XXXXXX"
     discard hostMakeFolder(cast[pointer](result.toCString))   # without a folder no file can be written, and that is reported
     result.add "/headers"
-
-proc removeFiles*(name: string) =
-  for ending in Endings: discard tryRemoveFile(path(name & ending))
-  if name.endsWith("/headers"): discard tryRemoveFinalDir(path(name.substr(0, name.len - len("/headers") - 1)))
 
 proc ask*(questions: seq[Question]; dir: string): Answers =
   ## `dir` is the folder with the Leng files. No question may be there twice.

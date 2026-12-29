@@ -1,0 +1,4 @@
+lengi: error: broken-law: hash(a) is another number when the same value is at another address
+  at tests/bad/law_hash_place.nim(9, 1) in hash
+  a is Key(parts: [0, 0, 0, 0], name: "k0"), compared at tests/bad/law_hash_place.nim(12, 23)
+  help: a table loses keys or stores them twice when `==` and hash contradict each other. Compute the hash only from what `==` compares, and in the same way.

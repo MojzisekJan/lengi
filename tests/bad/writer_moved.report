@@ -1,0 +1,4 @@
+lengi: error: null-access: 8-byte read through a nil pointer
+  at tests/bad/writer_moved.nim(19, 12) in main
+  called from tests/bad/writer_moved.nim(21, 1) in the top level of writer_moved.nim
+  help: the pointer is nil. Was it ever set, or did a call that returns nil on failure go unchecked?

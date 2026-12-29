@@ -1,0 +1,4 @@
+lengi: error: out-of-bounds: -2-byte read at offset 0 of global text of 3 bytes
+  at tests/bad/oob_write_call.nim(5, 9) in the top level of oob_write_call.nim
+  allocated at tests/bad/oob_write_call.nim(4, 5)
+  help: check the index and the size that was allocated. Raw pointers and slices of them have no bounds checks.

@@ -1,0 +1,4 @@
+lengi: error: uninit-use: a comparison uses an uninitialised value
+  at tests/bad/origin_two_sources.nim(18, 11) in main
+  called from tests/bad/origin_two_sources.nim(20, 1) in the top level of origin_two_sources.nim
+  help: alloc and {.noinit.} variables start without a value. Set every byte before it is read, or use alloc0.

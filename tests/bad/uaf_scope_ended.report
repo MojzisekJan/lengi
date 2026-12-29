@@ -1,0 +1,6 @@
+lengi: error: use-after-free: 8-byte read of released variable (made by the compiler) of 8 bytes
+  at tests/bad/uaf_scope_ended.nim(10, 8) in main
+  called from tests/bad/uaf_scope_ended.nim(12, 1) in the top level of uaf_scope_ended.nim
+  allocated at tests/bad/uaf_scope_ended.nim(7, 9)
+  freed at tests/bad/uaf_scope_ended.nim(6, 7)
+  help: a raw pointer does not keep its target alive. A seq or string may move to a new block when it grows, so take the address again after that, or keep an index.

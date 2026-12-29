@@ -1,0 +1,10 @@
+lengi: error: leak: 2 heap blocks, 48 bytes in total, refer to each other and are not reachable
+  block 4 refers to block 5
+  allocated at tests/bad/leak_cycle_wrapper.nim(9, 16)
+  called from tests/bad/leak_cycle_wrapper.nim(12, 7)
+  called from tests/bad/leak_cycle_wrapper.nim(18, 1)
+  block 5 refers to block 4
+  allocated at tests/bad/leak_cycle_wrapper.nim(9, 16)
+  called from tests/bad/leak_cycle_wrapper.nim(13, 7)
+  called from tests/bad/leak_cycle_wrapper.nim(18, 1)
+  help: reference counting never frees refs that refer to each other. Set one of these fields to nil when the objects are no longer needed, or declare it {.cursor.} if another ref keeps its target alive for as long as the field is used. If the blocks are from alloc, free each of them with dealloc.

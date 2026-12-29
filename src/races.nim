@@ -40,7 +40,8 @@ type
 
   Races* = object
     active*: bool
-    clocks: seq[Clock]     ## of the threads
+    clocks: seq[Clock]     ## of the threads, empty after the join
+    ends: seq[uint32]      ## the own number in the clock of a joined thread
     acquired: seq[Clock]   ## seen by relaxed loads, counts after an acquire fence
     fenced: seq[Clock]     ## at the last release fence
     released: Table[uint64, Clock]   ## by the address of the lock or atomic variable
@@ -68,7 +69,7 @@ proc noAccess(): Access =
          allocates: false)
 
 proc initRaces*(): Races =
-  Races(active: false, clocks: @[@[1'u32]], acquired: @[newSeq[uint32](0)], fenced: @[newSeq[uint32](0)],
+  Races(active: false, clocks: @[@[1'u32]], ends: @[0'u32], acquired: @[newSeq[uint32](0)], fenced: @[newSeq[uint32](0)],
         released: initTable[uint64, Clock](), stores: initStores(), order: initLockGraph(),
         shadows: @[], births: @[], pool: @[noAccess()], free: 0'i32, unnamed: @[])
 
@@ -99,6 +100,7 @@ proc started*(r: var Races; parent, child: int) =
   while c.len <= child: c.add 0'u32
   c[child] = 1'u32
   r.clocks.add c
+  r.ends.add 0'u32
   r.acquired.add newSeq[uint32](0)
   r.fenced.add newSeq[uint32](0)
   addThread r.order, parent
@@ -119,10 +121,14 @@ proc joined*(r: var Races; me, other: int; alone: bool) =
   ## `alone`: no other thread is left. If this one has seen the end of all others, nothing can race any more.
   let c = r.clocks[other]
   join r.clocks[me], c
+  r.ends[other] = c[other]
+  r.clocks[other] = @[]        # each clock is as long as the number of threads before it
+  r.acquired[other] = @[]
+  r.fenced[other] = @[]
   joined r.order, me, other, alone
   if not alone: return
   for i in 0 ..< r.clocks.len:
-    if i != me and r.clocks[i][i] > seen(r.clocks[me], i): return
+    if i != me and max(r.ends[i], (if r.clocks[i].len > 0: r.clocks[i][i] else: 0'u32)) > seen(r.clocks[me], i): return
   r.active = false
   clear r
 
@@ -145,6 +151,8 @@ proc places*(r: var Races; p: Pointer; width: int; who: AtomicAccess; use: Atomi
 proc knowsNewest*(r: var Races; me: int; p: Pointer; width: int): bool =
   knowsNewest(r.stores, p.address, width, r.clocks[me])
 
+proc isCut*(r: Races): bool {.inline.} = r.stores.isCut
+
 proc place*(r: Races; choice: int): int {.inline.} = r.stores.places[choice]
   ## As steps back from the newest store.
 
@@ -154,13 +162,36 @@ proc hasPlace*(r: Races; back, choices: int): bool =
 
 proc isTaken*(r: var Races; p: Pointer; width, back: int): bool = isTaken(r.stores, p.address, width, back)
 
+proc mayFail*(r: Races; back: int): bool {.inline.} = mayFail(r.stores, back)
+
 proc valueAt*(r: var Races; p: Pointer; width, back: int): Scalar = valueAt(r.stores, p.address, width, back)
 
 proc messageOf(r: var Races; p: Pointer; width, back: int): Clock =
   messageAt(r.stores, p.address, width, back, r.released.getOrDefault(p.address, newSeq[uint32](0)))
 
+proc spread(r: var Races) =
+  ## An acquire of any part of the dropped variables still learns what was released with their last store.
+  for i in 0 ..< r.stores.dropped.len:
+    let d = r.stores.dropped[i]
+    let c = r.released.getOrDefault(d.address, newSeq[uint32](0))
+    for k in 1 ..< d.width:
+      let part = d.address + uint64(k)
+      if c.len > 0: r.released[part] = c
+      else: r.released.del part
+  r.stores.dropped.shrink 0
+
+proc comesTo*(r: var Races; p: Pointer; width: int) =
+  ## Before an atomic operation. What was released with stores to parts of its bytes, or with a wider one, counts as
+  ## released here.
+  dropOverlaps r.stores, p.address, width
+  if r.stores.dropped.len == 0: return
+  spread r
+  var c = newSeq[uint32](0)
+  for k in 0 ..< width: join c, r.released.getOrDefault(p.address + uint64(k), newSeq[uint32](0))
+  if c.len > 0: r.released[p.address] = c
+
 proc keepHistory*(r: var Races; p: Pointer; width: int; old: Scalar) =
-  ## Before the first store to a variable, or the first load with sequential consistency.
+  ## Before the first store to a variable.
   if isKnown(r.stores, p.address, width): return
   begin r.stores, p.address, width, old, r.released.getOrDefault(p.address, newSeq[uint32](0))
 
@@ -169,7 +200,6 @@ proc hasHistory(r: var Races; p: Pointer) {.inline.} =
   if int(p.prov) < r.shadows.len: r.shadows[int(p.prov)].synced = true
 
 proc atomicLoad*(r: var Races; me: int; p: Pointer; width, order, back: int; event: int32) =
-  if order == SeqCst: hasHistory r, p
   noteLoad r.stores, p.address, width, back, user(me, order, event), r.clocks[me]
   let known = if isAcquire(order): joinMessage(r.stores, p.address, width, back, r.clocks[me])
               else: joinMessage(r.stores, p.address, width, back, r.acquired[me])
@@ -232,6 +262,7 @@ proc forget(r: var Races; id: int) =
     if n != 0'i32 and r.shadows[id].synced:
       for k in 0 ..< 8: r.released.del base + uint64(8 * i + k)
       forget r.stores, base + uint64(8 * i)
+      forget r.order, base + uint64(8 * i)
     while n != 0'i32:
       let next = r.pool[int(n)].next
       drop r, n
@@ -319,8 +350,9 @@ proc access*(r: var Races; m: Memory; me: int; p: Pointer; size: int; write, ato
   let id = shadowOf(r, m, p.prov, p.address)
   if id < 0: return
   if racesWithBirth(r, me, id, r.shadows[id].base, other): return true
-  if write and not atomic and r.shadows[id].synced:     # no later load can see an older value
-    for i in 0 .. (int(p.address and 7'u64) + size - 1) shr 3: forget r.stores, p.address + uint64(8 * i)
+  if write and not atomic and r.shadows[id].synced:
+    overwritten r.stores, p.address, size
+    if r.stores.dropped.len > 0: spread r
   let first = int(p.address - r.shadows[id].base)
   let last = min(first + size, int(r.shadows[id].size)) - 1
   let heads = r.shadows[id].heads

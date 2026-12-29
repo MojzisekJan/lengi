@@ -1,0 +1,4 @@
+lengi: error: bad-conversion: conversion of nan to a signed integer of 64 bits, which cannot hold it
+  at tests/bad/readme_bad_conversion.nim(3, 58) in percent
+  called from tests/bad/readme_bad_conversion.nim(5, 6) in the top level of readme_bad_conversion.nim
+  help: C does not define the result, and processors give different ones. Test the range before the conversion, NaN is outside of every range.

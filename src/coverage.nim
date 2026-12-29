@@ -166,8 +166,14 @@ proc numberIn(s: string): int =
   ## The digits at the start.
   result = 0
   for c in s:
-    if c notin {'0'..'9'}: return
+    if c notin {'0'..'9'} or result > 99_999_999: return
     result = 10 * result + ord(c) - ord('0')
+
+proc isNote(line: string): bool =
+  ## A program can write to the file of the notes through `/proc/self/fd`, also in the sandbox.
+  let parts = line.split(Separator)
+  if parts[0] in ["source", "proc", "line", "ran", "assume"]: parts.len >= 3
+  else: parts[0] == "unsafe" and parts.len >= 4
 
 proc addUnused(notes: seq[string]; known: var Table[string, seq[int]]; lines: var seq[Line]; owners: var seq[Owner]) =
   ## The procs in the sources with no line between their first and last one that a program had. `notes` has them one after
@@ -202,7 +208,7 @@ proc granted(notes: string; lines: seq[Line]): Granted =
   for one in lines: ran[$one.line & Separator & one.file] = one.ran
   var seen = initHashSet[string]()
   for note in splitLines(notes):
-    if not (note.startsWith("assume") or note.startsWith("unsafe")) or seen.contains(note): continue
+    if not (note.startsWith("assume") or note.startsWith("unsafe")) or seen.contains(note) or not isNote(note): continue
     seen.incl note
     let parts = note.split(Separator)
     let file = parts[parts.len - 1]
@@ -226,8 +232,8 @@ proc collect(notes: string; owners: var seq[Owner]): seq[Line] =
   var unused: seq[string] = @[]
   var isSource = false
   for note in splitLines(notes):
+    if not isNote(note): continue
     let kind = note.find(Separator)
-    if kind < 0: continue
     let rest = note.substr(kind + 1)
     let middle = rest.find(Separator)
     if note.startsWith("assume") or note.startsWith("unsafe"): continue

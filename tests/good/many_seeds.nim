@@ -1,4 +1,5 @@
 # lengi: --many-seeds:3
+# exit: 7
 # Every run gets the whole input, and the exit code 7 of the first one is not hidden.
 import std/syncio
 proc read(fd: cint; p: pointer; n: csize_t): int {.importc, header: "<unistd.h>".}

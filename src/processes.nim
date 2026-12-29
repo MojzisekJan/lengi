@@ -22,6 +22,7 @@ type
     childFinding: nil ptr int32     ## shared by all of them, nil before the first one is started
     sharedFile: string              ## with this memory, "" if another process removes it or there is none
     isChild*: bool
+    parent: int32                   ## of a child
     spawns: Spawns
 
   Restart* = object
@@ -33,6 +34,7 @@ type
 const
   PollTime = 1_000_000'i64          ## nanoseconds until a waiting parent looks again
   NoHang = 1'i32
+  ESRCH = 3
   ReadWrite = 3'i32
   SharedAnonymous = int32(MapAnonymous or 1)
   SharedFile = 1'i32
@@ -70,8 +72,9 @@ proc nameOfShared(): string =
   let value = hostGetenv(name.toCString)
   result = if value == nil: "" else: $cast[cstring](value)
 
-proc initFamily*(): Family = Family(children: @[], shells: @[], childFinding: nil, sharedFile: "", isChild: false,
-                                  spawns: initSpawns())
+proc initFamily*(): Family =
+  Family(children: @[], shells: @[], childFinding: nil, sharedFile: "", isChild: false, parent: 0'i32,
+         spawns: initSpawns())
 
 proc sharedMemory(fd, flags: int32): nil ptr int32 =
   let p = hostMmap(nil, 4096'u, ReadWrite, flags, fd, 0)
@@ -131,6 +134,7 @@ proc fork(family: var Family; t: var Threads; h: Host; again: Restart; code: var
   if sharesMemory(h): return failure(Unsupported, "fork with memory that is mapped with MAP_SHARED")
   if hasTimers(t): return failure(Unsupported, "fork with a timerfd")
   if not share(family, again): return failure(Unsupported, "no memory for fork")
+  let own = cGetpid()
   let pid = hostFork()
   code = int(pid)
   result = ok()
@@ -140,6 +144,7 @@ proc fork(family: var Family; t: var Threads; h: Host; again: Restart; code: var
     family.children = @[]
     family.shells = @[]
     family.isChild = true
+    family.parent = own
 
 proc wait(family: var Family; t: var Threads; m: Machine; a: Regs; now: int64; code: var int;
           act: var Action): Failure =
@@ -164,11 +169,12 @@ proc wait(family: var Family; t: var Threads; m: Machine; a: Regs; now: int64; c
 proc kill(family: Family; s: Signals; pid, sig: int32; code: var int): Failure =
   ## Signal 0 only asks whether the process exists.
   if pid == cGetpid() and sendToSelf(s, sig): return ok()
-  if sig != 0'i32 and pid != cGetpid() and family.children.find(pid) < 0 and
-      not (family.isChild and pid == hostGetppid()):
+  let isParent = family.isChild and pid == family.parent
+  if sig != 0'i32 and pid != cGetpid() and family.children.find(pid) < 0 and not isParent:
     return failure(Unsupported, "kill of a process that this program has not started")
-  code = int(hostKill(pid, sig))
   result = ok()
+  if isParent and hostGetppid() != pid: code = -ESRCH      # it has ended, its number may belong to another one
+  else: code = int(hostKill(pid, sig))
 
 proc fetchStrings(m: Machine; list: Pointer; dest: var seq[Buffer]): Failure =
   ## Of an array of C strings that ends with nil.
@@ -231,6 +237,7 @@ proc exec(m: Machine; h: Host; f: CFn; a: Regs; n: int; again: Restart; code: va
     result = if f in {FnExecl, FnExeclp}: fetchList(m, f, a, n, args) else: fetchStrings(m, toPointer(a[1]), args)
   let hasEnv = f in {FnExecve, FnExecvpe}
   if not result.failed and hasEnv and a[2].bits != 0'u64: result = fetchStrings(m, toPointer(a[2]), env)
+  if not result.failed: result = adoptEnvironment(m)
   if result.failed: return
   if isLengi(path): args = withLengi(args, again)
   if hasEnv: env.add cString(SharedName & "=" & nameOfShared())
@@ -252,6 +259,7 @@ proc spawnProgram(family: var Family; t: var Threads; m: Machine; h: Host; f: CF
   result = fetchCString(m, toPointer(a[1]), path)
   if not result.failed: result = fetchStrings(m, toPointer(a[4]), args)
   if not result.failed and a[5].bits != 0'u64: result = fetchStrings(m, toPointer(a[5]), env)
+  if not result.failed: result = adoptEnvironment(m)
   if result.failed: return
   if not share(family, again): return failure(Unsupported, "no memory for " & $f)
   if isLengi(path): args = withLengi(args, again)
@@ -288,6 +296,7 @@ proc system(family: var Family; t: var Threads; m: Machine; h: Host; a: Regs; no
     if hasTimers(t): return failure(Unsupported, "system with a timerfd")
     var command: Buffer = @[]
     result = fetchCString(m, toPointer(a[0]), command)
+    if not result.failed: result = adoptEnvironment(m)
     if result.failed: return
     discard share(family, again)
     let pid = startShell(command)
@@ -325,8 +334,8 @@ proc processCall*(family: var Family; t: var Threads; s: Signals; m: Machine; h:
   else: result = misplaced(f)
   if act == Wait: return
   finished t
-  if code == -EINTR:
-    setErrno m, h, EINTR
+  if code == -EINTR or code == -ESRCH:
+    setErrno m, h, -code
     code = -1
   elif code < 0: keepErrno m, h
   dest = number(code)

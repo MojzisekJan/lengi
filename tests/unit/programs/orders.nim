@@ -1,7 +1,8 @@
 {.feature: "assumeSync".}
 # Runs small threads for tests/unit/torders.nim and tmodel.nim. Every argument is one thread, its steps are words of letters:
 #   l V O      load the variable V (x y z) with the memory order O: r relaxed, a acquire or release, s sequentially
-#              consistent, for updates also q acquire and b both, acquire and release
+#              consistent, for updates also q acquire and b both, acquire and release, for compare-exchanges
+#              also m relaxed with sequential consistency for a failure
 #   s V O N    store the number N        e V O N   exchange        a V O N   add
 #   c V O M N  compare-exchange from M to N              w V O M N   the weak one
 #   f          fence        h O   the same with the order O                     n         a step on a variable of its own
@@ -28,6 +29,7 @@ var
 proc orderOf(c: char; stores: bool): MemoryOrder =
   case c
   of 'r': moRelaxed
+  of 'm': (if stores: moRelaxed else: moSequentiallyConsistent)
   of 'a': (if stores: moRelease else: moAcquire)
   of 'q': moAcquire
   of 'b': (if stores: moAcquireRelease else: moAcquire)

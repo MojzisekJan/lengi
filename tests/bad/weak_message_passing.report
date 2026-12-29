@@ -1,0 +1,6 @@
+lengi: error: null-access: 8-byte read through a nil pointer
+  at tests/bad/weak_message_passing.nim(16, 10) in receive
+  called from std/rawthreads.nim in threadProcWrapper
+  in thread 6, created at tests/bad/weak_message_passing.nim(24, 5)
+  this run had --seed:0
+  help: the pointer is nil. Was it ever set, or did a call that returns nil on failure go unchecked?

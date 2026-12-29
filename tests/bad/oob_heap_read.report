@@ -1,0 +1,6 @@
+lengi: error: out-of-bounds: 4-byte read at offset 20 of heap block of 20 bytes
+  at tests/bad/oob_heap_read.nim(11, 17) in main
+  called from tests/bad/oob_heap_read.nim(15, 1) in the top level of oob_heap_read.nim
+  allocated at tests/bad/oob_heap_read.nim(6, 43)
+  see its history with --track:4
+  help: check the index and the size that was allocated. Raw pointers and slices of them have no bounds checks.

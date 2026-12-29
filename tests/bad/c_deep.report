@@ -1,0 +1,4 @@
+lengi: error: unsupported: code that is nested this deep
+  at tests/bad/c/c_deep.c(6, 7) in run
+  called from tests/bad/c_deep.nim(5, 6) in the top level of c_deep.nim
+  help: this is a limit of lengi and says nothing about your program. Other code for lengi can be chosen with `when defined(lengi)`. See the limits in doc/guide.md.

@@ -1,0 +1,6 @@
+lengi: error: invalid-pointer: 32-byte read at address N, which is not a pointer to anything
+  at tests/bad/writer_copy.nim(17, 4) in main
+    inlined from std/system.nim
+  called from tests/bad/writer_copy.nim(19, 1) in the top level of writer_copy.nim
+  see who wrote the value with --track:5+8
+  help: no data has this address. Perhaps it was computed, cast from a number, or it is the address of a proc.

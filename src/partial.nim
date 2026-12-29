@@ -104,8 +104,19 @@ proc partlyStored*(m: Machine; address: Pointer; size, align: int; v: Scalar): F
   result = storeParts(m.mem, address, size, align, v, knownBytes(v))
   if not result.failed: nameOrigin m.mem, address, size, originOf(v)
 
-proc loadBits*(m: Machine; p: Pointer; first, width: int; signed: bool; dest: var Scalar): Failure {.noinline.} =
+proc bitAlign(place: int32): int {.inline.} = int((place shr 8'i32) and 0xff'i32)
+
+proc alignedPlace(p: Pointer; place: int32): Pointer {.inline.} =
+  ## Where the unit of a bit field would begin that has the alignment of its type. See `bitOperand`.
+  p + -int(place shr 16'i32)
+
+proc isMisaligned(p: Pointer; place: int32): bool {.inline.} =
+  (alignedPlace(p, place).address and uint64(bitAlign(place) - 1)) != 0'u64
+
+proc loadBits*(m: Machine; p: Pointer; first, width: int; place: int32; dest: var Scalar): Failure {.noinline.} =
   ## A bit field, byte by byte, because in a packed object it can lie across the units of its type.
+  if isMisaligned(p, place):     # always an error
+    return loadScalar(m.mem, alignedPlace(p, place), bitAlign(place), bitAlign(place), dest)
   dest = number(0)
   result = ok()
   for i in first shr 3 .. (first + width - 1) shr 3:
@@ -116,14 +127,17 @@ proc loadBits*(m: Machine; p: Pointer; first, width: int; signed: bool; dest: va
     let at = 8 * i - first
     dest.bits = dest.bits or (if at >= 0: b.bits shl uint64(at) else: b.bits shr uint64(-at))
   let up = uint64(64 - width)
+  let signed = (place and 1'i32) != 0'i32
   dest.bits = if signed: cast[uint64](cast[int64](dest.bits shl up) shr cast[int64](up)) else: (dest.bits shl up) shr up
   if not dest.init:
     let start = first shr 3
     dest = withBytes(dest.bits, 0'u64, originAt(m.mem, p + start, (first + width - 1) shr 3 - start + 1))
 
-proc storeBits*(m: Machine; p: Pointer; first, width: int; v: Scalar): Failure {.noinline.} =
-  ## The other bits of the bytes stay. A byte has one flag for all of its bits and takes that of `v`. If it was
-  ## uninitialised before, its other bits become 0.
+proc storeBits*(m: Machine; p: Pointer; first, width: int; place: int32; v: Scalar): Failure {.noinline.} =
+  ## The other bits of the bytes stay. A byte has one flag for all of its bits. It is set if `v` has a value, or if the
+  ## byte had one and keeps some of its bits. The other bits of a byte that was uninitialised become 0.
+  if isMisaligned(p, place):     # always an error
+    return storeScalar(m.mem, alignedPlace(p, place), bitAlign(place), bitAlign(place), number(0))
   result = ok()
   for i in first shr 3 .. (first + width - 1) shr 3:
     let q = p + i
@@ -136,10 +150,11 @@ proc storeBits*(m: Machine; p: Pointer; first, width: int; v: Scalar): Failure {
     result = loadScalar(m.mem, q, 1, 1, b)
     if result.failed: return
     if not b.init: b.bits = 0'u64
-    b = Scalar(bits: (b.bits and not mask) or (part and mask), prov: NoAlloc, init: v.init)
+    let hasValue = v.init or b.init and mask != 0xff'u64
+    b = Scalar(bits: (b.bits and not mask) or (part and mask), prov: NoAlloc, init: hasValue)
     result = storeScalar(m.mem, q, 1, 1, b)
     if result.failed: return
-    if not v.init: nameOrigin m.mem, q, 1, originOf(v)
+    if not hasValue: nameOrigin m.mem, q, 1, originOf(v)
 
 proc bitBytes*(p: Pointer; i: Instr): Pointer = p + int(i.k shr 3'u8)
 proc bitByteCount*(i: Instr): int = (int(i.k and 7'u8) + int(i.x) + 7) shr 3

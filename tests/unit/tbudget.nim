@@ -134,6 +134,9 @@ discard execShellCmd("bin/lengi --budget " & Folder & "/titems.nim 2>" & Err)
 check "without test", contents(Err), "lengi: --budget needs `lengi test FOLDER`\n"
 when defined(linux):
   if execShellCmd("bwrap --ro-bind / / true 2>/dev/null") == 0: check "in the sandbox", test("--budget --sandbox"), AllOk
+  else:
+    echo "tbudget: the sandbox does not work here, no test with it"
+    if getEnv("LENGI_ALL_TESTS", "").len > 0: inc errors
 
 echo "tbudget: ", errors, " errors"
 if errors > 0: quit 1

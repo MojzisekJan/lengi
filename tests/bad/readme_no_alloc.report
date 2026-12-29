@@ -1,0 +1,6 @@
+lengi: error: no-alloc: mix has the pragma noAlloc, but a heap block of 16 bytes is allocated
+  at tests/bad/readme_no_alloc.nim(5, 46) in record
+    inlined from std/system/seqimpl.nim
+  called from tests/bad/readme_no_alloc.nim(9, 3) in mix
+  called from tests/bad/readme_no_alloc.nim(13, 6) in the top level of readme_no_alloc.nim
+  help: a proc with the pragma noAlloc and the procs it calls must not take memory from the heap. Reserve it before the call, or use a buffer of a fixed size.

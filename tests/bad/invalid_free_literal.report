@@ -1,0 +1,4 @@
+lengi: error: invalid-free: release of constant string literal of 12 bytes, which is not a heap block
+  at tests/bad/invalid_free_literal.nim(7, 3) in main
+  called from tests/bad/invalid_free_literal.nim(9, 1) in the top level of invalid_free_literal.nim
+  help: only the start of a block from alloc, alloc0 or realloc can be freed, not a place inside of it, a variable or a literal.

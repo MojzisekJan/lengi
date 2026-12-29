@@ -44,12 +44,15 @@ if getEnv("NIM", "").len > 0:
   let text = growth("nim --growth " & Folder & "nim2/growth.nim")
   check "Nim 2", claims(text), "n^2 hasTwice\nn^2 pairsOf\n"
   check "a place in Nim 2", $text.contains("/nim2/growth.nim(13), called from "), "true"
-else: echo "tgrowth: NIM is not set, no test of Nim 2"
+else:
+  echo "tgrowth: NIM is not set, no test of Nim 2"
+  if getEnv("LENGI_ALL_TESTS", "").len > 0: inc errors
 let json = growth("--growth --format:json " & Folder & "growth.nim")
 check "JSON", json.substr(0, 26), "{\"kind\":\"growth\",\"checked\":"
 check "a proc in JSON", $json.contains("{\"proc\":\"hasTwice\",\"file\":\"tests/unit/programs/growth.nim\",\"line\":14,\"power\":2."), "true"
 check "without the option", growth(Folder & "growth.nim"), ""
-check "threads", claims(growth("--growth tests/good/threads_queue.nim")), ""
+let queue = growth("--growth tests/good/threads_queue.nim")
+check "threads", (if queue.startsWith("lengi: "): claims(queue) else: queue), ""
 check "few calls", growth("--growth " & Folder & "tgood.nim").substr(0, 67),
   "lengi: no proc has steps that grow clearly faster than its input. Of"
 check "options that do not fit", growth("--growth --hooks " & Folder & "tgood.nim").substr(0, 41),

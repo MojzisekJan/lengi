@@ -48,6 +48,10 @@ type
     count: uint32
     before: Clock          ## what is known at the earlier ones
 
+  Dropped* = object
+    address*: uint64
+    width*: int
+
   Stores* = object
     groups: Table[uint64, seq[Variable]]   ## by the address of the 8 bytes around them
     last: nil Variable     ## the one that was used last
@@ -58,6 +62,9 @@ type
     inKernel: Clock        ## what is known at any call of the kernel for a futex
     strictEvent: int32     ## the event of the last operation with sequential consistency
     places*: seq[int]      ## the choices of the running operation, as steps back from the newest store
+    isCut*: bool           ## a choice was left out, because too many operations with sequential consistency came since
+    dropped*: seq[Dropped] ## variables without a history that later operations may still read in parts
+    lastFailure: int       ## the last of them where a weak compare-exchange may fail without a reason
 
   AtomicAccess* = object
     ## Who loads or stores, and how. The clock of the thread comes with it.
@@ -83,13 +90,36 @@ proc noFence(): Fence = Fence(number: 0, thread: -1'i32, count: 0'u32, before: @
 proc initStores*(): Stores =
   Stores(groups: initTable[uint64, seq[Variable]](), last: nil, strict: initStrictOrder(), fences: @[],
          oldFence: noFence(),
-         atFences: @[], inKernel: @[], strictEvent: -1'i32, places: @[0])
+         atFences: @[], inKernel: @[], strictEvent: -1'i32, places: @[0], isCut: false, dropped: @[], lastFailure: 0)
 
 proc group(address: uint64): uint64 {.inline.} = address and not 7'u64
+
+proc dropRange(s: var Stores; at, first, behind: uint64; width: int) =
+  ## The variables of the group `at` with bytes from `first` up to `behind`. An atomic operation has a `width`, and the
+  ## variable that it uses stays. The others go to `s.dropped` if a part of them still has the value of an atomic store.
+  if not s.groups.hasKey(at): return
+  let vars = s.groups.getOrDefault(at, @[])
+  var kept: seq[Variable] = @[]
+  for v in vars:
+    let last = v.address + uint64(v.width)
+    if last <= first or behind <= v.address or v.address == first and v.width == width: kept.add v
+    elif width > 0 or v.address < first or behind < last: s.dropped.add Dropped(address: v.address, width: v.width)
+  if kept.len == vars.len: return
+  s.last = nil
+  if kept.len == 0: s.groups.del at
+  else: s.groups[at] = kept
 
 proc forgetAll*(s: var Stores) =
   ## Only one thread is left.
   s = initStores()
+
+proc overwritten*(s: var Stores; address: uint64; size: int) =
+  ## A plain write: no later load can see an older value of these bytes. The variables beside them keep their history.
+  let behind = address + uint64(size)
+  var at = group(address)
+  while at < behind:
+    dropRange s, at, address, behind, 0
+    at += 8'u64
 
 proc forget*(s: var Stores; address: uint64) {.inline.} =
   ## The memory of these 8 bytes is gone.
@@ -111,25 +141,21 @@ proc lookUp(s: var Stores; address: uint64; width: int): nil Variable =
 proc isKnown*(s: var Stores; address: uint64; width: int): bool = lookUp(s, address, width) != nil
 
 proc begin*(s: var Stores; address: uint64; width: int; old: Scalar; message: Clock) =
-  ## Before the first atomic store to a variable. Everybody knows the old value.
+  ## Before the first atomic store to a variable. Everybody knows the old value. Of the loads up to now only those with
+  ## sequential consistency matter, because they come before this store.
   let first = Store(value: old, thread: 0'i32, count: 0'u32, message: message, readers: @[], update: false,
-                    strict: noStrict(), own: noStrict(), event: -1'i32)
+                    strict: loadsOf(s.strict, address, width), own: noStrict(), event: -1'i32)
   var vars = s.groups.getOrDefault(group(address), @[])
   vars.add Variable(address: address, width: width, stores: @[first], dropped: noStrict())
   s.groups[group(address)] = vars
 
-proc dropOverlaps(s: var Stores; address: uint64; width: int) =
-  ## Variables that share bytes with this one lose their history.
-  let vars = s.groups.getOrDefault(group(address), @[])
-  if vars.len == 1: return
-  var kept: seq[Variable] = @[]
-  for v in vars:
-    let same = v.address == address and v.width == width
-    let apart = v.address + uint64(v.width) <= address or address + uint64(width) <= v.address
-    if same or apart: kept.add v
-  if kept.len < vars.len:
-    s.last = nil
-    s.groups[group(address)] = kept
+proc dropOverlaps*(s: var Stores; address: uint64; width: int) =
+  ## Before each atomic operation, also a load: variables of another width that share bytes with this one lose their
+  ## history. So no two variables in `groups` share bytes.
+  let last = s.last
+  if last != nil and last.address == address and last.width == width: return
+  dropRange s, group(address), address, address + uint64(width), width
+  if s.dropped.len > 0: endWindow s.strict
 
 # --- which places an operation can have
 
@@ -152,7 +178,7 @@ proc lastFence(s: Stores; clock: Clock): int =
 
 proc firstKept(v: Variable): int {.inline.} = max(v.stores.len - Kept, 0)
 
-proc oldest(s: Stores; v: Variable; clock: Clock; seqCst: bool): int =
+proc oldest(s: var Stores; v: Variable; clock: Clock; seqCst: bool): int =
   ## The first store after which the operation can have its place.
   result = v.stores.len - 1
   let first = firstKept(v)
@@ -164,10 +190,15 @@ proc oldest(s: Stores; v: Variable; clock: Clock; seqCst: bool): int =
     if isKnownAt(x[], clock): return
     if seqCst:
       if isKnownAt(x[], s.atFences) or mustComeBefore(s.strict, x.strict, known): return
+      if isTooOld(s.strict, x.strict):
+        s.isCut = true
+        return
     elif at >= 0:
       if x.strict.first < s.fences[at].number or isKnownAt(x[], s.fences[at].before): return
     elif s.oldFence.number > 0:
-      if x.strict.first < s.oldFence.number or isKnownAt(x[], s.oldFence.before): return
+      if x.strict.first < s.oldFence.number or isKnownAt(x[], s.oldFence.before):
+        s.isCut = true     # the thread may not know this fence
+        return
     dec result
 
 proc hasOwnOrder(s: Stores; v: Variable; i: int; who: AtomicAccess; use: AtomicUse; seqCst: bool): bool =
@@ -185,6 +216,7 @@ proc findPlaces*(s: var Stores; address: uint64; width: int; who: AtomicAccess; 
   ## Puts the choices into `s.places` and returns their number.
   result = 1
   s.places.shrink 1        # it always begins with 0
+  s.lastFailure = 0
   if who.seqCst or who.failSeqCst: makeRoom s.strict
   let v = lookUp(s, address, width)
   if v == nil or v.stores.len == 1: return
@@ -194,6 +226,7 @@ proc findPlaces*(s: var Stores; address: uint64; width: int; who: AtomicAccess; 
   var settled = false       # a store behind the place is that old
   for i in countdown(last - 1, min(first, firstFailed)):
     settled = settled or v.stores[i+1].event < who.settled
+    if i >= firstFailed and not (who.failSeqCst and settled): s.lastFailure = last - i
     var kind = use
     if use == Swapping:
       let same = canonical(v.stores[i].value.bits, -width) == canonical(who.expected.bits, -width)
@@ -210,6 +243,9 @@ proc isTaken*(s: var Stores; address: uint64; width, back: int): bool =
   ## Another update follows at once, so a weak compare-exchange in this place can only fail.
   let v = lookUp(s, address, width)
   result = v != nil and back > 0 and v.stores[v.stores.len - back].update
+
+proc mayFail*(s: Stores; back: int): bool {.inline.} = back <= s.lastFailure
+  ## A weak compare-exchange that fails without a reason is a load with another memory order, which has fewer places.
 
 proc valueAt*(s: var Stores; address: uint64; width, back: int): Scalar =
   let v = lookUp(s, address, width)
@@ -247,7 +283,12 @@ proc noteStrict(s: var Stores; v: Variable; who: AtomicAccess; clock: Clock; at:
 
 proc noteLoad*(s: var Stores; address: uint64; width, back: int; who: AtomicAccess; clock: Clock) =
   let v = lookUp(s, address, width)
-  if v == nil: return
+  if v == nil:
+    if who.seqCst:
+      makeRoom s.strict
+      s.strictEvent = who.event
+      addLoad s.strict, who.thread, clock, address, width
+    return
   let i = v.stores.len - 1 - back
   if seen(v.stores[i].readers, who.thread) == 0'u32:
     put v.stores[i].readers, who.thread, seen(clock, who.thread)
@@ -270,7 +311,6 @@ proc add*(s: var Stores; address: uint64; width: int; value: Scalar; back: int; 
       unite s.strict, v.dropped, v.stores[i].strict
       swap v.stores[i], v.stores[i+Kept]
     v.stores.shrink Kept
-  dropOverlaps s, address, width
 
 proc strictFence*(s: var Stores; thread: int; clock: Clock; event: int32) =
   ## A fence with sequential consistency.

@@ -1,0 +1,8 @@
+lengi: error: data-race: write of 8 bytes of global place of 16 bytes races with the read by thread 1
+  at tests/bad/race_parameter.nim(10, 46) in change
+  called from std/rawthreads.nim in threadProcWrapper
+  the read by thread 1 was at tests/bad/race_parameter.nim(9, 47)
+  allocated at tests/bad/race_parameter.nim(6, 5)
+  in thread 2, created at tests/bad/race_parameter.nim(14, 3)
+  this run had --seed:0
+  help: protect the variable with a lock, make both accesses atomic, or join the thread first.

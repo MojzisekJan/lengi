@@ -1,0 +1,4 @@
+lengi: error: null-access: 4-byte read at address 12, probably a field or element of nil
+  at tests/bad/null_index.nim(8, 17) in main
+  called from tests/bad/null_index.nim(11, 1) in the top level of null_index.nim
+  help: the pointer is nil. Was it ever set, or did a call that returns nil on failure go unchecked?

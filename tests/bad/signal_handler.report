@@ -1,0 +1,7 @@
+lengi: error: use-after-free: 8-byte read of released heap block of 8 bytes
+  at tests/bad/signal_handler.nim(9, 25) in onSignal
+  called from tests/bad/signal_handler.nim(14, 9) in the top level of signal_handler.nim
+  allocated at tests/bad/signal_handler.nim(6, 29)
+  freed at tests/bad/signal_handler.nim(13, 1)
+  see its history with --track:1
+  help: a raw pointer does not keep its target alive. A seq or string may move to a new block when it grows, so take the address again after that, or keep an index.

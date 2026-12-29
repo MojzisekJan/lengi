@@ -19,6 +19,7 @@ concurrency:
 
 env:
   NIMONY_COMMIT: 6ad2c13ed7e798cdaeead61376c5a49f79205a36
+  NIM_COMMIT: b27dcb4f70883978e984e427cc24b64eeb7c875f   # v2.4.2
 
 jobs:
   tests:
@@ -36,27 +37,33 @@ jobs:
 
       - name: Choose the newest Nimony
         if: github.event_name == 'schedule'
-        run: echo "NIMONY_COMMIT=$(git ls-remote https://github.com/nim-lang/nimony.git HEAD | cut -c1-40)" >> "$GITHUB_ENV"
+        run: |
+          echo "NIMONY_COMMIT=$(git ls-remote https://github.com/nim-lang/nimony.git HEAD | cut -c1-40)" >> "$GITHUB_ENV"
+          # The newest Nimony needs byteSwap of std/bitops, which v2.4.2 does not have. This is a commit of version-2-4.
+          echo "NIM_COMMIT=198eb026e1dc693ff65416137447d57ddd102426" >> "$GITHUB_ENV"
 
-      - name: Restore Nimony
+      - name: Restore Nim and Nimony
         id: nimony
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25   # v5
         with:
-          path: nimony
-          key: nimony-${{ matrix.os }}-${{ env.NIMONY_COMMIT }}
+          path: |
+            nim
+            nimony
+          key: nim-${{ matrix.os }}-${{ env.NIM_COMMIT }}-${{ env.NIMONY_COMMIT }}
 
       - name: Build Nim
         if: steps.nimony.outputs.cache-hit != 'true'
         shell: bash
         run: |
-          git clone --quiet --depth 1 --branch v2.4.2 https://github.com/nim-lang/Nim.git "$RUNNER_TEMP/nim"
-          cd "$RUNNER_TEMP/nim"
-          [ "$(git rev-parse HEAD)" = b27dcb4f70883978e984e427cc24b64eeb7c875f ]
+          git init --quiet nim
+          cd nim
+          git fetch --quiet --depth 1 https://github.com/nim-lang/Nim.git "$NIM_COMMIT"
+          git checkout --quiet FETCH_HEAD
           . ci/funs.sh
           nimBuildCsourcesIfNeeded
           bin/nim c --noNimblePath --skipUserCfg --skipParentCfg --hints:off koch
           ./koch boot -d:release --hints:off
-          echo "$RUNNER_TEMP/nim/bin" >> "$GITHUB_PATH"
+          rm -rf csources* nimcache build
 
       - name: Build Nimony
         if: steps.nimony.outputs.cache-hit != 'true'
@@ -65,17 +72,50 @@ jobs:
           cd nimony
           git checkout --quiet "$NIMONY_COMMIT"
           git submodule update --init --quiet
-          nim c -r src/hastur/hastur build all
+          PATH="$GITHUB_WORKSPACE/nim/bin:$PATH" nim c -r src/hastur/hastur build all
 
       - name: Build lengi
+        id: build
         run: ./build.sh "$PWD/nimony" && bin/lengi --version
 
+      - name: Allow the sandbox
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update --quiet
+          sudo apt-get install --quiet --yes bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --ro-bind / / true
+
       - name: Test programs
-        run: nimony/bin/nimony c --nimcache:nimcache/run -r tests/run.nim
+        run: |
+          # The stored reports belong to the pinned compiler. With another one only the messages are compared.
+          reports=${{ (github.event_name == 'schedule' || runner.os == 'macOS') && 'messages' || 'full' }}
+          nimony/bin/nimony c --nimcache:nimcache/run -r tests/run.nim --reports "$reports"
 
       - name: Unit tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          LENGI_ALL_TESTS: 1   # a test that something is missing for fails instead of being left out
         run: |
-          export NIMONY="$PWD/nimony/bin/nimony"
-          for t in tmemory treport tcommand tcache tcoverage tcontracts tcprogram torders tshortest tbudget tgrowth tsandbox tinputs tgen; do
-            "$NIMONY" c -d:useMimalloc --nimcache:nimcache/$t -r tests/unit/$t.nim
+          export NIMONY="$PWD/nimony/bin/nimony" NIM="$PWD/nim/bin/nim"
+          tests="tmemory treport tcommand tcache tcoverage tcontracts tcprogram torders tshortest tbudget tgrowth tsandbox"
+          tests="$tests tlimits tinputs tgen tlayout tmodules"
+          if [ "$RUNNER_OS" = Linux ]; then tests="$tests tsame"; fi
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then tests="$tests tmodel tseeds"; fi
+          failed=
+          for t in $tests; do
+            arguments=
+            case $t in
+              tlayout|tmodules)
+                # A folder for their files, and a few programs with the Leng and C files that the compiler made.
+                arguments="nimcache/$t-files"
+                for p in tables refs_and_trees threads_queue; do
+                  arguments="$arguments $(ls -d nimcache/tests/good/$p-*/c/* | head -1)"
+                done
+                mkdir -p "nimcache/$t-files";;
+            esac
+            echo "::group::$t"
+            "$NIMONY" c -d:useMimalloc --nimcache:nimcache/$t -r tests/unit/$t.nim $arguments || failed="$failed $t"
+            echo "::endgroup::"
           done
+          if [ -n "$failed" ]; then echo "::error::failed:$failed"; exit 1; fi

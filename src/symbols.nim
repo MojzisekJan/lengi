@@ -4,18 +4,18 @@
 ## The allocator of the `system` module takes big pieces from `mmap`. Inside of such a piece no error would show, so its
 ## procs are replaced and every request becomes an allocation of its own. See `heapOpOf`.
 
-import std / [tables, strutils]
+import std / [tables, strutils, algorithm]
 import "../compiler/src/lib" / nifcore
 import platform, values, memory, modules, layout, code, cnames, cfiles
 
-proc voidTy*(): Ty = Ty(kind: TVoid, size: 0'i32, align: 1'i32, cur: default(Cursor))
-proc badTy*(): Ty = Ty(kind: TBad, size: 0'i32, align: 1'i32, cur: default(Cursor))
+proc voidTy*(): Ty = Ty(kind: TVoid, size: 0'i64, align: 1'i32, cur: default(Cursor))
+proc badTy*(): Ty = Ty(kind: TBad, size: 0'i64, align: 1'i32, cur: default(Cursor))
 
 proc tyOf*(m: Machine; t: Cursor): Ty =
   if cursorIsNil(t): return badTy()
   if t.kind == DotToken: return voidTy()
   let i = typeInfo(m.layout, t)
-  result = Ty(kind: TBad, size: int32(i.size), align: int32(i.align), cur: t)
+  result = Ty(kind: TBad, size: int64(i.size), align: int32(i.align), cur: t)
   case i.class
   of IntT: result.kind = TInt
   of UIntT, CharT: result.kind = TUInt
@@ -27,7 +27,7 @@ proc tyOf*(m: Machine; t: Cursor): Ty =
   of FlexT: result.kind = TFlex
   of UnknownT: result.kind = TBad
 
-proc plain*(k: TyKind; size: int): Ty = Ty(kind: k, size: int32(size), align: int32(size), cur: default(Cursor))
+proc plain*(k: TyKind; size: int): Ty = Ty(kind: k, size: int64(size), align: int32(size), cur: default(Cursor))
 
 proc isEnv(m: Machine; name: Cursor): bool =
   name.kind in {Symbol, SymbolDef} and
@@ -59,9 +59,9 @@ proc sameClass(a, b: Ty): bool =
 proc describe(t: Ty): string =
   case t.kind
   of TVoid: result = "nothing"
-  of TAgg: result = "an object of " & plural(t.size, "byte")
-  of TFloat: result = "a float of " & plural(t.size, "byte")
-  else: result = "a value of " & plural(t.size, "byte")
+  of TAgg: result = "an object of " & plural(int(t.size), "byte")
+  of TFloat: result = "a float of " & plural(int(t.size), "byte")
+  else: result = "a value of " & plural(int(t.size), "byte")
 
 proc checkSignature*(want, have: Sig): string =
   result = ""
@@ -207,7 +207,7 @@ proc stringAddress*(m: Machine; s: string): Pointer =
 
 proc newValid(enumType: Cursor; name: string): ValidValues =
   ## 0 is allowed for every enum, because `alloc0` and `default` set it. The compiler's own tests print such a value.
-  result = ValidValues(lo: 0'i64, hi: 0'i64, list: @[0'i64], name: name)
+  result = ValidValues(lo: 0'i64, hi: 0'i64, list: @[0'i64], start: 0'i32, name: name)
   var f = sub(enumType)
   skip f
   while f.hasMore:
@@ -217,6 +217,10 @@ proc newValid(enumType: Cursor; name: string): ValidValues =
       result.hi = max(result.hi, x)
       if x != 0'i64: result.list.add x
     skip f
+  sort result.list
+  if result.lo == 0'i64:
+    for x in result.list:
+      if x == int64(result.start) and x < 0x7fff'i64: inc result.start
   if result.hi - result.lo == int64(result.list.len) - 1'i64: result.list = @[]
 
 proc validIndex*(m: Machine; ty: Ty): int32 =

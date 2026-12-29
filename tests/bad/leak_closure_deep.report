@@ -1,0 +1,16 @@
+lengi: error: leak: 3 heap blocks, 96 bytes in total, refer to each other and are not reachable
+  block 4 refers to block 5
+  allocated at tests/bad/leak_closure_deep.nim(10, 3)
+  called from tests/bad/leak_closure_deep.nim(20, 11)
+  called from tests/bad/leak_closure_deep.nim(23, 1)
+  block 5 refers to block 6
+  allocated at tests/bad/leak_closure_deep.nim(10, 17)
+  called from tests/bad/leak_closure_deep.nim(20, 11)
+  called from tests/bad/leak_closure_deep.nim(23, 1)
+  block 6 refers to block 4
+  allocated at tests/bad/leak_closure_deep.nim(12, 5)
+  called from tests/bad/leak_closure_deep.nim(16, 3)
+  called from tests/bad/leak_closure_deep.nim(20, 11)
+  block 4 holds the variables of makeButton that closures capture
+  the closure at tests/bad/leak_closure_deep.nim(13, 22) captures b, and b.onClick holds this closure
+  help: a closure keeps the variables that it captures alive, and here one of them leads back to the closure. Set the place that holds the closure to nil when the object is no longer needed, let the closure capture a {.cursor.} copy of the variable if the object lives longer than the closure, or pass the object to the closure as a parameter.

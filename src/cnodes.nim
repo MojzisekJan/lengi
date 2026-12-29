@@ -18,6 +18,8 @@ const
   AtomicTestAndSetC* = 10
   AtomicClearC* = 11
   AtomicFenceC* = 12
+  AcquireOrder* = 2'i64
+  ReleaseOrder* = 3'i64
   SequentialOrder* = 5'i64    ## `__ATOMIC_SEQ_CST`
 
 proc wrapped*(u: CUnit; v: int64; t: TypeId): int64 =
@@ -122,10 +124,10 @@ proc addressOf*(u: CUnit; n: NodeId; token: int): NodeId =
   result = u.add(AddressN, typ, token, n)
 
 proc atomicNode*(u: CUnit; op: int; typ: TypeId; args: openArray[NodeId]; token: int; again = NoWord): NodeId =
-  ## `again` computes the new value from the old one that the operation gives.
+  ## `again` computes the new value from the old one that the operation gives. `Assign`: the value that is stored.
   u.add(AtomicN, typ, token, b = u.list(args), val = int64(op), word = int32(ord(again)))
 
-proc orderNode*(u: CUnit; token: int): NodeId = u.numberNode(SequentialOrder, IntT, token)
+proc orderNode*(u: CUnit; token: int; order = SequentialOrder): NodeId = u.numberNode(order, IntT, token)
 
 proc isAtomicPlace(u: CUnit; n: NodeId): bool = u.hasQualifier(u.typeOf(n), AtomicQ)
 
@@ -443,7 +445,7 @@ proc assign*(u: CUnit; dest, source: NodeId; token: int): NodeId =
   if not u.isPlace(dest) or u.kindOf(t) in {ArrayC, FunctionC}: u.fail "an assignment to a value", token
   let v = u.assignable(source, t, token)
   if u.hasQualifier(t, AtomicQ) and u.isScalarType(t):
-    return u.atomicNode(AtomicExchangeC, u.plain(t), [u.addressOf(dest, token), v, u.orderNode(token)], token,
+    return u.atomicNode(AtomicStoreC, u.plain(t), [u.addressOf(dest, token), v, u.orderNode(token)], token,
                         Assign)
   result = u.add(AssignN, u.plain(t), token, dest, v)
 
@@ -744,8 +746,8 @@ proc sameType*(u: CUnit; a, b: TypeId; ignoreQualifiers = true): bool =
   if u.kindOf(x) != u.kindOf(y): return false
   case u.kindOf(x)
   of IntC:       # an enum and its integer type
-    let f = u.types[int(x)]
-    let g = u.types[int(y)]
+    let f = addr u.types[int(x)]
+    let g = addr u.types[int(y)]
     result = (x <= UlongLongT or y <= UlongLongT) and f.rank == g.rank and f.signed == g.signed and
       f.plainChar == g.plainChar
   of PointerC: result = u.sameType(u.elemOf(x), u.elemOf(y), false)
@@ -753,8 +755,8 @@ proc sameType*(u: CUnit; a, b: TypeId; ignoreQualifiers = true): bool =
     result = u.sameType(u.elemOf(x), u.elemOf(y), false) and
       (u.countOf(x) == u.countOf(y) or u.countOf(x) < 0 or u.countOf(y) < 0)
   of FunctionC:
-    let f = u.types[int(x)]
-    let g = u.types[int(y)]
+    let f = addr u.types[int(x)]
+    let g = addr u.types[int(y)]
     result = u.sameType(f.elem, g.elem) and
       (not f.hasPrototype or not g.hasPrototype or (f.isVariadic == g.isVariadic and u.sameTypes(f.params, g.params)))
   else: result = false
@@ -777,24 +779,25 @@ proc call*(u: CUnit; callee: NodeId; args: seq[NodeId]; token: int): NodeId =
   if u.kindOf(u.typeOf(f)) != PointerC or u.kindOf(u.elemOf(u.typeOf(f))) != FunctionC:
     u.fail "a call of something that is no function", token
     return f
-  let t = u.types[int(u.plain(u.elemOf(u.typeOf(f))))]
-  if args.len < t.params.len or (args.len > t.params.len and t.hasPrototype and not t.isVariadic):
-    u.fail "a call with " & $args.len & " arguments for " & $t.params.len & " parameters", token
+  let t = int(u.plain(u.elemOf(u.typeOf(f))))      # not a copy or an address, new types may follow
+  let count = u.types[t].params.len
+  if args.len < count or (args.len > count and u.types[t].hasPrototype and not u.types[t].isVariadic):
+    u.fail "a call with " & $args.len & " arguments for " & $count & " parameters", token
     return f
   var values: seq[NodeId] = @[]
   for i in 0 ..< args.len:
     let place = int(u.nodes[int(args[i])].token)
     var v = u.value(args[i])
-    if i < t.params.len: v = u.assignable(v, t.params[i], place)
+    if i < count: v = u.assignable(v, u.types[t].params[i], place)
     elif u.kindOf(u.typeOf(v)) == FloatC: v = u.convert(v, DoubleT, place)
-    elif u.kindOf(u.typeOf(v)) == RecordC and t.isVariadic: v = u.copied(v, place)
+    elif u.kindOf(u.typeOf(v)) == RecordC and u.types[t].isVariadic: v = u.copied(v, place)
     else: v = u.promoted(v, place)
     if u.nodes[int(v)].next != 0'i32 or u.nodeKind(v) == NumberN: v = u.newNode(u.nodes[int(v)])
     values.add v
-  if not t.hasPrototype and u.nodeKind(u.nodes[int(f)].a) != NameN:
+  if not u.types[t].hasPrototype and u.nodeKind(u.nodes[int(f)].a) != NameN:
     # a pointer to a function without a prototype gets the types of the arguments
-    var made = t
+    var made = u.types[t]
     for v in values: made.params.add u.typeOf(v)
     made.plain = NoType
     f = u.convert(f, u.pointerTo(newType(u, made)), token)
-  result = u.add(CallN, u.plain(t.elem), token, f, u.list(values))
+  result = u.add(CallN, u.plain(u.types[t].elem), token, f, u.list(values))

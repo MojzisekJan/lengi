@@ -1,0 +1,4 @@
+lengi: error: deadlock: the only thread waits for a mutex
+  at tests/bad/deadlock_handler.nim(21, 11) in main
+  called from tests/bad/deadlock_handler.nim(23, 1) in the top level of deadlock_handler.nim
+  help: take several locks always in the same order, do not lock a non-recursive mutex that the thread already holds, and check the condition in a loop when waiting.

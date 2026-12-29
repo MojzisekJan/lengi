@@ -1,6 +1,7 @@
 ## What a program asks the system about: addresses and names in the network, its limits, used resources, the file
 ## system and the name of the machine.
 
+import std / [strutils, syncio, paths, files, envvars]
 import platform, values, memory, code, cnames, symbols, transfer, externs, arithmetic, spawn
 
 const
@@ -8,6 +9,7 @@ const
   SizeInInfo = 16        ## the place of `ai_addrlen`
   NextInInfo = 40        ## and of `ai_next`
   UsageSize = 144        ## of a `struct rusage`
+  NoMemory = when defined(macosx): 6 else: -10       ## `EAI_MEMORY`
   UnameSize = when defined(macosx): 1280 else: 390   ## of a `struct utsname`
 
 proc hostToText(family: int32; address, text: pointer; n: uint32): unchecked pointer {.
@@ -31,7 +33,6 @@ proc hostName(name: pointer; n: uint): int32 {.importc: "gethostname", header: "
 
 proc hostOpenLibrary(name: nil pointer; flags: int32): unchecked pointer {.importc: "dlopen", header: "<dlfcn.h>".}
 proc hostFindSymbol(library: nil pointer; name: pointer): nil pointer {.importc: "dlsym", header: "<dlfcn.h>".}
-proc hostCloseLibrary(library: pointer): int32 {.importc: "dlclose", header: "<dlfcn.h>".}
 
 proc textSize(s: Buffer): int =
   ## With the zero.
@@ -63,7 +64,7 @@ proc textToAddress(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure 
   keepErrno m, h
   if dest.bits == 1'u64: result = put(m, toPointer(a[2]), address, (if family == Inet4: 4 else: 16))
 
-proc copyInfo(m: Machine; h: Host; info: ptr UncheckedArray[uint8]; dest: var Scalar): Failure =
+proc copyInfo(m: Machine; h: var Host; info: ptr UncheckedArray[uint8]; dest: var Scalar): Failure =
   ## One entry of the list in a block with its address and name. The pointer to the next one stays nil.
   let size = int(cast[ptr uint32](addr info[SizeInInfo])[])
   let name = cast[ptr unchecked cstring](addr info[NameInInfo])[]
@@ -77,13 +78,14 @@ proc copyInfo(m: Machine; h: Host; info: ptr UncheckedArray[uint8]; dest: var Sc
     discard s.pop()
     for c in text: s.add uint8(c)
     s.add 0'u8
-  result = heapAlloc(m, s.len, false, h.site, dest)
+  result = blockFor(m, h, s.len, false, dest)
+  if result.failed or dest.bits == 0'u64: return
   let p = toPointer(dest)
-  if not result.failed: result = put(m, p, s, s.len)
+  result = put(m, p, s, s.len)
   if not result.failed: result = storeScalar(m.mem, p + AddressInInfo, 8, 8, toScalar(p + InfoSize))
   if not result.failed and name != nil: result = storeScalar(m.mem, p + NameInInfo, 8, 8, toScalar(p + n))
 
-proc copyList(m: Machine; h: Host; first: pointer; place: Pointer): Failure =
+proc copyList(m: Machine; h: var Host; first: pointer; place: Pointer; isFull: var bool): Failure =
   var info = first
   var at = place
   result = ok()
@@ -93,8 +95,13 @@ proc copyList(m: Machine; h: Host; first: pointer; place: Pointer): Failure =
     result = copyInfo(m, h, bytes, entry)
     if not result.failed: result = storeScalar(m.mem, at, 8, 8, entry)
     if result.failed: return
+    if entry.bits == 0'u64:
+      isFull = true
+      return
     at = toPointer(entry) + NextInInfo
     info = cast[ptr pointer](addr bytes[NextInInfo])[]
+
+proc forget(m: Machine; h: Host; list: Scalar): Failure
 
 proc lookUp(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure =
   var texts: array[2, Buffer] = [@[], @[]]
@@ -115,9 +122,15 @@ proc lookUp(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure =
   dest = number(int(hostLookUp(given[0], given[1], given[2], cast[pointer](addr found))))
   keepErrno m, h
   if dest.bits != 0'u64: return
-  result = copyList(m, h, found, toPointer(a[3]))
+  var isFull = false
+  result = copyList(m, h, found, toPointer(a[3]), isFull)
   touch m, toPointer(a[3]), 8, true
   hostForget found
+  if isFull and not result.failed:
+    dest = number(NoMemory)
+    var list = number(0)
+    result = loadScalar(m.mem, toPointer(a[3]), 8, 8, list)
+    if not result.failed: result = forget(m, h, list)
 
 proc forget(m: Machine; h: Host; list: Scalar): Failure =
   var p = list
@@ -199,6 +212,37 @@ proc textOf(s: Buffer): string =
   result = ""
   for i in 0 ..< textSize(s) - 1: result.add char(s[i])
 
+when defined(macosx):
+  proc canOpen(name: cstring): bool {.importc: "dlopen_preflight", header: "<dlfcn.h>".}
+
+  proc hasLibrary(name: string): bool =
+    var name = name
+    result = canOpen(name.toCString)
+else:
+  proc hasLibrary(name: string): bool =
+    ## Whether `dlopen` would find it. A library that is loaded runs code of its own, so lengi only looks for the file.
+    if name.contains("/"): return fileExists(path(name))
+    var folders = @["/lib", "/usr/lib", "/lib64", "/usr/lib64"]
+    let others = getEnv("LD_LIBRARY_PATH", "")
+    if others.len > 0:
+      for folder in others.replace(";", ":").split(':'): folders.add (if folder.len > 0: folder else: ".")
+    for folder in folders:
+      if fileExists(path(folder & "/" & name)): return true
+    let cache = try: readFile("/etc/ld.so.cache") except: ""     # the paths end with a zero
+    result = cache.contains("/" & name & "\0")
+
+proc libraryError(m: Machine; h: var Host; dest: var Scalar): Failure =
+  ## `dlerror`: the last error, once.
+  const Room = 1024
+  result = ok()
+  if h.libraryError.len == 0: return
+  var bytes = buffer(Room)
+  for i in 0 ..< min(h.libraryError.len, Room - 1): bytes[i] = uint8(ord(h.libraryError[i]))
+  h.libraryError = ""
+  let p = ownPlace(m, h, "dlerror", Room)
+  dest = toScalar(p)
+  result = put(m, p, bytes, Room)
+
 proc openLibrary(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure =
   ## `dlopen` of a library that the system does not have gives nil. Of the others only the C library can be used, because
   ## lengi has its functions. The code of any other one cannot run here.
@@ -207,13 +251,13 @@ proc openLibrary(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure =
   result = fetchCString(m, toPointer(a[0]), name)
   if result.failed: return
   let text = textOf(name)
+  h.libraryError = ""
   if text in CLibraries:
     dest = toScalar(ownPlace(m, h, "C library", 8))
     return
-  let library = hostOpenLibrary(data(name), 1'i32)     # RTLD_LAZY
-  if library == nil: return
-  discard hostCloseLibrary(library)
-  result = failure(Unsupported, "a call of dlopen for " & text)
+  if text.len == 0: result = failure(Unsupported, "dlopen of the program itself")
+  elif hasLibrary(text): result = failure(Unsupported, "a call of dlopen for " & text)
+  else: h.libraryError = text & ": cannot open shared object file: No such file or directory"
 
 proc isLibrary(m: Machine; h: var Host; library: Scalar; f: CFn): Failure =
   if library.bits == ownPlace(m, h, "C library", 8).address: ok()
@@ -226,10 +270,12 @@ proc findFunction(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure =
   var name: Buffer = @[]
   result = fetchCString(m, toPointer(a[1]), name)
   if result.failed: return
+  h.libraryError = ""
   dest = toScalar(addressByName(m, textOf(name)))
   if dest.bits != 0'u64: return
-  if hostFindSymbol(hostOpenLibrary(nil, 1'i32), data(name)) != nil:
+  if hostFindSymbol(hostOpenLibrary(nil, 1'i32), data(name)) != nil:       # RTLD_LAZY, nil is lengi itself
     result = failure(Unsupported, "dlsym for the C function " & textOf(name))
+  else: h.libraryError = "undefined symbol: " & textOf(name)
 
 when not defined(macosx):
   proc hostIconvOpen(to, source: pointer): pointer {.importc: "iconv_open", header: "<iconv.h>".}
@@ -249,13 +295,16 @@ when not defined(macosx):
       keepErrno m, h
       dest = number(-1)
       return
-    result = heapAlloc(m, ConverterSize, true, h.site, dest)
-    h.files[int32(dest.prov)] = c
+    result = blockFor(m, h, ConverterSize, true, dest)
+    if result.failed or dest.bits == 0'u64:
+      discard hostIconvClose(c)
+      dest = number(-1)
+    else: h.files[int32(dest.prov)] = Handle(kind: OpenConverter, at: c)
 
   proc convertText(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure =
     ## `iconv`. It moves both pointers and counts down both sizes.
     var c: nil pointer = nil
-    result = openHandle(m, h, FnIconv, toPointer(a[0]), ConverterSize, "converter", c)
+    result = openHandle(m, h, FnIconv, toPointer(a[0]), ConverterSize, OpenConverter, c)
     if result.failed: return
     var words = [unset(), unset(), unset(), unset()]     # source, its size, destination, its size
     for i in 0 .. 3:
@@ -296,7 +345,7 @@ when not defined(macosx):
 
   proc closeConverter(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure =
     var c: nil pointer = nil
-    result = openHandle(m, h, FnIconvClose, toPointer(a[0]), ConverterSize, "converter", c)
+    result = openHandle(m, h, FnIconvClose, toPointer(a[0]), ConverterSize, OpenConverter, c)
     if result.failed or c == nil: return
     h.files.del int32(a[0].prov)
     dest = number(int(hostIconvClose(c)))
@@ -333,7 +382,7 @@ proc infoCall*(m: Machine; h: var Host; f: CFn; a: Regs; dest: var Scalar): Fail
   of FnDlopen: result = openLibrary(m, h, a, dest)
   of FnDlsym: result = findFunction(m, h, a, dest)
   of FnDlclose: result = isLibrary(m, h, a[0], f)
-  of FnDlerror: discard     # nil
+  of FnDlerror: result = libraryError(m, h, dest)
   of FnIconvOpen, FnIconv, FnIconvClose:
     when defined(macosx): result = misplaced(f)
     else:

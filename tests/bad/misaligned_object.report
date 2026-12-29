@@ -1,0 +1,6 @@
+lengi: error: misaligned: 16-byte read at offset 1 of heap block of 64 bytes needs alignment 8
+  at tests/bad/misaligned_object.nim(9, 11) in main
+  called from tests/bad/misaligned_object.nim(12, 1) in the top level of misaligned_object.nim
+  allocated at tests/bad/misaligned_object.nim(7, 22)
+  see its history with --track:4
+  help: a value of this type must start at a multiple of its alignment. Use copyMem to read it from a byte buffer.

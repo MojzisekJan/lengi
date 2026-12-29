@@ -1,0 +1,5 @@
+lengi: error: uninit-use: a comparison uses an uninitialised value
+  at tests/bad/uninit_realloc_tail.nim(9, 13) in main
+  called from tests/bad/uninit_realloc_tail.nim(14, 1) in the top level of uninit_realloc_tail.nim
+  the unset bytes come from the heap block allocated at tests/bad/uninit_realloc_tail.nim(6, 39)
+  help: alloc and {.noinit.} variables start without a value. Set every byte before it is read, or use alloc0.

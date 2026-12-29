@@ -1,0 +1,9 @@
+lengi: error: leak: heap block of 32 bytes is not reachable and was not freed
+  allocated at tests/bad/fail_alloc_raise.nim(14, 47)
+  called from tests/bad/fail_alloc_raise.nim(24, 13)
+  called from tests/bad/fail_alloc_raise.nim(27, 1)
+  see its history with --track:4
+  help: the program cannot reach this block any more. Free it on every way out, or let a ref, seq or =destroy hook own it.
+lengi: allocation 2 returned nil at tests/bad/fail_alloc_raise.nim(11, 16), called from tests/bad/fail_alloc_raise.nim(18, 9) and tests/bad/fail_alloc_raise.nim(24, 13)
+lengi: repeat with: lengi --fail-alloc:2 --leaks PROGRAM
+lengi: 7 allocations at 4 places, 10 runs with a failure: 6 ok, 4 failed, 0 unsupported, 1 different report

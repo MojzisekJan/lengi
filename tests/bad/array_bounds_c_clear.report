@@ -1,0 +1,6 @@
+lengi: error: out-of-bounds: 12-byte write at offset 0 of array iv of 8 bytes in heap block of 32 bytes
+  at tests/bad/c/array_bounds_c_clear.c(8, 3) in run
+  called from tests/bad/array_bounds_c_clear.nim(6, 6) in the top level of array_bounds_c_clear.nim
+  allocated at tests/bad/c/array_bounds_c_clear.c(6, 21)
+  see its history with --track:4
+  help: check the index and the size that was allocated. Raw pointers and slices of them have no bounds checks.

@@ -62,6 +62,16 @@ check "a file name", lengi("OPT --inputs:" & Inputs & " tests/unit/programs/read
 tests/unit/inputs/5-no-digits: error
 5 inputs: 4 ok, 1 failed, 0 unsupported, 1 different report
 """
+discard execShellCmd("rm -rf nimcache/unread && mkdir -p nimcache/unread && cp " & Inputs & "/1-good nimcache/unread/1 && " &
+  "ln -s nothing nimcache/unread/2 && cp " & Inputs & "/5-no-digits nimcache/unread/3")
+check "a file that cannot be read", lengi("OPT --inputs:nimcache/unread tests/unit/programs/readfile.nim @@"), """101
+nimcache/unread/3: error
+3 inputs: 1 ok, 1 failed, 0 unsupported, 1 not read, 1 different report
+"""
+check "its message", lines(["lengi: cannot"]), "lengi: cannot read nimcache/unread/2\n"
+discard execShellCmd("rm nimcache/unread/3")
+check "no error and a file that cannot be read", lengi("OPT --inputs:nimcache/unread tests/unit/programs/readfile.nim @@"),
+  "2\n2 inputs: 1 ok, 0 failed, 0 unsupported, 1 not read\n"
 check "without input", lengi("OPT --inputs:" & Inputs & " tests/unit/programs/silent.nim"), "2\n"
 
 proc failingInput(): string =

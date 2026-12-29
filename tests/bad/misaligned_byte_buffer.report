@@ -1,0 +1,5 @@
+lengi: error: misaligned: 8-byte read at offset 0 of variable buf of 32 bytes needs alignment 8
+  at tests/bad/misaligned_byte_buffer.nim(7, 12) in first
+  called from tests/bad/misaligned_byte_buffer.nim(8, 6) in the top level of misaligned_byte_buffer.nim
+  allocated at tests/bad/misaligned_byte_buffer.nim(5, 11)
+  help: a value of this type must start at a multiple of its alignment. Use copyMem to read it from a byte buffer.

@@ -1,0 +1,4 @@
+lengi: error: bad-shift: shift of a 64 bit value by -1
+  at tests/bad/shift_negative.nim(8, 19) in main
+  called from tests/bad/shift_negative.nim(12, 1) in the top level of shift_negative.nim
+  help: the amount must be from 0 to the number of bits minus 1. Test it, or mask it with `and`.

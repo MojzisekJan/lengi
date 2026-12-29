@@ -1,0 +1,29 @@
+lengi: error: leak: heap block of 16 bytes is not reachable and was not freed, with 1 more lost block behind it, 24 bytes in total
+  allocated at tests/bad/leak_groups.nim(9, 51)
+  called from tests/bad/leak_groups.nim(13, 5)
+  called from tests/bad/leak_groups.nim(31, 1)
+  see its history with --track:4
+  help: the program cannot reach this block any more. Free it on every way out, or let a ref, seq or =destroy hook own it.
+lengi: error: leak: heap block of 32 bytes is not reachable and was not freed
+  allocated at tests/bad/leak_groups.nim(9, 51)
+  called from tests/bad/leak_groups.nim(15, 5)
+  called from tests/bad/leak_groups.nim(31, 1)
+  see its history with --track:6
+  help: the program cannot reach this block any more. Free it on every way out, or let a ref, seq or =destroy hook own it.
+lengi: error: leak: heap block of 40 bytes is not reachable and was not freed
+  allocated at tests/bad/leak_groups.nim(9, 51)
+  called from tests/bad/leak_groups.nim(16, 5)
+  called from tests/bad/leak_groups.nim(31, 1)
+  see its history with --track:7
+  help: the program cannot reach this block any more. Free it on every way out, or let a ref, seq or =destroy hook own it.
+lengi: error: leak: 3 heap blocks, 168 bytes in total, refer to each other and are not reachable, with 1 more lost block behind them, 72 bytes in total
+  block 8 refers to block 9
+  allocated at tests/bad/leak_groups.nim(9, 51)
+  called from tests/bad/leak_groups.nim(17, 5)
+  called from tests/bad/leak_groups.nim(31, 1)
+  block 9 refers to block 8
+  allocated at tests/bad/leak_groups.nim(9, 51)
+  called from tests/bad/leak_groups.nim(18, 5)
+  called from tests/bad/leak_groups.nim(31, 1)
+  ... and 1 more block
+  help: reference counting never frees refs that refer to each other. Set one of these fields to nil when the objects are no longer needed, or declare it {.cursor.} if another ref keeps its target alive for as long as the field is used. If the blocks are from alloc, free each of them with dealloc.

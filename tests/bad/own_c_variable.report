@@ -1,0 +1,4 @@
+lengi: error: out-of-bounds: 8-byte read at offset 0 of global own_c_counter of 4 bytes
+  at tests/bad/own_c_variable.nim(7, 6) in the top level of own_c_variable.nim
+  allocated at tests/bad/c/own_c_variable.c(1, 5)
+  help: check the index and the size that was allocated. Raw pointers and slices of them have no bounds checks.

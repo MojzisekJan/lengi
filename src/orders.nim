@@ -66,6 +66,7 @@ type
     ## What makes other results possible although all orders were tried.
     UsesFiles = "files or sockets", UsesClock = "the clock", UsesRandom = "random numbers",
     OldStores = "atomic values older than 16 stores",
+    OldStrict = "values older than 32 sequentially consistent operations or fences",
     OpenFiles = "files used before the program had threads, all orders share them",
     AfterTheEnd = "threads of the library after the end of the program"
 

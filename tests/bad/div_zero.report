@@ -1,0 +1,5 @@
+lengi: error: div-by-zero: division by zero
+  at tests/bad/div_zero.nim(6, 16) in average
+  called from tests/bad/div_zero.nim(10, 8) in main
+  called from tests/bad/div_zero.nim(12, 1) in the top level of div_zero.nim
+  help: test the divisor before the division. C does not define the result, and x86 processors stop the program.

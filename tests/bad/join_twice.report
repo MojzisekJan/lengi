@@ -1,0 +1,6 @@
+lengi: error: bad-call: join of a thread that was already joined
+  at std/rawthreads.nim in join
+  called from tests/bad/join_twice.nim(14, 3) in main
+  called from tests/bad/join_twice.nim(16, 6) in the top level of join_twice.nim
+  this run had --seed:0
+  help: the called proc or C function does not allow this call. If it was made through a proc pointer, compare the types. For a C function, the manual lists the allowed arguments and the order of the calls.

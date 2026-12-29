@@ -1,0 +1,6 @@
+lengi: error: write-to-const: 1-byte write to read-only constant strlit of 72 bytes
+  at tests/bad/const_string_storage.nim(8, 5) in main
+    inlined from std/system.nim
+  called from tests/bad/const_string_storage.nim(11, 1) in the top level of const_string_storage.nim
+  allocated at tests/bad/const_string_storage.nim(6, 11)
+  help: constants and string literals are read-only. Copy the value to a variable first.

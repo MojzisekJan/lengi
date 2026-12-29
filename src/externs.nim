@@ -12,10 +12,19 @@ type
     offset, size: int
     address: Pointer
 
+  HandleKind* = enum
+    OpenFile = "FILE", OpenFolder = "DIR", OpenConverter = "converter"
+
+  Handle* = object
+    ## What the C library has behind a block of the program.
+    kind*: HandleKind
+    at*: nil pointer
+
   Host* = object
     ## What the C library keeps for the program.
     exited*: bool
     atOnce*: bool          ## `_exit`, which does not run `atExit`
+    terminal: int8         ## stdout is one: 1, it is none: 0, not asked yet: -1
     exitCode*: int
     atExit*: seq[Scalar]
     errno*: Pointer
@@ -25,9 +34,13 @@ type
     realStart*, monotonicStart*: int64   ## nanoseconds of the two clocks
     mappings: seq[Mapping]
     sharesPages: bool      ## MAP_SHARED without a file, only a child process could tell
-    files*: Table[int32, nil pointer]      ## the open `FILE` of the host by the number of its block
+    files*: Table[int32, Handle]           ## by the number of the block
     own: Table[string, Pointer]          ## places that belong to the C library, such as the text of `strerror`
     printed: Buffer            ## by `printf`, not written yet
+    buffering*: int32          ## of `printf`, as in `setvbuf`
+    printError*: bool          ## what `ferror` says about stdout
+    libraryError*: string      ## for `dlerror`, "" for none
+    variables: Pointer         ## the list that `environ` got from `setenv`, which has room at its end
     site*: Site                ## of the call, for new heap blocks
 
 const
@@ -36,9 +49,16 @@ const
   EINTR* = 4           ## a signal ended the wait
   StatSize = 144
   MapShared = 1
+  MapFixed = when defined(macosx): 0x10 else: 0x100010     ## also `MAP_FIXED_NOREPLACE`
   ProtWrite = 2
 
+  FullyBuffered = 0'i32   ## for `setvbuf`
+  LineBuffered* = 1'i32
+  Unbuffered* = 2'i32
+
 const ENOMEM = 12
+const EDOM = 33
+const EACCES = 13
 
 proc hostWrite(fd: int32; buf: pointer; n: int): int {.importc: "write", header: "<unistd.h>".}
 proc hostRead(fd: int32; buf: pointer; n: int): int {.importc: "read", header: "<unistd.h>".}
@@ -87,6 +107,7 @@ proc hostAbort() {.importc: "abort", header: "<stdlib.h>".}
 proc hostGetpid(): int32 {.importc: "getpid", header: "<unistd.h>".}
 proc hostGetppid(): int32 {.importc: "getppid", header: "<unistd.h>".}
 proc hostSysconf(name: int32): int {.importc: "sysconf", header: "<unistd.h>".}
+proc hostFcntl(fd, command: int32; arg: int): int32 {.importc: "fcntl", header: "<fcntl.h>".}
 proc hostClockGettime(clock: int32; ts: pointer): int32 {.importc: "clock_gettime", header: "<time.h>".}
 
 proc clockNow*(clock: int32): int64 =
@@ -95,11 +116,12 @@ proc clockNow*(clock: int32): int64 =
   result = ts[0] * 1_000_000_000'i64 + ts[1]
 
 proc initHost*(): Host =
-  Host(exited: false, atOnce: false, exitCode: 0, atExit: @[], errno: nilPointer(),
+  Host(exited: false, atOnce: false, terminal: -1'i8, exitCode: 0, atExit: @[], errno: nilPointer(),
        elapsed: 0'i64, processorTime: 0'i64, threadTime: 0'i64, processors: (1'u64 shl Processors) - 1'u64,
        realStart: clockNow(0'i32),
        monotonicStart: clockNow(MonotonicClock), mappings: @[],
-       files: initTable[int32, nil pointer](), own: initTable[string, Pointer](), printed: @[], site: NoSite)
+       files: initTable[int32, Handle](), own: initTable[string, Pointer](), printed: @[],
+       buffering: FullyBuffered, printError: false, libraryError: "", variables: nilPointer(), site: NoSite)
 
 proc cLength(m: Machine; p: Pointer; dest: var Scalar): Failure =
   var n = 0
@@ -189,20 +211,41 @@ proc fileNumber*(fd: int32): uint64 =
       result = 0xcbf29ce484222325'u64
       for i in 0 ..< 16: result = (result xor uint64(s[i])) * 0x100000001b3'u64      # device and inode
 
+proc refusal(m: Machine; h: var Host; fd: int32; isFile: bool; flags: int; prot: uint64): bool =
+  ## The system maps a file only for what its descriptor may do.
+  const
+    ModeMask = 3
+    ReadOnly = 0
+    WriteOnly = 1
+    GetFlags = 3'i32
+  result = (flags and 3) == 0        # neither shared nor private
+  if result: setErrno m, h, EINVAL
+  if result or not isFile: return
+  let status = int(hostFcntl(fd, GetFlags, 0))
+  if status < 0:
+    keepErrno m, h
+    return true
+  let mode = status and ModeMask
+  let writes = (flags and MapShared) != 0 and (prot and uint64(ProtWrite)) != 0'u64
+  result = mode == WriteOnly or writes and mode == ReadOnly
+  if result: setErrno m, h, EACCES
+
 proc mapMemory(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure =
   let size = cast[int](a[1].bits)
   let flags = int(a[3].bits and 0xffffffff'u64)
   let isFile = (flags and MapAnonymous) == 0
-  let fd = cast[int32](uint32(a[4].bits and 0xffffffff'u64))
+  let fd = visible(int32Of(a[4]))
   let offset = cast[int](a[5].bits)
   var content: Buffer = @[]
   var got = 0
   dest = number(-1)
   result = ok()
+  if (flags and MapFixed) != 0: return failure(Unsupported, "mmap with MAP_FIXED")
   let badOffset = isFile and offset mod PageSize != 0
   if size <= 0 or badOffset:
     setErrno m, h, (if size == 0 or badOffset: EINVAL else: ENOMEM)
     return
+  if refusal(m, h, fd, isFile, flags, a[2].bits): return
   if isFile:
     let most = max(1, min(size, fileSize(fd) - offset))   # the first read finds a wrong descriptor
     content = buffer(most)
@@ -214,7 +257,9 @@ proc mapMemory(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure =
       if n == 0: break
       got += n
   let p = allocate(m.mem, size, PageSize, Global, h.site)
-  if p.address == 0'u64: return
+  if p.address == 0'u64:
+    setErrno m, h, ENOMEM
+    return
   markMapping m.mem, p
   dest = toScalar(p)
   if not isFile and (flags and MapShared) != 0: h.sharesPages = true
@@ -259,8 +304,12 @@ proc writeMappings*(m: Machine; h: var Host): Failure =
     result = finish(m, h.mappings.pop())
     if result.failed: return
 
-proc unmapMemory(m: Machine; h: var Host; a: Regs): Failure =
+proc unmapMemory(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure =
   let p = toPointer(a[0])
+  if a[1].bits == 0'u64:
+    setErrno m, h, EINVAL
+    dest = number(-1)
+    return ok()
   var whole = 0
   result = blockSize(m.mem, p, whole, Global)
   if result.failed:
@@ -331,6 +380,11 @@ proc heapRealloc*(m: Machine; p: Pointer; size: int; site: Site; dest: var Scala
     if result.failed: return
     countCopy m.mem, site, q, min(old, size)
   result = heapFree(m, p, site)
+
+proc blockFor*(m: Machine; h: var Host; size: int; zero: bool; dest: var Scalar): Failure =
+  ## A block that a C function gives to the program. It can be nil, then `errno` says that there is no room.
+  result = heapAlloc(m, size, zero, h.site, dest)
+  if not result.failed and dest.bits == 0'u64: setErrno m, h, ENOMEM
 
 proc heapSize*(m: Machine; p: Pointer; dest: var Scalar): Failure =
   var n = 0
@@ -427,7 +481,7 @@ proc blockCall(m: Machine; f: CFn; a: Regs; dest: var Scalar): Failure =
   of FnMemchr:
     # It reads the bytes in order and stops at the first match, so what follows may be missing.
     dest = number(0)
-    for i in 0 ..< n:
+    for i in 0 ..< limit(a[2]):
       var x = unset()
       result = readPart(m, p + i, 1, x)
       if result.failed: return
@@ -498,7 +552,9 @@ proc ioctlCall(m: Machine; fd: int32; a: Regs; dest: var int): Failure =
   result = if dest == 0: put(m, toPointer(a[2]), s, size) else: ok()
 
 proc readCall(m: Machine; fd: int32; f: CFn; a: Regs; dest: var int): Failure =
-  let n = roomAt(m, toPointer(a[1]), cast[int](a[2].bits))
+  # an eventfd refuses fewer than 8 bytes, so a buffer that is too small would only give an error of the system
+  let wanted = cast[int](a[2].bits)
+  let n = max(roomAt(m, toPointer(a[1]), wanted), min(wanted, PageSize))
   var s = buffer(n)
   dest = case f
          of FnRead: hostRead(fd, data(s), n)
@@ -514,7 +570,7 @@ proc writeCall(m: Machine; fd: int32; f: CFn; a: Regs; dest: var int): Failure =
     dest = if f == FnWrite: hostWrite(fd, data(s), n) else: hostPwrite(fd, data(s), n, cast[int](a[3].bits))
     if dest > 0: noteOutput fd, s[dest - 1]
 
-proc partsCall(m: Machine; h: var Host; f: CFn; a: Regs; dest: var int): Failure =
+proc partsCall(m: Machine; h: var Host; fd: int32; f: CFn; a: Regs; dest: var int): Failure =
   ## `readv` and `writev`.
   var parts: seq[IoPart] = @[]
   var s: Buffer = @[]
@@ -526,12 +582,12 @@ proc partsCall(m: Machine; h: var Host; f: CFn; a: Regs; dest: var int): Failure
   if result.failed: return
   if f == FnWritev:
     result = gather(m, parts, s)
-    if not result.failed: dest = hostWrite(int32Of(a[0]), data(s), s.len - 1)
-    if dest > 0: noteOutput int32Of(a[0]), s[dest - 1]
+    if not result.failed: dest = hostWrite(fd, data(s), s.len - 1)
+    if dest > 0: noteOutput fd, s[dest - 1]
   else:
     for i in 0 ..< parts.len: parts[i].size = roomAt(m, parts[i].place, parts[i].size)
     s = buffer(total(parts))
-    dest = hostRead(int32Of(a[0]), data(s), s.len - 1)
+    dest = hostRead(fd, data(s), s.len - 1)
     if dest > 0: result = scatter(m, parts, s, dest)
 
 proc statCall(m: Machine; f: CFn; a: Regs; path: var Buffer; dest: var int): Failure =
@@ -550,7 +606,7 @@ proc fileCall(m: Machine; h: var Host; f: CFn; a: Regs; dest: var Scalar): Failu
   case f
   of FnRead, FnPread, FnGetdents: result = readCall(m, fd, f, a, r)
   of FnWrite, FnPwrite: result = writeCall(m, fd, f, a, r)
-  of FnReadv, FnWritev: result = partsCall(m, h, f, a, r)
+  of FnReadv, FnWritev: result = partsCall(m, h, fd, f, a, r)
   of FnFstat:
     var none: Buffer = buffer(0)
     result = statCall(m, f, a, none, r)
@@ -572,15 +628,25 @@ proc fileCall(m: Machine; h: var Host; f: CFn; a: Regs; dest: var Scalar): Failu
   keepErrno m, h
   dest = number(r)
 
-proc openHandle*(m: Machine; h: Host; f: CFn; p: Pointer; size: int; kind: string; dest: var nil pointer): Failure =
+proc openHandle*(m: Machine; h: Host; f: CFn; p: Pointer; size: int; kind: HandleKind; dest: var nil pointer): Failure =
   ## The `FILE` or `DIR` of the host behind a block of the program. The error of a closed one is the one of its
   ## released block.
   var whole = 0
   result = checkRead(m.mem, p, size)
   if not result.failed: result = blockSize(m.mem, p, whole)
   if result.failed: return
-  dest = h.files.getOrDefault(int32(p.prov))
-  if dest == nil: result = failure(BadCall, $f & " of a pointer that is no open " & kind, p.prov)
+  let handle = h.files.getOrDefault(int32(p.prov), Handle(kind: kind, at: nil))
+  dest = if handle.kind == kind: handle.at else: nil
+  if dest == nil: result = failure(BadCall, $f & " of a pointer that is no open " & $kind, p.prov)
+
+proc checkNoHandle(m: Machine; h: Host; f: CFn; p: Pointer): Failure =
+  ## The C library goes on to use an open `FILE`, so only `fclose` may free its block.
+  result = ok()
+  if h.files.len == 0 or p.address == 0'u64: return
+  let owner = settled(m.mem, p).prov
+  if owner != NoAlloc and h.files.hasKey(int32(owner)):
+    let handle = h.files.getOrDefault(int32(owner), Handle(kind: OpenFile, at: nil))
+    result = failure(InvalidFree, $f & " of an open " & $handle.kind, p.prov)
 
 proc cStrings*(m: Machine; list: seq[string]): Pointer =
   ## An array of C strings that ends with nil.
@@ -605,26 +671,123 @@ proc environment(): seq[string] =
     if not entry.startsWith(SharedName & "="): result.add entry
     inc i
 
+proc nextVariable(m: Machine; place: var Scalar; name: Buffer; entry: var Scalar): Failure =
+  ## The next entry `name=...` in the list from `place` on, or its end, where `entry` is nil. `name` ends with the `=`.
+  var text: Buffer = @[]
+  entry = number(0)
+  result = ok()
+  while place.bits != 0'u64:
+    result = loadScalar(m.mem, toPointer(place), 8, 8, entry)
+    if result.failed or entry.bits == 0'u64: return
+    result = fetchText(m, toPointer(entry), name.len, text)
+    if result.failed or text == name: return
+    place = toScalar(toPointer(place) + 8)
+
 proc variable(m: Machine; name: Pointer; dest: var Scalar): Failure =
   ## `getenv`: looks into the list of the program.
   var wanted: Buffer = @[]
-  var text: Buffer = @[]
   var list = number(0)
+  var entry = number(0)
   result = fetchText(m, name, high(int), wanted)
   wanted.add uint8(ord('='))
   if not result.failed: result = loadScalar(m.mem, m.environ, 8, 8, list)
-  var entry = list
+  if not result.failed: result = nextVariable(m, list, wanted, entry)
+  if not result.failed and entry.bits != 0'u64: dest = toScalar(toPointer(entry) + wanted.len)
+
+proc withoutZero(text: Buffer): Buffer =
+  result = text
+  discard result.pop()
+
+proc addVariable(m: Machine; h: var Host; entry: Pointer): Failure =
+  ## At the end of the list. One without room is copied to a longer one, the old one stays as it is.
+  const Spare = 16
+  var list = number(0)
+  var x = number(0)
+  result = loadScalar(m.mem, m.environ, 8, 8, list)
+  var count = 0
+  while list.bits != 0'u64 and not result.failed:
+    result = loadScalar(m.mem, toPointer(list) + 8 * count, 8, 8, x)
+    if x.bits == 0'u64: break
+    inc count
+  if result.failed: return
+  var base, size = 0'u64
+  bounds m.mem, h.variables.prov, base, size
+  var to = toPointer(list)
+  if to.prov != h.variables.prov or to.prov == NoAlloc or to.address + uint64(8 * (count + 2)) > base + size:
+    to = allocate(m.mem, 8 * (count + 2 + Spare), 8, Global, newSite(m.mem, "argument list", noPos()))
+    if count > 0: result = copyBytes(m.mem, to, toPointer(list), 8 * count)
+    h.variables = to
+  if not result.failed: result = storeScalar(m.mem, to + 8 * count, 8, 8, toScalar(entry))
+  if not result.failed: result = storeScalar(m.mem, to + 8 * (count + 1), 8, 8, number(0))
+  if not result.failed: result = storeScalar(m.mem, m.environ, 8, 8, toScalar(to))
+
+proc setVariable(m: Machine; h: var Host; name, value: Buffer; overwrite: bool): Failure =
+  ## In the list of the program. Both texts end with a zero.
+  var wanted = withoutZero(name)
+  wanted.add uint8(ord('='))
+  var place = number(0)
+  var entry = number(0)
+  result = loadScalar(m.mem, m.environ, 8, 8, place)
+  if not result.failed: result = nextVariable(m, place, wanted, entry)
+  if result.failed or entry.bits != 0'u64 and not overwrite: return
+  var text = wanted
+  for c in value: text.add c
+  let p = allocate(m.mem, text.len, 1, Global, newSite(m.mem, "argument", noPos()))
+  result = put(m, p, text, text.len)
+  if result.failed: return
+  result = if entry.bits != 0'u64: storeScalar(m.mem, toPointer(place), 8, 8, toScalar(p)) else: addVariable(m, h, p)
+
+proc dropVariable(m: Machine; name: Buffer): Failure =
+  ## The entries behind it move up. There may be several with this name.
+  var wanted = withoutZero(name)
+  wanted.add uint8(ord('='))
+  var place = number(0)
+  var entry = number(0)
+  result = loadScalar(m.mem, m.environ, 8, 8, place)
+  while not result.failed:
+    result = nextVariable(m, place, wanted, entry)
+    if result.failed or entry.bits == 0'u64: return
+    var p = toPointer(place)
+    while entry.bits != 0'u64 and not result.failed:
+      result = loadScalar(m.mem, p + 8, 8, 8, entry)
+      if not result.failed: result = storeScalar(m.mem, p, 8, 8, entry)
+      p = p + 8
+
+proc adoptEnvironment*(m: Machine): Failure =
+  ## The host gets the list of the program, which can have set `environ` itself. A new process inherits it, and the search
+  ## for a program uses its `PATH`.
+  var list = number(0)
+  var entry = number(0)
+  var entries: seq[string] = @[]
+  result = loadScalar(m.mem, m.environ, 8, 8, list)
   while not result.failed and list.bits != 0'u64:
     result = loadScalar(m.mem, toPointer(list), 8, 8, entry)
-    if result.failed or entry.bits == 0'u64: return
-    result = fetchText(m, toPointer(entry), wanted.len, text)
-    if text == wanted:
-      dest = toScalar(toPointer(entry) + wanted.len)
-      return
+    if result.failed: return
+    if not entry.init: return failure(UninitUse, "an entry of environ has no value", toPointer(list).prov)
+    if entry.bits == 0'u64: break
+    var text: Buffer = @[]
+    result = fetchText(m, toPointer(entry), high(int), text)
+    var s = ""
+    for c in text: s.add char(c)
+    entries.add s
     list = toScalar(toPointer(list) + 8)
+  if result.failed: return
+  let old = environment()
+  if entries == old: return
+  for s in old:
+    let at = s.find('=')
+    if at > 0:
+      var name = s.substr(0, at - 1)
+      discard hostUnsetenv(cast[pointer](name.toCString))
+  for s in entries:
+    let at = s.find('=')
+    if at > 0:
+      var name = s.substr(0, at - 1)
+      var value = s.substr(at + 1)
+      discard hostSetenv(cast[pointer](name.toCString), cast[pointer](value.toCString), 0'i32)     # the first one counts
 
 proc fillEnviron*(m: Machine): Pointer =
-  ## A new list for the C variable `environ`, at the start and after every change.
+  ## The list for the C variable `environ` at the start.
   result = cStrings(m, environment())
   discard storeScalar(m.mem, m.environ, 8, 8, toScalar(result))
 
@@ -640,8 +803,8 @@ proc currentFolder(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure 
   while s[len] != 0'u8: inc len
   dest = a[0]
   if a[0].bits == 0'u64:
-    result = heapAlloc(m, (if anySize: len + 1 else: size), false, h.site, dest)
-    if result.failed: return
+    result = blockFor(m, h, (if anySize: len + 1 else: size), false, dest)
+    if result.failed or dest.bits == 0'u64: return
   result = put(m, toPointer(dest), s, len + 1)
 
 proc wholePath(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure =
@@ -655,8 +818,10 @@ proc wholePath(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure =
   if p == nil: return
   let size = s.find(0'u8) + 1
   dest = a[1]
-  if a[1].bits == 0'u64: result = heapAlloc(m, size, false, h.site, dest)
-  if not result.failed: result = put(m, toPointer(dest), s, size)
+  if a[1].bits == 0'u64:
+    result = blockFor(m, h, size, false, dest)
+    if result.failed or dest.bits == 0'u64: return
+  result = put(m, toPointer(dest), s, size)
 
 proc linkTarget(m: Machine; path: var Buffer; a: Regs; dest: var int): Failure =
   let size = max(0, min(cast[int](a[2].bits), PathMax))
@@ -664,7 +829,7 @@ proc linkTarget(m: Machine; path: var Buffer; a: Regs; dest: var int): Failure =
   dest = hostReadlink(data(path), data(s), size)
   result = if dest > 0: put(m, toPointer(a[1]), s, dest) else: ok()
 
-proc twoPaths(m: Machine; f: CFn; path: var Buffer; a: Regs; dest: var int): Failure =
+proc twoPaths(m: Machine; h: var Host; f: CFn; path: var Buffer; a: Regs; dest: var int): Failure =
   ## The calls with a second string.
   var other: Buffer = @[]
   result = fetchCString(m, toPointer(a[1]), other)
@@ -675,8 +840,24 @@ proc twoPaths(m: Machine; f: CFn; path: var Buffer; a: Regs; dest: var int): Fai
   of FnLink: dest = int(hostLink(data(path), data(other)))
   of FnSetenv:
     dest = int(hostSetenv(data(path), data(other), int32Of(a[2])))
-    discard fillEnviron(m)
+    if dest == 0: result = setVariable(m, h, path, other, int32Of(a[2]) != 0'i32)
   else: result = misplaced(f)
+
+proc opensMemory*(fd: int32): bool =
+  ## `/proc/self/mem` or the one of another process, also through a link. A program would find lengi at its addresses.
+  result = false
+  when defined(linux):
+    if fd < 0'i32: return
+    const Longest = 64
+    var name = "/proc/self/fd/" & $fd
+    var target = buffer(Longest)
+    let n = hostReadlink(cast[pointer](name.toCString), data(target), Longest)
+    if n < 0: clearErrno()
+    var text = ""
+    for i in 0 ..< n: text.add char(target[i])
+    result = text.startsWith("/proc/") and text.endsWith("/mem")
+
+proc memoryFailure*(f: CFn): Failure = failure(Unsupported, $f & " of the memory of a process in /proc")
 
 proc pathCall(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Scalar): Failure =
   ## The calls whose first argument is a string.
@@ -687,7 +868,11 @@ proc pathCall(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Scalar
   case f
   of FnOpen:
     let mode = if n > 2: int32(a[2].bits and 0xffff'u64) else: 0'i32
-    r = int(hostOpen(data(path), int32(a[1].bits and 0x7fffffff'u64), mode))
+    let fd = hostOpen(data(path), int32(a[1].bits and 0x7fffffff'u64), mode)
+    if opensMemory(fd):
+      discard hostClose(fd)
+      return memoryFailure(f)
+    r = int(fd)
   of FnUnlink: r = int(hostUnlink(data(path)))
   of FnRemove: r = int(hostRemove(data(path)))
   of FnRmdir: r = int(hostRmdir(data(path)))
@@ -696,13 +881,14 @@ proc pathCall(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Scalar
     r = int(hostChdir(data(path)))
   of FnUnsetenv:
     r = int(hostUnsetenv(data(path)))
-    discard fillEnviron(m)
+    if r == 0: result = dropVariable(m, path)
   of FnMkdir: r = int(hostMkdir(data(path), uint32(a[1].bits and 0xffff'u64)))
   of FnChmod: r = int(hostChmod(data(path), uint32(a[1].bits and 0xffff'u64)))
   of FnAccess: r = int(hostAccess(data(path), int32(a[1].bits and 0xff'u64)))
-  of FnMkstemp:   # replaces the X in the path
+  of FnMkstemp:   # replaces the X in the path, if there are any
+    let old = path
     r = int(hostMkstemp(data(path)))
-    result = put(m, toPointer(a[0]), path, path.len)
+    if path != old: result = put(m, toPointer(a[0]), path, path.len)
   of FnMkdtemp:
     if hostMkdtemp(data(path)) != nil:
       result = put(m, toPointer(a[0]), path, path.len)
@@ -710,29 +896,55 @@ proc pathCall(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Scalar
   of FnTruncate: r = int(hostTruncate(data(path), cast[int](a[1].bits)))
   of FnReadlink: result = linkTarget(m, path, a, r)
   of FnStat, FnLstat: result = statCall(m, f, a, path, r)
-  of FnRename, FnSymlink, FnLink, FnSetenv: result = twoPaths(m, f, path, a, r)
+  of FnRename, FnSymlink, FnLink, FnSetenv: result = twoPaths(m, h, f, path, a, r)
   else: result = misplaced(f)
   if result.failed: return
   keepErrno m, h
   dest = if f == FnMkdtemp and r != 0: a[0] else: number(r)
 
-proc flushPrinted*(h: var Host) =
-  ## The output of `printf` waits in a buffer of the C library, as in the compiled program.
+proc flushPrinted*(h: var Host): bool {.discardable.} =
+  ## The output of `printf` waits in a buffer of the C library, as in the compiled program. False if some of it is lost.
   var done = 0
   while done < h.printed.len:
     let n = hostWrite(1'i32, cast[pointer](addr h.printed[done]), h.printed.len - done)
-    if n <= 0: break
+    if n < 0 and hostErrno()[] == int32(EINTR): continue
+    if n <= 0:
+      h.printError = true
+      break
     done += n
   if done > 0: noteOutput 1'i32, h.printed[done - 1]
+  result = done == h.printed.len
   h.printed = @[]
+
+proc onTerminal(h: var Host): bool =
+  ## Asked at the first output only, as the C library does it.
+  if h.terminal < 0'i8: h.terminal = int8(ord(hostIsatty(1'i32) != 0'i32))
+  result = h.terminal != 0'i8
 
 proc printText*(h: var Host; text: Buffer; isFlushed = false) =
   const BufferSize = 4096
   for c in text: h.printed.add c
-  if isFlushed or h.printed.len >= BufferSize or hostIsatty(1'i32) != 0'i32: flushPrinted h
+  let ends = h.buffering == Unbuffered or h.buffering == LineBuffered and text.find(uint8('\n')) >= 0
+  if isFlushed or ends or h.printed.len >= BufferSize or onTerminal(h): flushPrinted h
+
+proc putText*(m: Machine; h: var Host; text: Buffer; isFlushed = false): bool =
+  ## False if the call has found out that its output, or some before it, cannot be written.
+  let old = h.printError
+  h.printError = false
+  printText h, text, isFlushed
+  result = not h.printError
+  if not result: keepErrno m, h
+  h.printError = h.printError or old
+
+proc overlaps(p: Pointer; size: int; texts: seq[Span]): bool =
+  result = false
+  for t in texts:
+    if p.address - t.place.address < uint64(t.size) or t.place.address - p.address < uint64(size):
+      result = result or t.size > 0
 
 proc printCall(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Scalar): Failure =
   var text: Buffer = @[]
+  var texts: seq[Span] = @[]
   case f
   of FnPuts:
     result = fetchText(m, toPointer(a[0]), high(int), text)
@@ -741,14 +953,14 @@ proc printCall(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Scala
     result = ok()
     text.add uint8(a[0].bits and 0xff'u64)
   of FnPrintf: result = format(m, toPointer(a[0]), a, 1, n, text)
-  of FnDprintf, FnSprintf: result = format(m, toPointer(a[1]), a, 2, n, text)
-  of FnSnprintf: result = format(m, toPointer(a[2]), a, 3, n, text)
+  of FnDprintf, FnSprintf: result = format(m, toPointer(a[1]), a, 2, n, text, texts)
+  of FnSnprintf: result = format(m, toPointer(a[2]), a, 3, n, text, texts)
   else: result = ok()
   if result.failed: return
   dest = number(if f == FnPutchar: int(text[0]) else: text.len)
   case f
   of FnDprintf:
-    let fd = int32(a[0].bits and 0x7fffffff'u64)
+    let fd = visible(int32Of(a[0]))
     if text.len > 0: dest = number(hostWrite(fd, cast[pointer](addr text[0]), text.len))
     keepErrno m, h
   of FnSprintf, FnSnprintf:
@@ -756,10 +968,13 @@ proc printCall(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Scala
     if room > 0:
       while text.len >= room: discard text.pop()
       text.add 0'u8
-      result = put(m, toPointer(a[0]), text, text.len)
+      let to = toPointer(a[0])
+      if overlaps(to, text.len, texts):
+        return failure(Overlap, $f & " to a place that overlaps its format or a string for %s", to.prov)
+      result = put(m, to, text, text.len)
   else:
-    printText h, text, f == FnFflush
     if f == FnFflush: dest = number(0)
+    if not putText(m, h, text, f == FnFflush): dest = number(-1)
 
 proc exitWith(h: var Host; code: uint64) =
   h.exited = true
@@ -832,9 +1047,12 @@ proc callExtern*(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Sca
   of FnClassifyf: dest = number(floatClass(a[0].bits and 0xffffffff'u64, 8, 23))
   of FnMalloc, FnCalloc, FnMemalign, FnAlignedAlloc, FnRealloc, FnFree, FnMiMalloc,
      FnMiCalloc, FnMiRealloc, FnMiFree, FnMiSize:
-    result = heapCall(m, f, a, h.site, dest)
+    if f in {FnFree, FnRealloc, FnMiFree, FnMiRealloc}: result = checkNoHandle(m, h, f, toPointer(a[0]))
+    if not result.failed: result = heapCall(m, f, a, h.site, dest)
+    let asked = if f in {FnMalloc, FnCalloc, FnAlignedAlloc}: 1'u64 elif f == FnRealloc: a[1].bits else: 0'u64
+    if asked != 0'u64 and dest.bits == 0'u64 and not result.failed: setErrno m, h, ENOMEM
   of FnMmap: result = mapMemory(m, h, a, dest)
-  of FnMunmap: result = unmapMemory(m, h, a)
+  of FnMunmap: result = unmapMemory(m, h, a, dest)
   of FnMsync: result = syncMemory(m, h, a, dest)
   of FnGetrandom: result = randomBytes(m, h, a, dest)
   of FnGetentropy: result = entropy(m, h, a, dest)
@@ -874,12 +1092,19 @@ proc callExtern*(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Sca
   of FnMiStatsGet: result = allocatorStatistics(m, toPointer(a[1]), cast[int](a[0].bits))
   of FnAffinity:
     let size = cast[int](a[1].bits)
-    if size < 8: dest = number(-1)
+    if size < 8:
+      setErrno m, h, EINVAL
+      dest = number(-1)
     else:
       result = fillBytes(m.mem, toPointer(a[2]), size, 0'u8)
       if not result.failed: result = storeScalar(m.mem, toPointer(a[2]), 8, 8, number(cast[int](h.processors)))
       touch m, toPointer(a[2]), size, true
-  of FnSin .. FnFmaf: dest = mathCall(f, a, n)
+  of FnSin .. FnFmaf:
+    dest = mathCall(f, a, n)
+    keepErrno m, h
+    when not defined(macosx):     # where functions of math.h leave errno alone
+      # Nimony uses -fno-math-errno, which makes one instruction of `sqrt`.
+      if f == FnSqrt and asF64(a[0]) < 0.0 or f == FnSqrtf and asF32(a[0]) < 0.0'f32: setErrno m, h, EDOM
   of FnSyscall:
     if a[0].bits notin 425'u64 .. 427'u64: return failure(Unsupported, "system call " & $a[0].bits)
     # io_uring: answer as a kernel without it, the library then uses epoll

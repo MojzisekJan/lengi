@@ -1,0 +1,6 @@
+lengi: error: broken-law: a == b is true, but hash(a) and hash(b) are different
+  at tests/bad/law_hash_case.nim(10, 1) in hash
+  `==` is at tests/bad/law_hash_case.nim(8, 1)
+  a is "Content-Type", hashed at tests/bad/law_hash_case.nim(20, 5)
+  b is "content-type", hashed at tests/bad/law_hash_case.nim(21, 27)
+  help: a table loses keys or stores them twice when `==` and hash contradict each other. Compute the hash only from what `==` compares, and in the same way.

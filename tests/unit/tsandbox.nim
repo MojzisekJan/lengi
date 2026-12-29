@@ -74,6 +74,8 @@ proc main() =
   let first = probe("--sandbox", Probe, Files)
   if first.contains("lengi: --sandbox "):
     echo "tsandbox: skipped, the sandbox does not work here"
+    when not defined(macosx):
+      if getEnv("LENGI_ALL_TESTS", "").len > 0: inc errors
     return
   check "refused", first, expected("refused")
   check "files", listing(), before

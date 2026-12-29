@@ -1,0 +1,10 @@
+lengi: error: lost-update: 8-byte write of global total of 8 bytes loses the write by thread 2, the value comes from an older one
+  at tests/bad/readme_lost_update.nim(16, 9)
+  called from tests/bad/readme_lost_update.nim(20, 19) in work
+  called from std/rawthreads.nim in threadProcWrapper
+  the write by thread 2 was at tests/bad/readme_lost_update.nim(16, 9)
+  thread 1 had read the old value at tests/bad/readme_lost_update.nim(13, 13)
+  allocated at tests/bad/readme_lost_update.nim(9, 3)
+  in thread 1, created at tests/bad/readme_lost_update.nim(25, 3)
+  this run had --seed:0
+  help: compute the new value while the lock is held. Or read the variable again after the lock was taken, and begin again if it has changed.

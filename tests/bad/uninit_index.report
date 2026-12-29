@@ -1,0 +1,5 @@
+lengi: error: uninit-use: an index uses an uninitialised value
+  at tests/bad/uninit_index.nim(9, 8) in main
+  called from tests/bad/uninit_index.nim(13, 1) in the top level of uninit_index.nim
+  the unset bytes come from the heap block allocated at tests/bad/uninit_index.nim(5, 45)
+  help: alloc and {.noinit.} variables start without a value. Set every byte before it is read, or use alloc0.

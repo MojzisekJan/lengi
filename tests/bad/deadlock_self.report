@@ -1,0 +1,7 @@
+lengi: error: deadlock: the only thread waits for a futex
+  at std/private/syslocks.nim in acquireSys
+  called from std/locks.nim in acquire
+  called from tests/bad/deadlock_self.nim(10, 3)
+  called from tests/bad/deadlock_self.nim(16, 3) in main
+  called from tests/bad/deadlock_self.nim(19, 1) in the top level of deadlock_self.nim
+  help: take several locks always in the same order, do not lock a non-recursive mutex that the thread already holds, and check the condition in a loop when waiting.

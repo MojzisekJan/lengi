@@ -1,0 +1,5 @@
+lengi: error: overlap: strcpy to a place that overlaps the string
+  at tests/bad/overlap_strcpy.nim(9, 11) in main
+  called from tests/bad/overlap_strcpy.nim(10, 1) in the top level of overlap_strcpy.nim
+  allocated at tests/bad/overlap_strcpy.nim(4, 7)
+  help: the bytes may be copied in any order, so some can be overwritten before they are read. Use moveMem, for C strings with the length plus 1, or copy to another place first.

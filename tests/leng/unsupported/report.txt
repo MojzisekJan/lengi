@@ -1,0 +1,3 @@
+lengi: error: unsupported: jump to a label that is not in the proc
+  at lost.nim(2, 1) in main
+  help: this is a limit of lengi and says nothing about your program. Other code for lengi can be chosen with `when defined(lengi)`. See the limits in doc/guide.md.

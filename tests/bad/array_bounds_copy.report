@@ -1,0 +1,6 @@
+lengi: error: out-of-bounds: 12-byte write at offset 0 of array name of 8 bytes in variable t of 16 bytes
+  at std/system/memory.nim in copyMem
+  called from tests/bad/array_bounds_copy.nim(11, 3) in main
+  called from tests/bad/array_bounds_copy.nim(13, 1) in the top level of array_bounds_copy.nim
+  allocated at tests/bad/array_bounds_copy.nim(9, 7)
+  help: check the index and the size that was allocated. Raw pointers and slices of them have no bounds checks.

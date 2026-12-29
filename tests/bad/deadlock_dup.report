@@ -1,0 +1,3 @@
+lengi: error: deadlock: the only thread waits for descriptor 3
+  at tests/bad/deadlock_dup.nim(13, 8) in the top level of deadlock_dup.nim
+  help: take several locks always in the same order, do not lock a non-recursive mutex that the thread already holds, and check the condition in a loop when waiting.

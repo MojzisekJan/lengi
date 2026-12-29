@@ -1,0 +1,6 @@
+lengi: error: out-of-bounds: 1-byte read at offset 3 of heap block of 3 bytes
+  at tests/bad/oob_atoi.nim(7, 8) in main
+  called from tests/bad/oob_atoi.nim(9, 1) in the top level of oob_atoi.nim
+  allocated at tests/bad/oob_atoi.nim(5, 41)
+  see its history with --track:4
+  help: check the index and the size that was allocated. Raw pointers and slices of them have no bounds checks.

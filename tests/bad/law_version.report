@@ -1,0 +1,6 @@
+lengi: error: broken-law: compareVersions(a, b) and compareVersions(b, c) are below 0, but compareVersions(a, c) is not
+  at tests/bad/law_version.nim(6, 1) in compareVersions
+  a is "1.9", compared at tests/bad/law_version.nim(22, 8)
+  b is "1.10", compared at tests/bad/law_version.nim(22, 8)
+  c is "1.1a", compared at tests/bad/law_version.nim(22, 40)
+  help: a sort gives a wrong or changing order with it. Compare one part after the other, where the next one decides only when the parts before it are equal. Equal values need 0, and the difference of two numbers can overflow.

@@ -1,0 +1,10 @@
+lengi: error: data-race: the release of variable x of 8 bytes races with the write by the main thread
+  at tests/bad/race_thread_exit.nim(23, 5) in leaveNow
+  called from tests/bad/race_thread_exit.nim(28, 3) in work
+  called from std/rawthreads.nim in threadProcWrapper
+  the write by the main thread was at tests/bad/race_thread_exit.nim(33, 3)
+  allocated at tests/bad/race_thread_exit.nim(26, 7)
+  freed at tests/bad/race_thread_exit.nim(28, 3)
+  in thread 1, created at tests/bad/race_thread_exit.nim(31, 3)
+  this run had --seed:0
+  help: protect the variable with a lock, make both accesses atomic, or join the thread first.

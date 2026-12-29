@@ -1,0 +1,12 @@
+lengi: error: leak: 2 heap blocks, 72 bytes in total, refer to each other and are not reachable
+  block 4 refers to block 5
+  allocated at tests/bad/leak_closure_shared.nim(10, 3)
+  called from tests/bad/leak_closure_shared.nim(21, 11)
+  called from tests/bad/leak_closure_shared.nim(24, 1)
+  block 5 refers to block 4
+  allocated at tests/bad/leak_closure_shared.nim(11, 18)
+  called from tests/bad/leak_closure_shared.nim(21, 11)
+  called from tests/bad/leak_closure_shared.nim(24, 1)
+  block 4 holds the variables of makeForm that closures capture
+  its variable form refers to block 5, and form.onOpen holds the closure at tests/bad/leak_closure_shared.nim(12, 22), which keeps block 4 alive
+  help: a closure keeps the variables that it captures alive, and here one of them leads back to the closure. Set the place that holds the closure to nil when the object is no longer needed, let the closure capture a {.cursor.} copy of the variable if the object lives longer than the closure, or pass the object to the closure as a parameter.

@@ -1,0 +1,3 @@
+lengi: error: bad-call: the format string needs more arguments than the call has
+  at tests/bad/printf_arguments.nim(4, 9) in the top level of printf_arguments.nim
+  help: the called proc or C function does not allow this call. If it was made through a proc pointer, compare the types. For a C function, the manual lists the allowed arguments and the order of the calls.

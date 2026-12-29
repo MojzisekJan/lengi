@@ -63,8 +63,8 @@ proc parse(threads: openArray[string]) =
       e.strict = order == 's'
       e.releases = e.kind != Load and order in {'a', 'b', 's'}
       e.acquires = if e.kind == Load: order in {'a', 's'} else: e.kind != Store and order in {'q', 'b', 's'}
-      e.failStrict = order == 's'
-      e.failAcquires = order in {'a', 'q', 'b', 's'}
+      e.failStrict = order in {'s', 'm'}
+      e.failAcquires = order in {'a', 'q', 'b', 's', 'm'}
       case s[i]
       of 'l': i += 3
       of 'f': i += 1
@@ -333,6 +333,9 @@ proc classics(way: Way) =
   classic ["wxr01", "wxr02"], way
   classic ["cxr01", "cxr02"], way
   classic ["lyrwxr02", "cxr02sys1"], way     # a weak one can only fail before an update
+  for c in ["c", "w"]:       # only a failure has sequential consistency
+    classic ["sys1" & c & "xm05", "sxs1lys"], way
+    classic ["sys1" & c & "xm75", "sxs1lys"], way
   classic ["axr1", "axr1", "axr1"], way
   classic ["axr1lxr", "sxr0", "axr1"], way
 
@@ -349,7 +352,8 @@ proc oneOf(s: string): string = $s[below(s.len)]
 proc step(kinds, orders: string): string =
   let v = oneOf("xxy")
   let kind = oneOf(kinds)
-  let order = oneOf(orders)
+  var order = oneOf(orders)
+  if order == "m" and kind notin ["c", "w"]: order = "r"
   let both = if order == "a": oneOf("aqb") else: order
   case kind
   of "l": "l" & v & order
@@ -362,7 +366,7 @@ proc step(kinds, orders: string): string =
 proc randomPrograms(first, n: int) =
   const
     Kinds = ["ls", "ls", "lsa", "lseac", "lsf", "lshh", "lscw", "lsafh"]
-    Orders = ["r", "ra", "ras", "s", "rs"]
+    Orders = ["r", "ra", "ras", "s", "rs", "ms"]
   for i in first ..< first + n:
     random = uint64(i) * 0x9e3779b97f4a7c15'u64
     let kinds = Kinds[below(Kinds.len)]

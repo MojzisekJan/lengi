@@ -1,0 +1,3 @@
+lengi: error: null-access: 4-byte write through a nil pointer
+  at rare.nim(195, 1) in main
+  help: the pointer is nil. Was it ever set, or did a call that returns nil on failure go unchecked?

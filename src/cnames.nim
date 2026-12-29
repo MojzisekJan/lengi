@@ -43,7 +43,7 @@ type
     FnFopen = "fopen", FnFdopen = "fdopen", FnFflush = "fflush", FnFclose = "fclose", FnFprintf = "fprintf",
     FnFputs = "fputs", FnFputc = "fputc", FnFgets = "fgets", FnFgetc = "fgetc", FnFread = "fread", FnFwrite = "fwrite",
     FnFseek = "fseek", FnFtell = "ftell", FnRewind = "rewind", FnUngetc = "ungetc", FnFeof = "feof", FnFerror = "ferror",
-    FnClearerr = "clearerr", FnFreopen = "freopen", FnFileno = "fileno",
+    FnClearerr = "clearerr", FnSetvbuf = "setvbuf", FnFreopen = "freopen", FnFileno = "fileno",
     FnMiStatsMerge = "mi_stats_merge", FnMiStatsGet = "mi_stats_get",
     # the calls of times.nim
     FnClockGettime = "clock_gettime", FnClockGetres = "clock_getres", FnTimespecGet = "timespec_get",

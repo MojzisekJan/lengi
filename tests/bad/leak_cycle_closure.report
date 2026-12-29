@@ -1,0 +1,16 @@
+lengi: error: leak: 4 heap blocks, 88 bytes in total, refer to each other and are not reachable
+  block 4 refers to block 5
+  allocated at tests/bad/leak_cycle_closure.nim(12, 3)
+  called from tests/bad/leak_cycle_closure.nim(18, 1)
+  block 5 refers to block 7
+  allocated at tests/bad/leak_cycle_closure.nim(12, 22)
+  called from tests/bad/leak_cycle_closure.nim(18, 1)
+  block 7 refers to block 6
+  allocated at tests/bad/leak_cycle_closure.nim(16, 17)
+  called from tests/bad/leak_cycle_closure.nim(18, 1)
+  block 6 refers to block 4
+  allocated at tests/bad/leak_cycle_closure.nim(13, 20)
+  called from tests/bad/leak_cycle_closure.nim(18, 1)
+  block 4 holds the variables of work that closures capture
+  the closure at tests/bad/leak_cycle_closure.nim(13, 35) captures router, and router.routes[0].handler holds this closure
+  help: a closure keeps the variables that it captures alive, and here one of them leads back to the closure. Set the place that holds the closure to nil when the object is no longer needed, let the closure capture a {.cursor.} copy of the variable if the object lives longer than the closure, or pass the object to the closure as a parameter.

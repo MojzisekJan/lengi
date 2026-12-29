@@ -1,0 +1,5 @@
+lengi: error: broken-hook: the file descriptor 50 is closed a second time
+  at tests/bad/hook_copy_descriptor.nim(14, 25) in =destroy
+  the test ran =wasMoved(a), =copy(a, x), =destroy(a), =destroy(x)
+  x is the value that the program destroys at tests/bad/hook_copy_descriptor.nim(32, 3)
+  help: after =wasMoved(x), =destroy(x) must do nothing, and all other hooks must still work with x. A value and its copy must be independent: each is destroyed once, in any order. =copy(x, x) must keep the value.

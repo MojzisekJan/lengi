@@ -1,0 +1,6 @@
+lengi: error: uninit-use: an atomic operation uses an uninitialised value
+  at tests/bad/uninit_atomic.nim(7, 28) in main
+    inlined from std/atomics.nim
+  called from tests/bad/uninit_atomic.nim(9, 1) in the top level of uninit_atomic.nim
+  the unset bytes come from variable x at tests/bad/uninit_atomic.nim(5, 9)
+  help: alloc and {.noinit.} variables start without a value. Set every byte before it is read, or use alloc0.

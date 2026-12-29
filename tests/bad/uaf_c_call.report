@@ -1,0 +1,7 @@
+lengi: error: use-after-free: 32-byte read of released heap block of 32 bytes
+  at tests/bad/uaf_c_call.nim(10, 8) in main
+  called from tests/bad/uaf_c_call.nim(13, 1) in the top level of uaf_c_call.nim
+  allocated at tests/bad/uaf_c_call.nim(8, 11)
+  freed at tests/bad/uaf_c_call.nim(9, 3)
+  see its history with --track:5
+  help: a raw pointer does not keep its target alive. A seq or string may move to a new block when it grows, so take the address again after that, or keep an index.

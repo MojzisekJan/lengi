@@ -1,10 +1,12 @@
 ## Functions of the C library that are easier to write in C than to call: they get a function of the program, or they need
 ## no host. A program with C files has this file too. It does not go through the preprocessor, so it has no comments.
-## `qsort` is stable, like the one of glibc. `flockfile` has one lock for all files.
+## `qsort` is stable, like the one of glibc, and sorts in place if there is no memory. `flockfile` has a lock for each of
+## 64 files at a time, `users` counts who has it or waits for it.
 ## `pthread_barrier_wait` counts the threads that came and the groups that are complete, 202 is the futex call.
 
 const
   FileLockSign = when defined(macosx): "850045863" else: "0"    ## `PTHREAD_MUTEX_INITIALIZER` begins with it
+  ErrnoPlace = when defined(macosx): "__error" else: "__errno_location"
 
 const LibraryText* = """
 typedef unsigned long size_t;
@@ -18,11 +20,19 @@ unsigned long pthread_self(void);
 int pthread_mutex_lock(void *);
 int pthread_mutex_unlock(void *);
 
+static void lengi_sort_in_place(char *base, size_t count, size_t size, int (*compare)(const void *, const void *)) {
+  for (size_t i = 1; i < count; i++)
+    for (char *p = base + i * size; p > base && compare(p - size, p) > 0; p -= size) {
+      char *q = p - size;
+      for (size_t k = 0; k < size; k++) { char c = p[k]; p[k] = q[k]; q[k] = c; }
+    }
+}
+
 void qsort(void *base, size_t count, size_t size, int (*compare)(const void *, const void *)) {
   char *from = base, *to, *room;
   if (count < 2 || size == 0) return;
   room = to = malloc(count * size);
-  if (!room) abort();
+  if (!room) { lengi_sort_in_place(base, count, size, compare); return; }
   for (size_t width = 1; width < count; width *= 2) {
     for (size_t start = 0; start < count; start += 2 * width) {
       size_t mid = start + width < count ? start + width : count;
@@ -159,11 +169,9 @@ char *inet_ntoa(struct lengi_address a) {
   return (char *)inet_ntop(2, &a, text, 16);
 }
 
-int setvbuf(void *f, char *buffer, int mode, unsigned long size) { return 0; }
-
 int fallocate(int, int, long, long);
-int *__errno_location(void);
-int posix_fallocate(int file, long from, long size) { return fallocate(file, 0, from, size) ? *__errno_location() : 0; }
+int *""" & ErrnoPlace & """(void);
+int posix_fallocate(int file, long from, long size) { return fallocate(file, 0, from, size) ? *""" & ErrnoPlace & """() : 0; }
 
 long syscall(long, ...);
 
@@ -187,23 +195,56 @@ int pthread_barrier_wait(int *b) {
   return 0;
 }
 
-static long file_lock[8] = {""" & FileLockSign & """};
-static unsigned long file_owner;
-static int file_depth;
+struct lengi_file_lock {
+  void *file;
+  long lock[8];
+  unsigned long owner;
+  int depth, users;
+};
+static struct lengi_file_lock file_locks[64];
+static long file_guard[8] = {""" & FileLockSign & """};
+
+static struct lengi_file_lock *lengi_lock_of(void *file, int change) {
+  struct lengi_file_lock *found = 0;
+  pthread_mutex_lock(file_guard);
+  for (int i = 0; i < 64 && !found; i++)
+    if (file_locks[i].file == file && (file_locks[i].users || change > 0)) found = file_locks + i;
+  for (int i = 0; i < 64 && !found && change > 0; i++)
+    if (!file_locks[i].file) {
+      found = file_locks + i;
+      found->lock[0] = """ & FileLockSign & """;
+    }
+  for (int i = 0; i < 64 && !found && change > 0; i++)
+    if (!file_locks[i].users) found = file_locks + i;
+  if (found) {
+    found->file = file;
+    found->users += change;
+  }
+  pthread_mutex_unlock(file_guard);
+  return found;
+}
+
+void flockfile_of_more_than_64_files(void);
 
 void flockfile(struct _IO_FILE *file) {
-  if (__atomic_load_n(&file_owner, 5) != pthread_self()) {
-    pthread_mutex_lock(file_lock);
-    __atomic_store_n(&file_owner, pthread_self(), 5);
+  struct lengi_file_lock *l = lengi_lock_of(file, 1);
+  if (!l) flockfile_of_more_than_64_files();
+  if (__atomic_load_n(&l->owner, 5) != pthread_self()) {
+    pthread_mutex_lock(l->lock);
+    __atomic_store_n(&l->owner, pthread_self(), 5);
   }
-  file_depth++;
+  l->depth++;
 }
 
 void funlockfile(struct _IO_FILE *file) {
-  if (--file_depth == 0) {
-    __atomic_store_n(&file_owner, 0, 5);
-    pthread_mutex_unlock(file_lock);
+  struct lengi_file_lock *l = lengi_lock_of(file, 0);
+  if (!l) { pthread_mutex_unlock(file_guard); return; }
+  if (__atomic_load_n(&l->owner, 5) != pthread_self()) { pthread_mutex_unlock(l->lock); return; }
+  if (--l->depth == 0) {
+    __atomic_store_n(&l->owner, 0, 5);
+    pthread_mutex_unlock(l->lock);
   }
+  lengi_lock_of(file, -1);
 }
 
 double fmax(double a, double b) { return a != a || a < b ? b : a; }
@@ -211,7 +252,7 @@ double fmin(double a, double b) { return a != a || a > b ? b : a; }
 float fmaxf(float a, float b) { return a != a || a < b ? b : a; }
 float fminf(float a, float b) { return a != a || a > b ? b : a; }
 
-double ldexp(double x, int power) {
+static double lengi_scaled(double x, int power) {
   union { unsigned long bits; double real; } scale;
   while (power > 1000) { x *= 0x1p1000; power -= 1000; if (x == 0 || x - x != 0) return x; }
   if (power < -1000) {
@@ -219,12 +260,19 @@ double ldexp(double x, int power) {
     double frexp(double, int *);
     x = frexp(x, &scaled);
     if (x == 0 || x - x != 0) return x;
+    if (power < -5000) power = -5000;
     power += scaled;
     if (power < -1080) return x * 0x1p-1000 * 0x1p-1000;
     if (power < -1020) { scale.bits = (unsigned long)(power + 1000 + 1023) << 52; return x * scale.real * 0x1p-1000; }
   }
   scale.bits = (unsigned long)(power + 1023) << 52;
   return x * scale.real;
+}
+
+double ldexp(double x, int power) {
+  double result = lengi_scaled(x, power);
+  if (x != 0 && x - x == 0 && (result == 0 || result - result != 0)) *""" & ErrnoPlace & """() = 34;
+  return result;
 }
 
 double frexp(double x, int *power) {

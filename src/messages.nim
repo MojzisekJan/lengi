@@ -3,6 +3,7 @@
 ## a duplicate under a high number. For the program that number is a closed descriptor, except in `/proc/self/fd`.
 ## The same holds for the file that tells another process of lengi what a run has found.
 
+import std / strutils
 import platform
 
 const
@@ -135,6 +136,22 @@ proc afterHalfLine*(): bool =
     if halfLines[i] and isSameFile(int32(i + 1), messageFile): return true
 
 proc messagesOnTerminal*(): bool = hostIsatty(messageFile) != 0'i32
+
+proc plain*(s: string): string =
+  ## Without the escape codes of the terminal.
+  if s.find('\e') < 0: return s
+  result = ""
+  var i = 0
+  while i < s.len:
+    if s[i] == '\e':
+      inc i
+      if i < s.len and s[i] == '[':      # up to the letter that ends the code
+        inc i
+        while i < s.len and s[i] in {' ' .. '?'}: inc i
+        if i < s.len and s[i] in {'@' .. '~'}: inc i
+    else:
+      result.add s[i]
+      inc i
 
 proc writeMessage*(text: string) =
   var s = text

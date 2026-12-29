@@ -4,6 +4,7 @@ import std/[syncio, strutils, monotimes]
 import "../../src/values"
 import "../../src/memory"
 from "../../src/parts" import start, wantsFree
+from "../../src/exclusive" import LoanKind, VarLoan, ValueLoan
 
 {.feature: "assumeSync".}
 
@@ -91,12 +92,15 @@ proc testAccess() =
 
   # nothing is read, so everything but nil is fine
   fine m.loadScalar(p + 12, 0, 1, s), "one past the end"
+  fine m.storeScalar(p + 12, 0, 1, num(1)), "nothing written"
+  fails m.storeScalar(p + 12, 9, 1, num(1)), OutOfBounds, "9-byte write at offset 12 of heap block b of 12 bytes"
   fine m.fillBytes(Pointer(address: 5'u64, prov: NoAlloc), 0, 1'u8), "zero size, no allocation"
   fine m.copyBytes(p + 100, q + 100, 0), "zero size copy"
   fails m.copyBytes(q, nilPointer(), 0), NullAccess, "0-byte read through a nil pointer"
 
   let f = m.allocate(8, 8, ProcAddr, "work", pos(3))
   fails m.loadScalar(f, 8, 8, s), InvalidPointer, "8-byte read of the code of proc work"
+  fails m.loadScalar(f, 1, 1, s), InvalidPointer, "1-byte read of the code of proc work"
 
   let e = m.variable(0)
   let e2 = m.variable(0)
@@ -127,6 +131,10 @@ proc testRelease() =
   check originText(m, p.prov) == "allocated 1 freed 7 ", "origins of a freed block"
   check m.origins(NoAlloc).len == 0, "no origins of nothing"
   check m.title(p.prov) == "heap block b of 12 bytes", "title"
+  for id in [NoAlloc, AnyAlloc, AllocId(int32(v.prov) + 1)]:
+    check m.title(id) == "no allocation" and m.origins(id).len == 0, "an id that nothing has"
+    check m.allocationSite(id) == NoSite and not m.isAlive(id), "nor a place"
+  check m.siteName(m.allocationSite(p.prov)) == "b" and m.siteName(m.siteOf(v.prov)) == "v", "the places"
   fails m.release(p, HeapBlock, pos(8)), DoubleFree, "release of released heap block b of 12 bytes"
   fails m.blockSize(p, n), UseAfterFree, "size query of released heap block b of 12 bytes"
   fails m.loadScalar(p, 4, 4, s), UseAfterFree, "4-byte read of released heap block b of 12 bytes"
@@ -376,6 +384,26 @@ proc testAnyAlloc() =
   fine m.release(Pointer(address: b.address, prov: AnyAlloc), HeapBlock, pos(1)), "free"
   fails m.loadScalar(open, 8, 8, s), UseAfterFree, "8-byte read of released heap block b of 16 bytes"
 
+proc testOldAddresses() =
+  ## The index of the addresses is made when their order is not that of the ids any more.
+  var m = initMemory()
+  var last = m.variable(8)
+  for i in 0 ..< 2000:
+    fine m.release(last, StackVar, pos(1)), "end"
+    last = m.variable(8)
+  let others = [last, m.block0(8), m.variable(8)]    # `last` has a used id
+  for p in others: check m.settled(Pointer(address: p.address + 3'u64, prov: AnyAlloc)).prov == p.prov, "found by its address"
+
+proc testBigBlocks() =
+  ## Released blocks give their memory back, or the address space of the host would not be enough.
+  var m = initMemory()
+  let site = m.newSite("big", pos(1))
+  for i in 0 ..< 70000:
+    let p = m.allocate(1 shl 30, 8, HeapBlock, site)
+    if p.address == 0'u64 or m.release(p, HeapBlock, site).failed:
+      check false, "no memory after " & $i & " blocks"
+      return
+
 proc testCosts() =
   ## Two blocks from one place, only one of them is read.
   var m = initMemory()
@@ -395,6 +423,32 @@ proc testCosts() =
   fine m.release(b, HeapBlock, site), "free unread"
   let costs = m.costs()
   check costs.len == 1 and costs[0][1].blocks == 2 and costs[0][1].bytes == 32 and costs[0][1].unread == 1, "costs"
+  check costs[0][1].unknown == 0 and costs[0][1].kept == 0 and costs[0][1].copied == 0, "nothing else"
+
+proc testCostsOfPlaces() =
+  ## Another place pays for a block, blocks that stay, and copied bytes.
+  var m = initMemory()
+  countCosts m
+  let library = newSite(m, "", SrcPos(file: "lib.nim", line: 7'i32, col: 1'i32))
+  let caller = newSite(m, "", SrcPos(file: "a.nim", line: 9'i32, col: 1'i32))
+  let a = m.allocate(16, 8, HeapBlock, library)
+  let b = m.allocate(40, 8, HeapBlock, library)
+  let v = m.variable(16)
+  chargeTo m, b.prov, caller
+  countCopy m, caller, b, 5
+  countCopy m, caller, v, 7
+  setSource m, b.prov, NoAlloc
+  fine m.fillBytes(a, 16, 1'u8), "fill"
+  fine m.copyBytes(v, a, 1), "one byte is a read too"
+  fine m.release(a, HeapBlock, library), "free"
+  let costs = m.costs()
+  check costs.len == 2, "two places"
+  if costs.len == 2:
+    let x = costs[0][1]
+    let y = costs[1][1]
+    check costs[0][0].line == 7'i32 and x.blocks == 1 and x.bytes == 16 and x.kept == 0 and x.unread == 0, "the library"
+    check costs[1][0].line == 9'i32 and y.blocks == 1 and y.bytes == 40 and y.copied == 5, "the caller"
+    check y.kept == 1 and y.lastKept == 2 and y.unknown == 1, "a block that stays"
 
 proc testRefCount() =
   var m = initMemory()
@@ -428,7 +482,8 @@ proc copyFor(m: var Memory; source: Pointer; site: Site): Pointer =
 
 proc needlessAfter(change: int): int =
   ## A block and its copy. Before both are released: 0 nothing, 1 the original changes, 2 the copy changes, 3 the original
-  ## is released before the copy changes, 4 the copy is copied again and that one changes.
+  ## is released before the copy changes, 4 the copy is copied again and that one changes, 5 and 6 the original changes by
+  ## a copy and by a fill, 7 the copy is not filled in order, then read and changed.
   var m = initMemory()
   countCosts m
   let site = newSite(m, "", SrcPos(file: "a.nim", line: 7'i32, col: 1'i32))
@@ -445,6 +500,13 @@ proc needlessAfter(change: int): int =
     let c = copyFor(m, b, site)
     fine m.copyBytes(c, a + 8, 8), "copy into the second copy"
     fine m.release(c, HeapBlock, site), "free the second copy"
+  of 5: fine m.copyBytes(a, a + 8, 8), "copy into the original"
+  of 6: fine m.fillBytes(a, 8, 3'u8), "fill the original"
+  of 7:
+    fine m.storeScalar(b, 8, 8, number(5)), "store at the start again"
+    var s = unset()
+    fine m.loadScalar(b, 8, 8, s), "read the copy"
+    fine m.storeScalar(b, 8, 8, number(6)), "store into the copy"
   else: discard
   if change != 3: fine m.release(a, HeapBlock, site), "free the original"
   fine m.release(b, HeapBlock, site), "free the copy"
@@ -456,6 +518,28 @@ proc testCopies() =
   check needlessAfter(2) == 0, "the copy changed"
   check needlessAfter(3) == 1, "the original was gone"
   check needlessAfter(4) == 1, "only the second copy changed"
+  for change in 5 .. 7: check needlessAfter(change) == 0, "one of them changed, way " & $change
+  var m = initMemory()
+  let a = m.block0(8)
+  let b = m.block0(8)
+  check m.startAlike(a.prov, b.prov), "both without a value"
+  fine m.storeScalar(a, 8, 8, num(1)), "store"
+  fine m.storeScalar(b, 8, 8, num(2)), "store"
+  check not m.startAlike(a.prov, b.prov), "other values"
+  fine m.storeScalar(b, 8, 8, Scalar(bits: 1'u64, prov: NoAlloc, init: false)), "store without a value"
+  check not m.startAlike(a.prov, b.prov), "only one has a value"
+
+proc testCountWord() =
+  ## Only a block for the object of a `ref` has a count.
+  var m = initMemory()
+  markRefs m
+  var word = 0'u64
+  let plain = m.block0(16)
+  m.nextIsRef = true
+  let object0 = m.block0(16)
+  for p in [plain, object0]: check m.tryStore8(p, num(3)), "store"
+  check m.countWord(object0.prov, word) and word == 3'u64, "the count"
+  check not m.countWord(plain.prov, word), "another block"
 
 proc testWay() =
   ## A global refers to a block, and that one to another.
@@ -513,7 +597,11 @@ proc testCallers() =
     for k in 1 .. 40:
       if not (m.withCallers(sites[i], [sites[k], NoSite]) == first[40 * (i - 1) + k - 1]): same = false
   check same, "the same calls give the same site"
+  check not (first[0] == first[40]), "another place with the same calls"
+  check not m.onSameLine(m.newSite("", SrcPos(file: "a1", line: 2'i32, col: 1'i32)),
+                         m.newSite("", SrcPos(file: "a", line: 12'i32, col: 1'i32))), "another file and line"
   let chain = m.withCallers(sites[5], [sites[6], sites[7]])
+  check m.callersOf(chain).len == 2 and m.callersOf(chain)[0].line == 6'i32 and m.callersOf(sites[5]).len == 0, "the calls"
   let p = m.allocate(8, 8, HeapBlock, chain)
   let o = m.origins(p.prov)
   check o.len == 1 and o[0].pos.line == 5'i32 and o[0].callers.len == 2, "a block with callers"
@@ -542,11 +630,44 @@ proc testOrigins() =
   fine m.copyBytes(c + 4, b + 16, 4), "copy over half a pointer"
   fine m.storeScalar(c, 4, 4, num(1'u64)), "no pointer bytes left"
   check nameAt(m, c, 8) == "" or nameAt(m, c, 8) == "b", "never the number of the pointer"
+  let d = m.variable(24, "d")
+  fine m.copyBytes(d, a, 4), "copy to the start of a cell"
+  check nameAt(m, d, 4) == "" and nameAt(m, d + 9, 1) == "d", "another origin behind it"
+  fine m.copyBytes(d + 4, a + 4, 4), "copy to its end"
+  fine m.fillBytes(d + 8, 16, 0'u8), "fill"
+  fine m.copyBytes(d + 9, a, 1), "one byte beside values"
+  fine m.copyBytes(d + 8, a, 1), "one in front of it"
+  check nameAt(m, d + 8, 8) == "a", "the same origin behind it"
+  # stores of values that are known in parts give the name themselves
+  let site = m.siteOf(a.prov)
+  let e = m.variable(24, "e")
+  m.nameOrigin e, 8, site
+  check nameAt(m, e, 8) == "a" and nameAt(m, e + 8, 8) == "e", "a cell gets a name"
+  m.nameOrigin e, 8, NoSite
+  check nameAt(m, e, 8) == "", "or none"
+  m.nameOrigin e + 12, 8, site
+  check nameAt(m, e + 12, 4) == "" and nameAt(m, e + 16, 4) == "", "other origins in both cells"
+  fine m.fillBytes(e, 24, 0'u8), "fill"
+  fine m.copyBytes(e + 18, b + 16, 1), "a byte of the second cell"
+  m.nameOrigin e + 12, 8, site
+  check nameAt(m, e + 8, 16) == "a", "two cells, the first has its values"
+  fine m.copyBytes(e + 13, b + 16, 1), "a byte of the first cell"
+  fine m.fillBytes(e + 16, 8, 0'u8), "fill the second one"
+  m.nameOrigin e + 12, 8, site
+  check nameAt(m, e + 8, 16) == "a", "two cells, the second has its values"
+  m.nameOrigin e + 20, 8, site
+  check nameAt(m, e + 8, 16) == "a", "bytes behind the end are left alone"
   let big = m.block0(4096, "big")
   let bigger = m.block0(8192, "bigger")
   fine m.copyBytes(bigger, big, 4096), "copy of a big block"
   check nameAt(m, big + 800, 8) == "big" and nameAt(m, bigger + 800, 8) == "big", "copied from a big block"
+  check nameAt(m, bigger + 4088, 8) == "big", "all of it"
   check nameAt(m, bigger + 4096, 8) == "bigger", "the rest of the big block"
+  let text = m.block0(512, "text")
+  fine m.storeScalar(text, 8, 8, num(100)), "the length of a long string"
+  m.stringLenChanged text, 27, 0
+  fine m.copyBytes(b, text + 96, 16), "copy of whole cells"
+  check nameAt(m, b, 8) == "text" and nameAt(m, b + 8, 8) == "text", "from a big block of which 128 bytes are used"
   fine m.copyBytes(a, bigger + 8, 8), "from big to small"
   check nameAt(m, a, 8) == "big", "small copy from a big block"
   fine m.copyBytes(b, big + 3, 24), "unaligned"
@@ -580,6 +701,12 @@ proc testTrackedPlace() =
   fine m.fillBytes(v, 16, 0'u8), "fill"
   check m.event.kind == Written and m.event.id == v.prov, "variable written"
   m.event.kind = NoEvent
+  fine m.storeScalar(v, 8, 8, num(4'u64)), "store"
+  check m.event.kind == Written and m.event.value.bits == 4'u64, "stored at its start"
+  let site = m.newSite("twice", pos(2))
+  for i in 0 ..< 2: m.track m.allocate(8, 8, StackVar, site)
+  check m.trackedVars.len == 2 and m.siteName(m.trackedVars[1]) == "twice", "two variables from one place count once"
+  m.event.kind = NoEvent
   fine m.release(a, HeapBlock, pos(1)), "free"
   check m.event.kind == NoEvent, "a free is no write"
 
@@ -604,6 +731,17 @@ proc testLeaks() =
   check m.leaks(@[nilPointer()]).len == 4, "no roots"
   fine m.storeScalar(g + 13, 1, 1, num(0)), "damage the only pointer"
   check m.leaks(@[g]).len == 4, "a damaged pointer keeps nothing alive"
+
+proc testPointersFrom() =
+  var m = initMemory()
+  let v = m.variable(16, "v")
+  let w = m.variable(8, "w")
+  let b = m.block0(8, "b")
+  fine m.storeScalar(v + 8, 8, 8, toScalar(w)), "store"
+  fine m.storeScalar(w, 8, 8, toScalar(b)), "store"
+  fine m.storeScalar(b, 8, 8, toScalar(v)), "store"
+  check m.pointersFrom(@[v]) == @[v, w, b], "through variables, not through the block"
+  check m.pointersFrom(@[b]) == @[b], "a block"
 
 proc testLeaksAtAnyOffset() =
   ## A block can hold pointers at any offset, with one id per cell and with one id per byte.
@@ -850,6 +988,11 @@ proc testParts() =
     "20-byte write at offset 0 of array list of 16 bytes in heap block x of 32 bytes"
   check m.asObject(p, 16).prov == p.prov, "a cast to an object that fits in"
   check m.asObject(p, 17).prov == x.prov, "a cast to a larger one"
+  check m.asObject(p + 16, 0).prov == p.prov, "an empty one at the end"
+  fine m.fillBytes(p + 17, 0, 1'u8), "nothing written"
+  fails m.loadScalar(p + 17, 1, 1, s), OutOfBounds,
+    "1-byte read at offset 17 of array list of 16 bytes in heap block x of 32 bytes"
+  fails m.loadScalar(Pointer(address: 0'u64, prov: p.prov), 1, 1, s), NullAccess, "1-byte read through a nil pointer"
   fine m.storeScalar(x, 8, 8, toScalar(p)), "store the pointer"
   fine m.loadScalar(x, 8, 8, s), "load it"
   check toPointer(s) == p, "the bounds stay in memory"
@@ -857,6 +1000,22 @@ proc testParts() =
   check m.leaks(@[nilPointer()]) == @[x.prov], "a lost block"
   fine m.release(m.arrayPart(x, 8, 32, false, name), HeapBlock, pos(4)), "free through its first field"
   check m.loadScalar(p, 8, 8, s).kind == UseAfterFree, "a released block"
+  check m.arrayPart(x + 8, 4, 24, false, name) == x + 8, "an array in a released block"
+  let next = m.block0(8, "next")
+  fails m.loadScalar(Pointer(address: 5000'u64, prov: AllocId(int32(next.prov) + 1)), 1, 1, s), InvalidPointer,
+    "1-byte read at address 5000, which is not a pointer to anything"
+  let two = m.block0(64, "two")
+  fails m.fillBytes(m.arrayPart(two + 8, 16, 24, false, name) + 8, 24, 0'u8), OutOfBounds,
+    "24-byte write at offset 8 of array list of 16 bytes in heap block two of 64 bytes"
+  # a store of 8 bytes at the start of an array of 4, only some of the bytes have a value
+  let small = m.arrayPart(two + 8, 4, 24, false, name)
+  fine m.storeParts(small, 8, 8, num(0x0807060504030201'u64), 0xf0'u64), "store the half that has a value"
+  fine m.loadScalar(two + 12, 4, 4, s), "load it"
+  check s.init and s.bits == 0x08070605'u64, "behind the array"
+  fine m.loadScalar(two + 8, 4, 4, s), "load the other half"
+  check not s.init, "no value"
+  let code = m.allocate(8, 8, ProcAddr, "work", pos(3))
+  check m.arrayPart(code, 0, 8, false, name) == code, "a proc has no arrays"
 
 proc testPartIds() =
   ## An id is used again when no pointer has it, and not before.
@@ -879,13 +1038,230 @@ proc testPartIds() =
   check m.loadScalar(toPointer(s) + 16, 8, 8, s).kind == OutOfBounds, "the stored pointer has its bounds"
   check m.loadScalar(inRegister + 16, 8, 8, s).kind == OutOfBounds, "and the other one"
 
+proc testLastNumber() =
+  ## The numbers of the blocks end at the largest `int32`, the count goes on.
+  var m = initMemory()
+  m.heapBlocks = int(high(int32)) - 2
+  let a = m.block0(8)
+  let b = m.block0(8)
+  let c = m.block0(8)
+  check m.blockNumber(a.prov) == 2147483646 and m.ownNumber(a.prov) == 2147483646, "the last block with its own number"
+  check m.blockNumber(b.prov) == 2147483647 and m.blockNumber(c.prov) == 2147483647, "the numbers do not wrap around"
+  check m.ownNumber(b.prov) == 0 and m.ownNumber(c.prov) == 0, "a shared number is no name"
+  check m.heapBlocks == 2147483648, "all blocks are counted"
+  check m.leaks(@[]).len == 3, "leaks"
+
+const
+  ReadsOld = "parameter a is read after a write to its location that did not go through a"
+  WritesOver = "this write to parameter a discards one that did not go through a"
+
+proc withLoans(): Memory =
+  result = initMemory()
+  result.loans.on = true
+  result.hasAliases = true
+
+proc lent(m: var Memory; p: Pointer; size: int; kind = VarLoan): Pointer = m.lend(p, size, kind, m.newSite("a", pos(4)))
+proc finish(m: var Memory; a: Pointer) = fine m.release(a, StackVar, pos(5)), "the end of a call"
+
+proc number8(m: var Memory; p: Pointer; value: uint64) =
+  fine m.storeScalar(p, 8, 8, num(value)), "store a number"
+
+proc testLoans() =
+  ## Writes that go through a parameter and past it.
+  var m = withLoans()
+  var s = num(0)
+  let x = m.variable(24, "x")
+  fine m.fillBytes(x, 24, 0'u8), "fill"
+  let a = m.lent(x, 16)
+  check a.address == x.address and a.prov != x.prov and m.settled(a) == x and m.isLent(a.prov), "an id of its own"
+  number8 m, a, 1
+  number8 m, x + 16, 2
+  fine m.loadScalar(a, 8, 8, s), "nothing has changed the location"
+  check s.bits == 1'u64 and m.loans.intruded.len == 0, "the value"
+  number8 m, x, 1
+  fine m.loadScalar(a, 8, 8, s), "the same value is no change"
+  number8 m, x, 2
+  check m.event.kind == Intruded and m.loans.intruded == @[0], "a write from outside"
+  fails m.loadScalar(a, 8, 8, s), ChangedParam, ReadsOld
+  fine m.loadScalar(a, 8, 8, s), "reported once"
+  number8 m, x, 3
+  fails m.storeScalar(a, 8, 8, num(4)), ChangedParam, WritesOver
+  number8 m, x, 5
+  number8 m, x, 6
+  fine m.loadScalar(a + 8, 8, 8, s), "other bytes"
+  fine m.loadScalar(a + 1, 1, 1, s), "a byte that is the same in all these numbers"
+  fails m.loadScalar(a, 1, 1, s), ChangedParam, ReadsOld
+  # one byte of a larger write has a new value
+  number8 m, a, 0
+  number8 m, x, 0x05000000
+  fine m.loadScalar(a + 2, 1, 1, s), "the byte before it"
+  fails m.loadScalar(a + 3, 1, 1, s), ChangedParam, ReadsOld
+  let other = m.variable(16, "other")
+  fine m.fillBytes(other, 16, 0'u8), "fill"
+  fine m.storeScalar(other + 8, 1, 1, num(9)), "store"
+  number8 m, a, 0
+  number8 m, a + 8, 0
+  fine m.copyBytes(x, other, 16), "a copy that changes the byte at 8"
+  fine m.loadScalar(a + 9, 1, 1, s), "the byte behind it"
+  fails m.loadScalar(a + 8, 1, 1, s), ChangedParam, ReadsOld
+  fine m.fillBytes(x, 16, 7'u8), "fill from outside"
+  fails m.copyBytes(other, a, 16), ChangedParam, ReadsOld
+  fine m.storeScalar(x, 1, 1, unset()), "the value is gone"
+  fails m.checkRead(a, 1), ChangedParam, ReadsOld
+  # errors of the access itself
+  fails m.loadScalar(a + 24, 8, 8, s), OutOfBounds, "8-byte read at offset 24 of variable x of 24 bytes"
+  fails m.loadScalar(a + (1 shl 40), 8, 8, s), OutOfBounds, "8-byte read at offset " & $(1 shl 40) & " of variable x of 24 bytes"
+  fails m.checkRead(a + 20, 8), OutOfBounds, "8-byte read at offset 20 of variable x of 24 bytes"
+  fails m.storeScalar(a + 24, 8, 8, num(0)), OutOfBounds, "8-byte write at offset 24 of variable x of 24 bytes"
+  # another thread, `races.nim` has to look at it
+  number8 m, a, 0
+  m.loans.thread = 1'i32
+  number8 m, x, 9
+  m.loans.thread = 0'i32
+  fine m.loadScalar(a, 8, 8, s), "another thread"
+  check not m.tryStore(x, 8, 8, num(1)), "the fast way is closed"
+  finish m, a
+  check m.tryStore(x, 8, 8, num(1)), "and open again"
+  let v = m.lent(x + 1, 3, ValueLoan)
+  check v.prov != x.prov, "at an odd address"
+  fine m.loadScalar(v, 1, 1, s), "load"
+  fine m.storeScalar(x + 1, 1, 1, num(77)), "store"
+  fails m.loadScalar(v, 1, 1, s), ChangedParam, "parameter a is read after its value has changed, and it is not var"
+
+proc testLoansOfLoans() =
+  ## Arguments that come from a parameter, active or not.
+  var m = withLoans()
+  var s = num(0)
+  let x = m.variable(32, "x")
+  fine m.fillBytes(x, 32, 0'u8), "fill"
+  let a = m.lent(x, 16)
+  check m.lent(a, 16) == a, "the same loan"
+  check m.lent(a, 16, ValueLoan).prov != a.prov, "another kind"
+  let inner = m.lent(a + 8, 8)
+  check inner.prov != a.prov, "a field"
+  number8 m, inner, 1
+  fine m.loadScalar(a + 8, 8, 8, s), "a write by the inner call"
+  number8 m, a + 8, 2
+  fails m.loadScalar(inner, 8, 8, s), ChangedParam, ReadsOld
+  finish m, inner
+
+  let b = m.lent(x + 16, 8)
+  let c = m.lent(x + 16, 8)
+  number8 m, b, 1
+  fails m.loadScalar(c, 8, 8, s), ChangedParam, ReadsOld   # two parameters with one location
+  finish m, b
+  number8 m, b, 2
+  fails m.loadScalar(c, 8, 8, s), ChangedParam, ReadsOld   # `b` has ended after `c` began
+  let d = m.lent(x + 16, 8)
+  number8 m, b, 3
+  fine m.loadScalar(d, 8, 8, s), "`b` had ended before, the parameter may come from it"
+  let e = m.lent(b, 8)
+  number8 m, e, 4
+  fine m.loadScalar(d, 8, 8, s), "the same for a loan of `b`"
+  number8 m, x + 16, 5
+  fails m.loadScalar(d, 8, 8, s), ChangedParam, ReadsOld
+
+proc testLeadingBack() =
+  ## Memory that the location refers to has a pointer to its allocation, so a write past the parameter can be right.
+  var s = num(0)
+  for way in 0 .. 9:
+    var m = withLoans()
+    let list = m.block0(32, "list")
+    let first = m.block0(24, "first")
+    let last = m.block0(24, "last")
+    let zeros = m.variable(32, "zeros")
+    for p in [first, last, zeros]: fine m.fillBytes(p, 24, 0'u8), "fill"
+    fine m.fillBytes(list, 32, 1'u8), "fill"
+    fine m.storeScalar(first + 8, 8, 8, toScalar(last)), "store"
+    fine m.storeScalar(last + 16, 8, 8, toScalar(list + 24)), "store"
+    # where the pointer to `first` is, the size of the location at 8, the size of the write from outside at 8
+    let at = [8, 16, 0, 24, 16, 24, 16, 16, 8, 16][way]
+    fine m.storeScalar(list + at, 8, 8, toScalar(first)), "store"
+    let a = m.lent(list + 8, 16)
+    case way
+    of 0, 4: fine m.copyBytes(list + 8, zeros, 16), "the write takes the pointer away"
+    of 1, 2, 3: number8 m, list + (if at == 8: 16 else: 8), 0
+    of 5: fine m.fillBytes(list + 8, 24, 0'u8), "the pointer was behind the location"
+    of 6:
+      fine m.release(last, HeapBlock, pos(1)), "free"
+      number8 m, list + 8, 0
+    of 7:
+      fine m.storeScalar(last + 20, 1, 1, num(1)), "damage"
+      number8 m, list + 8, 0
+    of 8:
+      fine m.storeScalar(a + 8, 8, 8, toScalar(list)), "store"
+      fine m.loadScalar(a + 8, 8, 8, s), "the parameter reads a pointer to the list"
+      number8 m, a + 8, 0
+      number8 m, a, 0
+      number8 m, list + 8, 5
+    else:
+      fine m.storeScalar(a, 8, 8, toScalar(first)), "store"
+      fine m.loadScalar(a, 8, 8, s), "a pointer to something else"
+      fine m.fillBytes(a, 16, 0'u8), "clear"
+      number8 m, list + 8, 5
+    let f = m.loadScalar(a, 8, 8, s)
+    if way in [0, 1, 4, 8]: fine f, "a write by a pointer in the list, way " & $way
+    else: fails f, ChangedParam, ReadsOld
+
+proc testLoanIds() =
+  ## The id of a loan is used again when no pointer has it, no loan came from it and it has ended.
+  var m = withLoans()
+  start m.parts
+  var s = num(0)
+  let x = m.variable(64, "x")
+  fine m.fillBytes(x, 64, 0'u8), "fill"
+  let name = m.newSite("list", pos(3))
+  let first = m.lent(x + 56, 8)          # still active, no pointer has it
+  let a = m.lent(x, 48)                  # `d` came from these three
+  let b = m.lent(a, 40)
+  let c = m.lent(b, 32)
+  let d = m.lent(c, 24)                  # in a register
+  let e = m.lent(x + 8, 8)               # in memory
+  let f = m.lent(x + 16, 8)              # in memory with an id for each byte
+  let g = m.lent(x + 24, 8)              # behind the id of an array
+  let h = m.lent(x + 32, 8)              # only in a released block
+  let part = m.arrayPart(g, 4, 8, false, name)
+  check part.prov != g.prov, "an array"
+  let holder = m.block0(24, "holder")
+  let packed = m.block0(24, "packed")
+  let gone = m.block0(24, "gone")
+  fine m.storeScalar(holder + 8, 8, 8, toScalar(e)), "store"
+  fine m.storeScalar(packed, 8, 8, toScalar(x)), "store"
+  fine m.storeScalar(packed + 4, 8, 1, toScalar(f)), "store over its half"
+  fine m.storeScalar(gone + 8, 8, 8, toScalar(h)), "store"
+  fine m.release(gone, HeapBlock, pos(1)), "free"
+  for p in [d, c, b, e, f, g, h]: finish m, p
+  m.forgetIds @[d, part]
+  let y = m.variable(8, "y")
+  number8 m, y, 6
+  let again = m.lent(y, 8)
+  check again.prov == h.prov, "the id that nothing has"
+  for i in 0 ..< 10:
+    let p = m.lent(y, 8)
+    check p.prov notin [first.prov, a.prov, b.prov, c.prov, d.prov, e.prov, f.prov, g.prov, h.prov], "an id in use"
+  number8 m, x + 32, 3
+  fine m.loadScalar(h, 8, 8, s), "a pointer from before that only lengi has"
+  check s.bits == 3'u64, "goes by its address"
+  fine m.loadScalar(again, 8, 8, s), "the new one"
+  check s.bits == 6'u64, "goes to the new location"
+
 testAccess()
+testLoans()
+testLoansOfLoans()
+testLeadingBack()
+testLoanIds()
+testOldAddresses()
+when not defined(macosx): testBigBlocks()     # its `calloc` writes zeros into every byte of a block that it uses again
+testCostsOfPlaces()
+testCountWord()
+testPointersFrom()
 testParts()
 testPartIds()
 testPlaces()
 testRelease()
 testOldIds()
 testOldBlocks()
+testLastNumber()
 testLoad8()
 testFastCopy()
 testFreeze()

@@ -44,6 +44,9 @@ proc calendarTime(m: Machine; h: var Host; f: CFn; a: Regs; dest: var Scalar): F
   dest = if f in {FnLocaltime, FnGmtime}: toScalar(ownPlace(m, h, "gmtime", TmSize)) else: a[1]
   result = putCalendar(m, h, toPointer(dest), tm)
 
+proc putInt(data: var Buffer; at: int; x: int32) =
+  for i in 0 ..< 4: data[at + i] = uint8((cast[uint32](x) shr uint32(8 * i)) and 0xff'u32)
+
 proc fromCalendar(m: Machine; h: var Host; f: CFn; p: Pointer; dest: var Scalar): Failure =
   ## It does not read the day of the week and of the year.
   var part: Buffer = @[]
@@ -53,34 +56,79 @@ proc fromCalendar(m: Machine; h: var Host; f: CFn; p: Pointer; dest: var Scalar)
   if not result.failed: result = fetch(m, p + 32, 4, part)
   if result.failed: return
   for i in 0 ..< 4: tm[32 + i] = part[i]
+  putInt tm, 24, -1     # the day of the week stays like this if the call fails
   dest = number(if f == FnMktime: hostMktime(data(tm)) else: hostTimegm(data(tm)))
   keepErrno m, h
-  result = putCalendar(m, h, p, tm)
+  if tm[24] != 0xff'u8: result = putCalendar(m, h, p, tm)
 
-proc needsZone(format: Buffer): bool =
-  ## `%z`, `%Z` or `%+`, whose zone the program cannot give.
-  result = false
+const
+  Zone = -1            ## `%z`, `%Z` or `%+`, whose zone the program cannot give
+  Sec = 1              ## one bit for each field of `struct tm`, in their order
+  Min = 2
+  Hour = 4
+  Day = 8
+  Month = 16
+  Year = 32
+  Weekday = 64
+  Yearday = 128
+  AllFields = 511
+
+proc fieldsOf(conversion: char): int =
+  case conversion
+  of 'S': Sec
+  of 'M': Min
+  of 'H', 'I', 'k', 'l', 'p', 'P': Hour
+  of 'R': Hour or Min
+  of 'T', 'r', 'X': Hour or Min or Sec
+  of 'd', 'e': Day
+  of 'm', 'b', 'B', 'h': Month
+  of 'y', 'Y', 'C': Year
+  of 'D', 'F', 'x': Year or Month or Day
+  of 'a', 'A', 'u', 'w': Weekday
+  of 'j': Yearday
+  of 'U', 'W': Weekday or Yearday
+  of 'G', 'g', 'V': Year or Weekday or Yearday
+  of 'c': Year or Month or Day or Weekday or Hour or Min or Sec
+  of 'n', 't', '%': 0
+  of 'z', 'Z', '+': Zone
+  else: AllFields
+
+proc usedFields(format: Buffer): int =
+  ## The fields that `strftime` reads for this format, or `Zone`.
+  result = 0
   var i = 0
-  while i + 1 < format.len:
+  while i < format.len:
     if format[i] == uint8('%'):
       inc i
-      if char(format[i]) in {'z', 'Z', '+'}: return true
+      while i < format.len and char(format[i]) in {'_', '-', '^', '#', ':', '0'..'9', 'E', 'O'}: inc i
+      if i >= format.len or format[i] == 0'u8: return
+      let fields = fieldsOf(char(format[i]))
+      if fields == Zone: return Zone
+      result = result or fields
     inc i
 
 proc formatTime(m: Machine; a: Regs; dest: var Scalar): Failure =
   const Largest = 65536'u64
   var format: Buffer = @[]
-  var tm: Buffer = @[]
+  var tm = buffer(TmSize)
+  let place = toPointer(a[3])
   result = fetchCString(m, toPointer(a[2]), format)
-  if not result.failed: result = fetch(m, toPointer(a[3]), TmFields, tm)
+  if not result.failed: result = checkRead(m.mem, place, TmFields)
   if result.failed: return
-  if needsZone(format): return failure(Unsupported, "strftime with the time zone")
-  while tm.len <= TmSize: tm.add 0'u8
+  let fields = usedFields(format)
+  if fields == Zone: return failure(Unsupported, "strftime with the time zone")
+  for i in 0 ..< TmFields div 4:
+    if (fields and (1 shl i)) == 0: continue
+    var part: Buffer = @[]
+    result = fetch(m, place + 4 * i, 4, part)
+    if result.failed: return
+    for k in 0 ..< 4: tm[4 * i + k] = part[k]
   let room = min(a[1].bits, Largest)
   var text = buffer(int(room))
+  text[0] = 1'u8       # an empty result puts a zero here
   let n = int(hostStrftime(data(text), uint(room), data(format), data(tm)))
   dest = number(n)
-  if n > 0: result = put(m, toPointer(a[0]), text, n + 1)
+  if n > 0 or room > 0'u64 and text[0] == 0'u8: result = put(m, toPointer(a[0]), text, n + 1)
 
 proc readClock(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure =
   let clock = clockKind(int(int32Of(a[0])))

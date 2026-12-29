@@ -30,9 +30,17 @@ when defined(macosx):
     PathMax* = 1024
     MapAnonymous* = 0x1000
     SizeInStat* = 96                    ## the place of `st_size`
+    ModeInStat* = 4
+    LinksInStat* = 6
     FileSize* = 152                     ## of a `FILE`
     NonBlocking* = 4
     DontWait* = 0x80
+    SendsWaitAnyway* = true             ## `send` does not look at MSG_DONTWAIT
+    WaitAll* = 0x40
+    NoSignal* = 0'i32                     ## for `send`: no SIGPIPE
+    SocketLevel* = 0xffff'i32                  ## and the option `SO_TYPE`
+    SocketKind* = 0x1008'i32
+    PipePart* = 512                     ## a pipe that `poll` calls writable has room for this
     DupFdCloexec* = 67'i32
     Preallocate* = 42'i32               ## the command of `fcntl` that takes a `fstore_t`
     ReallocFrees* = false               ## `realloc` of a block to 0 bytes frees it and gives nil
@@ -59,7 +67,9 @@ when defined(macosx):
     CondSize* = 48
     RwLockSize* = 200
     AttrSize* = 64
+    CreateJoinable* = 1
     CreateDetached* = 2
+    ThreadStack* = 512 shl 10          ## the default of `pthread_attr_getstacksize`
     # The first word of a lock: after the static initialiser, after `init` and by the first use. All others are no lock.
     MutexSigns* = [0x32AAABA7'u64, 0x4D55545A'u64, 0x32AAABA1'u64, 0x32AAABA2'u64, 0x32AAABA3'u64]
     CondSigns* = [0x3CB0B1BB'u64, 0x434F4E44'u64]
@@ -68,7 +78,7 @@ when defined(macosx):
     KindPlace* = 0                      ## what the static initialisers of a mutex differ in
     MarkPlace* = 0                      ## what `pthread_mutex_destroy` changes, and to which value
     DestroyedMark* = 0
-    OwnWriteLock* = EDEADLK             ## what `pthread_rwlock_tryrdlock` gives then
+    OwnWriteLock* = EDEADLK             ## what `pthread_rwlock_tryrdlock` and `trywrlock` give then
     NoTime* = 22                        ## what `nanosleep` gives for nil
 
     # <signal.h>
@@ -102,6 +112,27 @@ when defined(macosx):
     of 16: ThreadClock
     else: NoClock
 
+  proc isPlainOption*(level, name: int): bool =
+    ## The value of this option for `setsockopt` has no pointer in it.
+    case level
+    of 0xffff:               # SOL_SOCKET
+      case name
+      of 1, 4, 8, 0x10, 0x20, 0x80, 0x100, 0x200, 0x400, 0x1001 .. 0x1006, 0x1022, 0x1080: true
+      else: false
+    of 0:                    # IP
+      case name
+      of 2 .. 7, 9 .. 13, 19, 20, 24 .. 28, 66, 70 .. 73: true
+      else: false
+    of 41:                   # IPv6
+      case name
+      of 4, 9 .. 13, 27, 35 .. 37, 61, 62, 125: true
+      else: false
+    of 6:                    # TCP
+      case name
+      of 1, 2, 4, 8, 0x10, 0x20, 0x80, 0x101 .. 0x103, 0x105, 0x201: true
+      else: false
+    else: false
+
 else:
   const
     Facts* = ["linux", "posix", "unix", "amd64", "x8664"]
@@ -115,9 +146,17 @@ else:
     PathMax* = 4096
     MapAnonymous* = 0x20
     SizeInStat* = 48
+    ModeInStat* = 24
+    LinksInStat* = 16
     FileSize* = 216
     NonBlocking* = 0x800
     DontWait* = 0x40
+    SendsWaitAnyway* = false
+    WaitAll* = 0x100
+    NoSignal* = 0x4000'i32                     ## for `send`: no SIGPIPE
+    SocketLevel* = 1'i32                  ## and the option `SO_TYPE`
+    SocketKind* = 3'i32
+    PipePart* = 4096                     ## a pipe that `poll` calls writable has room for this
     DupFdCloexec* = 1030'i32
     Preallocate* = -1'i32
     ReallocFrees* = true
@@ -142,7 +181,9 @@ else:
     CondSize* = 48
     RwLockSize* = 56
     AttrSize* = 56
+    CreateJoinable* = 0
     CreateDetached* = 1
+    ThreadStack* = 8 shl 20
     MutexSigns* = [0'u64, 0'u64]
     CondSigns* = [0'u64, 0'u64]
     RwLockSigns* = [0'u64, 0'u64]
@@ -182,6 +223,31 @@ else:
     of 3: ThreadClock
     of 1, 4, 6, 7, 8, 9: Monotonic
     else: NoClock
+
+  proc isPlainOption*(level, name: int): bool =
+    ## The value of this option for `setsockopt` has no pointer in it. That of a filter or a table of the firewall has.
+    case level
+    of 1:                    # SOL_SOCKET
+      case name
+      of 1, 2, 5 .. 10, 12, 13, 15, 16, 18 .. 21, 25, 27, 29, 34 .. 37, 40, 42 .. 47, 49, 60 .. 67, 69, 70, 73, 74: true
+      else: false
+    of 0:                    # IP
+      case name
+      of 1 .. 15, 19 .. 22, 24, 32 .. 40, 49 .. 51: true
+      else: false
+    of 41:                   # IPv6
+      case name
+      of 1, 16 .. 29, 49, 51, 62, 66, 67, 70, 73 .. 76, 78: true
+      else: false
+    of 6:                    # TCP
+      case name
+      of 1 .. 13, 16 .. 18, 23 .. 25, 27, 30, 33, 34, 36, 37: true
+      else: false
+    of 17:                   # UDP
+      case name
+      of 1, 100 .. 104: true
+      else: false
+    else: false
 
 proc hostFma*(a, b, c: float64): float64 {.importc: "fma", header: "<math.h>".}
 proc hostFmaf*(a, b, c: float32): float32 {.importc: "fmaf", header: "<math.h>".}

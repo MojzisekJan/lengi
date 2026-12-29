@@ -347,7 +347,7 @@ proc found(f: Fuzzer; r: RunResult): bool =
   if reduce(f, r.key): return true
   showFound f
   let options = if r.key == errorKey(StepLimit, []): f.repeat.steps elif heapRefused: f.repeat.heap else: ""
-  if not writeAnswer(f, options, r.key): quit "lengi: the input could not be kept"
+  if not writeAnswer(f, options, r.key): quit "lengi: the input could not be kept", 2
   stderr.write "lengi: found after " & before & "\n"
   flushFile stderr
   quit 101
@@ -392,7 +392,7 @@ method runNext*(f: Fuzzer): bool =
     f.given = ""
   elif f.nextSeed < f.seeds.len:
     try: f.current = readFile(f.seeds[f.nextSeed])
-    except: quit "lengi: cannot read " & f.seeds[f.nextSeed]
+    except: quit "lengi: cannot read " & f.seeds[f.nextSeed], 2
     inc f.nextSeed
   elif f.corpus.len > 0: f.current = changed(f)
   if f.limits.seconds > 0: f.until = f.start + int64(f.limits.seconds) * 1_000_000_000'i64

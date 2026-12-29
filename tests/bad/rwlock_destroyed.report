@@ -1,0 +1,4 @@
+lengi: error: bad-call: use of a destroyed read-write lock
+  at tests/bad/rwlock_destroyed.nim(21, 6) in the top level of rwlock_destroyed.nim
+  allocated at tests/bad/rwlock_destroyed.nim(13, 5)
+  help: the called proc or C function does not allow this call. If it was made through a proc pointer, compare the types. For a C function, the manual lists the allowed arguments and the order of the calls.

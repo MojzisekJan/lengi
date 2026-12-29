@@ -1,0 +1,8 @@
+lengi: error: data-race: read of 3 bytes of global source of 4 bytes races with the write by the main thread
+  at tests/bad/race_strncat_source.nim(13, 11) in work
+  called from std/rawthreads.nim in threadProcWrapper
+  the write by the main thread was at tests/bad/race_strncat_source.nim(18, 10)
+  allocated at tests/bad/race_strncat_source.nim(8, 5)
+  in thread 1, created at tests/bad/race_strncat_source.nim(17, 3)
+  this run had --seed:0
+  help: protect the variable with a lock, make both accesses atomic, or join the thread first.

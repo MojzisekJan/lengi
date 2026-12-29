@@ -1,0 +1,5 @@
+lengi: error: out-of-bounds: 40-byte read at offset 0 of heap block of 8 bytes
+  at tests/bad/lock_too_small.nim(7, 6) in the top level of lock_too_small.nim
+  allocated at tests/bad/lock_too_small.nim(6, 9)
+  see its history with --track:4
+  help: check the index and the size that was allocated. Raw pointers and slices of them have no bounds checks.

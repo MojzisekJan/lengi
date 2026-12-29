@@ -1,0 +1,5 @@
+lengi: error: out-of-bounds: 4-byte read at offset 12 of variable a of 12 bytes
+  at tests/bad/c/own_c_vla.c(4, 11) in run
+  called from tests/bad/own_c_vla.nim(5, 6) in the top level of own_c_vla.nim
+  allocated at tests/bad/c/own_c_vla.c(2, 14)
+  help: check the index and the size that was allocated. Raw pointers and slices of them have no bounds checks.

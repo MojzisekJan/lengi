@@ -1,0 +1,4 @@
+lengi: error: invalid-free: release of global x of 8 bytes, which is not a heap block
+  at tests/bad/readme_invalid_free.nim(4, 1) in the top level of readme_invalid_free.nim
+  allocated at tests/bad/readme_invalid_free.nim(3, 5)
+  help: only the start of a block from alloc, alloc0 or realloc can be freed, not a place inside of it, a variable or a literal.

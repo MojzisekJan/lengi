@@ -1,0 +1,4 @@
+lengi: error: unsupported: munmap of a part of a mapping
+  at tests/bad/unsupported_munmap_part.nim(8, 11) in main
+  called from tests/bad/unsupported_munmap_part.nim(11, 1) in the top level of unsupported_munmap_part.nim
+  help: this is a limit of lengi and says nothing about your program. Other code for lengi can be chosen with `when defined(lengi)`. See the limits in doc/guide.md.

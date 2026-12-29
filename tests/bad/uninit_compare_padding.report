@@ -1,0 +1,7 @@
+lengi: error: uninit-use: a C function reads an uninitialised byte
+  at tests/bad/uninit_compare_padding.nim(19, 8) in main
+  called from tests/bad/uninit_compare_padding.nim(23, 1) in the top level of uninit_compare_padding.nim
+  allocated at tests/bad/uninit_compare_padding.nim(9, 27)
+  called from tests/bad/uninit_compare_padding.nim(17, 7)
+  see its history with --track:4
+  help: alloc and {.noinit.} variables start without a value. Set every byte before it is read, or use alloc0.

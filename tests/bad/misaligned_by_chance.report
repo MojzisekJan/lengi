@@ -1,0 +1,5 @@
+lengi: seed 1 fails
+lengi: error: misaligned: 2-byte read at offset 1 of global bytes of 16 bytes needs alignment 2
+  at tests/bad/misaligned_by_chance.nim(8, 6) in the top level of misaligned_by_chance.nim
+  allocated at tests/bad/misaligned_by_chance.nim(5, 5)
+  help: a value of this type must start at a multiple of its alignment. Use copyMem to read it from a byte buffer.

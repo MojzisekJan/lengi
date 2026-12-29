@@ -1,0 +1,4 @@
+lengi: error: bad-call: half: parameter 1 of the proc is a float of 8 bytes, but the call passes a value of 8 bytes
+  at tests/bad/readme_bad_call.nim(5, 6) in the top level of readme_bad_call.nim
+  see who wrote the value with --track:f
+  help: the called proc or C function does not allow this call. If it was made through a proc pointer, compare the types. For a C function, the manual lists the allowed arguments and the order of the calls.

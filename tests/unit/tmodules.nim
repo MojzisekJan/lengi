@@ -149,6 +149,15 @@ proc checkText(dir: string) {.raises.} =
     check findDecl(p, sym(p, name)).stmtKind == ProcS, "proc " & name
   checkProgram dir
 
+proc checkDirective(dir: string) {.raises.} =
+  ## The first directive can have a position and a comment.
+  for behind in ["@1,2," & repeat('a', 9000), "#" & repeat('b', 9000) & "#"]:
+    writeFile(dir & "/moda.c.nif", ModuleA.replace("(.nif27)", "(.nif27" & behind & ")"))
+    writeFile(dir & "/modb.c.nif", ModuleB)
+    var p = newProgram()
+    check loadProgram(p, dir) == "", "a long first directive"
+    check findDecl(p, sym(p, "main.0.moda")).stmtKind == ProcS, "main behind a long first directive"
+
 proc checkErrors(dir: string) {.raises.} =
   check loadProgram(newProgram(), dir & "/missing") != "", "a missing folder must be an error"
   check loadProgram(newProgram(), dir) != "", "an empty folder must be an error"
@@ -172,8 +181,10 @@ proc main {.raises.} =
   createDir(path(small))
   createDir(path(bad))
   createDir(path(paramStr(1) & "/text"))
+  createDir(path(paramStr(1) & "/directive"))
   checkSmall small
   checkText paramStr(1) & "/text"
+  checkDirective paramStr(1) & "/directive"
   checkErrors bad
   for i in 2 .. paramCount(): checkProgram paramStr(i)
   echo paramCount() - 1, " programs, ", tokens, " positions, ", symbols, " symbols, ", failures, " failures"

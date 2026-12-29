@@ -1,0 +1,9 @@
+lengi: error: held-lock: thread 1 ends and still holds global mutex of 64 bytes
+  at tests/bad/held_mutex_exit.nim(15, 3) in leaveNow
+  called from tests/bad/held_mutex_exit.nim(19, 3) in work
+  called from std/rawthreads.nim in threadProcWrapper
+  thread 1 took global mutex of 64 bytes at tests/bad/held_mutex_exit.nim(18, 11)
+  allocated at tests/bad/held_mutex_exit.nim(11, 3)
+  in thread 1, created at tests/bad/held_mutex_exit.nim(23, 3)
+  this run had --seed:0
+  help: release the lock on every way out, `withLock` does that. A thread that waits for this lock later waits forever.

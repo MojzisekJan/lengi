@@ -1,0 +1,5 @@
+lengi: error: invalid-value: 1-byte read gives 5, which is not a value of Level
+  at tests/bad/invalid_enum_gap.nim(10, 19) in the top level of invalid_enum_gap.nim
+  allocated at tests/bad/invalid_enum_gap.nim(5, 5)
+  see who wrote the value with --track:numbers+7
+  help: the memory does not hold a value of this type. Look for a cast, a copyMem or a C function that wrote it, or a pointer cast to the wrong type.

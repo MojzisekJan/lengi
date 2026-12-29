@@ -1,0 +1,8 @@
+lengi: error: data-race: read of 6 bytes of global entry of 8 bytes races with the write by the main thread
+  at tests/bad/race_poll_list.nim(16, 11) in work
+  called from std/rawthreads.nim in threadProcWrapper
+  the write by the main thread was at tests/bad/race_poll_list.nim(20, 8)
+  allocated at tests/bad/race_poll_list.nim(12, 3)
+  in thread 1, created at tests/bad/race_poll_list.nim(19, 3)
+  this run had --seed:0
+  help: protect the variable with a lock, make both accesses atomic, or join the thread first.

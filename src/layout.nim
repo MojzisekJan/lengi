@@ -500,10 +500,13 @@ proc askHeaders*(p: Program; dir: string; known: proc (name: string): bool {.nim
       questions.add q
   if questions.len > 0: p.answers = ask(questions, dir)
 
-proc objectLayout(l: var Layout; typ: Cursor; dest: var ObjLayout): bool =
+proc objectKey(l: var Layout; typ: Cursor; key: var int): bool =
+  ## Finds the place in `l.objects`. A copy of the whole layout for each field would be slow.
   let t = typeInfo(l, typ)
   result = t.class == AggT
-  if result: dest = l.objects.getOrDefault(t.typ.toUniqueId, dest)
+  if result:
+    key = t.typ.toUniqueId
+    result = l.objects.hasKey(key)
 
 proc noField*(): FieldInfo =
   ## Before `findField`, and for something at the start of an object that is no field.
@@ -512,26 +515,30 @@ proc noField*(): FieldInfo =
 proc baseType*(l: var Layout; objType: Cursor; depth: int): Cursor =
   ## The parent `depth` levels up, always at offset 0. A nil cursor when there is none.
   result = objType
-  var o = emptyLayout()
+  var key = 0
   for _ in 1 .. depth:
-    if not objectLayout(l, result, o): return default(Cursor)
-    result = o.base
+    if not objectKey(l, result, key): return default(Cursor)
+    result = l.objects.getOrQuit(key).base
     if cursorIsNil(result): return
 
 proc objectFields*(l: var Layout; objType: Cursor): seq[FieldInfo] =
   ## The own fields of an object or union in the order of the declaration, without those of its parent.
-  var o = emptyLayout()
-  if objectLayout(l, objType, o): o.fields else: @[]
+  var key = 0
+  if objectKey(l, objType, key): l.objects.getOrQuit(key).fields else: @[]
+
+proc ownField(o: ObjLayout; field: SymId; dest: var FieldInfo): bool =
+  result = false
+  for i in 0 ..< o.fields.len:
+    if o.fields[i].sym == field:
+      dest = o.fields[i]
+      return true
 
 proc findField*(l: var Layout; objType: Cursor; field: SymId; depth: int; dest: var FieldInfo): bool =
   ## The field declared `depth` parents up, counted as in `(dot X F depth)`.
   result = false
   let t = baseType(l, objType, depth)
-  if cursorIsNil(t): return
-  for f in objectFields(l, t):
-    if f.sym == field:
-      dest = f
-      return true
+  var key = 0
+  if not cursorIsNil(t) and objectKey(l, t, key): result = ownField(l.objects.getOrQuit(key), field, dest)
 
 proc elemType*(l: var Layout; typ: Cursor): Cursor =
   ## The element type of an array, aptr, ptr or flexarray, a nil cursor for any other type.
@@ -582,7 +589,7 @@ proc flexCount(value: Cursor): int =
     var n = sub(value)
     skip n
     while n.hasMore:
-      inc result
+      result += (if n.substructureKind == KvU: int(intVal(sub(n))) else: 1)      # `kv`: so many elements are zero
       skip n
 
 proc storageSize*(l: var Layout; typ, value: Cursor): int =

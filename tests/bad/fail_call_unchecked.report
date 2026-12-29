@@ -1,0 +1,8 @@
+lengi: error: null-access: 8-byte read at address 32, probably a field or element of nil
+  at std/syncio.nim in readBuffer
+  called from tests/bad/fail_call_unchecked.nim(10, 11) in firstByte
+  called from tests/bad/fail_call_unchecked.nim(14, 6) in the top level of fail_call_unchecked.nim
+  help: the pointer is nil. Was it ever set, or did a call that returns nil on failure go unchecked?
+lengi: call 1 failed, open with errno 24 at tests/bad/fail_call_unchecked.nim(8, 11)
+lengi: repeat with: lengi --fail-call:1 PROGRAM
+lengi: 2 calls at 2 places, 4 runs with a failure: 2 ok, 2 failed, 0 unsupported, 1 different report

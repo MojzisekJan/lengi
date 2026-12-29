@@ -162,10 +162,10 @@ proc nextToken(m: Machine; f: CFn; a: Regs; save: Pointer; dest: var Scalar): Fa
   touch m, token + len, ord(last != 0), true
   touch m, save, 8, true
 
-proc duplicate(m: Machine; h: Host; f: CFn; a: Regs; dest: var Scalar): Failure =
+proc duplicate(m: Machine; h: var Host; f: CFn; a: Regs; dest: var Scalar): Failure =
   var text: Buffer = @[]
   result = fetchText(m, toPointer(a[0]), (if f == FnStrndup: limit(a[1]) else: high(int)), text)
-  if not result.failed: result = heapAlloc(m, text.len + 1, false, h.site, dest)
+  if not result.failed: result = blockFor(m, h, text.len + 1, false, dest)
   if not result.failed and dest.bits != 0'u64:
     result = copyText(m, f, toPointer(dest), toPointer(a[0]), text.len, text.len, text.len + 1)
 
@@ -201,8 +201,10 @@ proc numberCall(m: Machine; h: var Host; f: CFn; a: Regs; dest: var Scalar): Fai
   touch m, p, used + 1, false
   if result.failed and used == whole: return
   result = ok()
-  if hasStop and a[1].bits != 0'u64: result = storeScalar(m.mem, toPointer(a[1]), 8, 8, toScalar(p + used))
-  if hasStop: touch m, toPointer(a[1]), 8, true
+  let isBadBase = base < 0'i32 or base == 1'i32 or base > 36'i32
+  if hasStop and a[1].bits != 0'u64 and (defined(macosx) or not isBadBase):    # glibc leaves it alone then
+    result = storeScalar(m.mem, toPointer(a[1]), 8, 8, toScalar(p + used))
+    touch m, toPointer(a[1]), 8, true
   keepErrno m, h
 
 proc textCall(m: Machine; h: var Host; f: CFn; a: Regs; dest: var Scalar): Failure =

@@ -1,0 +1,4 @@
+lengi: error: misaligned: 4-byte read at offset 1 of global bytes of 16 bytes needs alignment 4
+  at tests/bad/readme_misaligned.nim(5, 6) in the top level of readme_misaligned.nim
+  allocated at tests/bad/readme_misaligned.nim(3, 5)
+  help: a value of this type must start at a multiple of its alignment. Use copyMem to read it from a byte buffer.

@@ -1,0 +1,6 @@
+lengi: error: out-of-bounds: 8-byte write at offset 0 of heap block of 4 bytes
+  at tests/bad/oob_inet_pton.nim(6, 11) in main
+  called from tests/bad/oob_inet_pton.nim(8, 1) in the top level of oob_inet_pton.nim
+  allocated at tests/bad/oob_inet_pton.nim(4, 17)
+  see its history with --track:1
+  help: check the index and the size that was allocated. Raw pointers and slices of them have no bounds checks.

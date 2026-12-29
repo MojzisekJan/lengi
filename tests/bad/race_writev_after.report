@@ -1,0 +1,7 @@
+lengi: error: data-race: read of 16 bytes of global part of 16 bytes races with the write by thread 1
+  at tests/bad/race_writev_after.nim(21, 11) in main
+  called from tests/bad/race_writev_after.nim(24, 6) in the top level of race_writev_after.nim
+  the write by thread 1 was at tests/bad/race_writev_after.nim(17, 43)
+  allocated at tests/bad/race_writev_after.nim(14, 3)
+  this run had --seed:0
+  help: protect the variable with a lock, make both accesses atomic, or join the thread first.

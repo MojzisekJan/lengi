@@ -36,7 +36,7 @@ proc check(argument: string; expected: seq[string]) =
 proc message(args, expected: string; wanted: int) =
   var code = 0
   let got = start(args, code)
-  if code != wanted or not got.contains(expected): fail args & ": exit code " & $code, got
+  if code != wanted or not got.contains(expected) or (expected.len == 0 and got.len > 0): fail args & ": exit code " & $code, got
 
 check "ensures", @["half breaks its ensures: result * 2 == x", "broken.nim(14, 26) in half", "broken.nim(58, 25) in run",
                    "result is 3", "x is 7", "result * 2 is 6"]
@@ -79,11 +79,35 @@ lengi: no `ensures` and no later error noticed these wrong results:
 lengi: tried 15 wrong results: 6 noticed by `ensures`, 3 by a later error, 6 not noticed, 0 without a difference
 """, 0
 message "--weak-contracts --runs:2 " & Folder & "weak.nim x", "13 more were not tried, see --runs and --time", 4
+var searchCode = 0
+let search = start("--weak-contracts " & Folder & "starts_itself.nim", searchCode)
+if searchCode != 0 or search.count("lengi: tried ") != 1: fail "a search in a program that starts itself", search
 message "--weak-contracts --format:json " & Folder & "weak.nim",
   "\"proc\":\"sortPair\",\"result\":\"s unchanged\",\"file\":\"tests/unit/contracts/weak.nim\",\"line\":12}", 0
 message "--weak-contracts " & Folder & "broken.nim ensures",
   "lengi: the run without a wrong result ends with a report, no wrong result was tried", 101
 message "--weak-contracts --many-seeds:2 " & Folder & "weak.nim", "--weak-contracts cannot be used with", 2
+
+message "--contracts " & Folder & "more.nim", "lengi: tested the contracts of 5 procs", 0
+message "--contracts " & Folder & "more.nim thirds",
+  "requires: x div 3 > 1 and x mod 3 == 0\n  at tests/unit/contracts/more.nim(25, 29) in main\n", 101
+message "--contracts " & Folder & "more.nim thirds", "\n  x is 7\n  x div 3 is 2\n  x mod 3 is 1\n", 101
+message "--contracts " & Folder & "more.nim text",
+  "\n  s is \"tenob\"\n  find(s, 'b', 0, -1) is 4\n  find(s, \"no\", 0, -1) is 2\n", 101
+message "--contracts " & Folder & "more.nim parts", "\n  n is 1\n  s is \"400\"\n", 101
+message "--weak-contracts " & Folder & "more.nim", """
+  count at tests/unit/contracts/more.nim(6, 28): 0, one less
+  share at tests/unit/contracts/more.nim(8, 29): 0
+  letter at tests/unit/contracts/more.nim(10, 29): '\0'
+lengi: tried 4 wrong results: 0 noticed""", 0
+
+message "--contracts " & Folder & "clauses.nim",
+  "lengi: not tested, it calls a proc with a var parameter: grow(n) at tests/unit/contracts/clauses.nim(22, ", 0
+message "--contracts " & Folder & "clauses.nim assume", "this assume is false: x < 10\n  at tests/unit/contracts/clauses.nim(19, ", 101
+# The clause of `root` calls `isPositive` with a number that breaks its own `requires`.
+message "--contracts " & Folder & "clauses.nim clause", "the call of isPositive breaks its requires: x > -100\n", 101
+message "--contracts " & Folder & "clauses.nim clause", "\n  x is -200\n", 101
+message "--contracts tests/leng/unreachable", "--contracts needs the source of the program and not a folder", 2
 
 echo "tcontracts: ", errors, " errors"
 if errors > 0: quit 1

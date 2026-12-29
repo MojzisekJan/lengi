@@ -162,7 +162,7 @@ proc overflow(u: CUnit; op: Word; args: seq[NodeId]; token: int): NodeId =
     let v = u.value(args[i])
     let s = u.plain(u.typeOf(v))
     let fits = u.isNumber(v) and u.wrapped(u.nodes[int(v)].val, t) == u.nodes[int(v)].val and
-      (u.isSigned(t) or u.nodes[int(v)].val >= 0'i64)
+      (u.isSigned(s) == u.isSigned(t) or u.nodes[int(v)].val >= 0'i64)
     let isSame = u.sizeOf(s) == u.sizeOf(t) and u.isSigned(s) == u.isSigned(t)
     let isSmaller = u.sizeOf(s) < u.sizeOf(t) and (u.isSigned(t) or not u.isSigned(s))
     if not (fits or isSame or isSmaller): return u.wideOverflow(op, args, t, token)
@@ -236,7 +236,9 @@ proc vectorOfName(u: CUnit; name: string): TypeId =
 
 proc vectorCall(u: CUnit; name: string; args: seq[NodeId]; token: int): NodeId =
   ## A function of `cvectors.nim`. The name has no prefix.
-  if name in ["mfence", "sfence", "lfence"]: return u.atomicNode(AtomicFenceC, VoidT, [u.orderNode(token)], token)
+  if name in ["mfence", "sfence", "lfence"]:
+    let order = if name == "mfence": SequentialOrder elif name == "sfence": ReleaseOrder else: AcquireOrder
+    return u.atomicNode(AtomicFenceC, VoidT, [u.orderNode(token, order)], token)
   if name == "clflush": return u.convert(u.value(args[0]), VoidT, token)
   if not hasVectorCall(name): return 0'i32
   var values: seq[NodeId] = @[]
@@ -426,12 +428,21 @@ proc atomicCall(u: CUnit; name: string; args: seq[NodeId]; token: int): NodeId =
       let op = operationNamed(if givesNew: first else: name.substr(line + 1))
       if op != NoWord: result = u.combine(op, givesNew, place, args[1], u.orderIn(args, 2, token), token)
 
+proc firstValue(u: CUnit; place, value: NodeId; token: int): NodeId =
+  ## `atomic_init` is no atomic operation.
+  let p = u.value(place)
+  if u.kindOf(u.typeOf(p)) != PointerC: return 0'i32
+  let t = u.atomicType(p)
+  if not u.isScalarType(t): return u.oddNode("an atomic operation on " & u.describe(t), t, token)
+  result = u.add(AssignN, t, token, u.deref(p, token), u.convert(u.value(value), t, token))
+  result = u.convert(result, VoidT, token)
+
 proc c11Call(u: CUnit; name: string; args: seq[NodeId]; token: int): NodeId =
   ## Without the prefix `__c11_atomic_`. The header stdatomic.h of Clang has these.
   case name
   of "load", "exchange": result = u.atomicCall(name & "_n", args, token)
   of "store": result = u.atomicCall("store_n", args, token)
-  of "init": result = u.atomicCall("store_n", @[args[0], args[1]], token)
+  of "init": result = u.firstValue(args[0], args[1], token)
   of "compare_exchange_strong", "compare_exchange_weak":
     result = 0'i32
     if args.len == 5:
@@ -453,10 +464,10 @@ proc syncCall(u: CUnit; name: string; args: seq[NodeId]; token: int): NodeId =
   case name
   of "bool_compare_and_swap": result = u.oldSwap(place, args[1], args[2], false, token)
   of "val_compare_and_swap": result = u.oldSwap(place, args[1], args[2], true, token)
-  of "lock_test_and_set": result = u.exchange(place, args[1], u.orderNode(token), token)
+  of "lock_test_and_set": result = u.exchange(place, args[1], u.orderNode(token, AcquireOrder), token)
   of "lock_release":
     let zero = u.convert(u.number(0'i64, token), t, token)
-    result = u.atomicNode(AtomicStoreC, VoidT, [place, zero, u.orderNode(token)], token)
+    result = u.atomicNode(AtomicStoreC, VoidT, [place, zero, u.orderNode(token, ReleaseOrder)], token)
   else:
     if name.startsWith("fetch_and_"):
       let op = operationNamed(name.substr("fetch_and_".len))

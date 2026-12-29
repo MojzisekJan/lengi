@@ -1,0 +1,8 @@
+lengi: error: changed-param: parameter count is read after a write to its location that did not go through count
+  at tests/bad/param_read.nim(15, 22) in addAll
+  called from tests/bad/param_read.nim(20, 3) in main
+  called from tests/bad/param_read.nim(23, 1) in the top level of param_read.nim
+  the other write was at tests/bad/param_read.nim(19, 42)
+  in the call at tests/bad/param_read.nim(13, 16)
+  allocated at tests/bad/param_read.nim(18, 3)
+  help: a `var` parameter needs its location for itself until the call ends, and any other parameter keeps its value. Copy the value to a variable and pass that, or make the change through the parameter.

@@ -1,0 +1,5 @@
+lengi: error: leak: heap block of 16 bytes is not reachable and was not freed
+  allocated at tests/bad/leak_ref_cleared.nim(12, 18)
+  called from tests/bad/leak_ref_cleared.nim(18, 1)
+  see its history with --track:4
+  help: the object counts 2 references, but none of them exists any more. A ref was overwritten or freed without =destroy, for example by zeroMem, copyMem or dealloc, or `GC_unref` was not called after `GC_ref`.

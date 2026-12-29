@@ -1,0 +1,6 @@
+lengi: error: null-access: 8-byte read through a nil pointer
+  at tests/bad/weak_store_buffering.nim(27, 10) in main
+  called from tests/bad/weak_store_buffering.nim(30, 6) in the top level of weak_store_buffering.nim
+  this run had --seed:0
+  see who wrote the value with --track:seen
+  help: the pointer is nil. Was it ever set, or did a call that returns nil on failure go unchecked?

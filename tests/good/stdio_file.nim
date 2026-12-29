@@ -23,7 +23,7 @@ proc main() =
   assert fopen(cstring"no/such/file", cstring"r") == nil
   let f = fopen(Path, cstring"w+")
   assert f != nil
-  assert fputs(cstring"first\nsecond", f) >= 0
+  assert fputs("first\nsecond", f) >= 0
   assert fputc(cint(ord('!')), f) == cint(ord('!'))
   var numbers = [1'i32, 2'i32, 3'i32]
   assert fwrite(addr numbers, csize_t(4), csize_t(3), f) == csize_t(3)

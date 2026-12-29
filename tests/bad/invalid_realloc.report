@@ -1,0 +1,5 @@
+lengi: error: invalid-free: size query of variable small of 32 bytes, which is not a heap block
+  at tests/bad/invalid_realloc.nim(6, 43) in main
+  called from tests/bad/invalid_realloc.nim(9, 1) in the top level of invalid_realloc.nim
+  allocated at tests/bad/invalid_realloc.nim(5, 7)
+  help: only the start of a block from alloc, alloc0 or realloc can be freed, not a place inside of it, a variable or a literal.

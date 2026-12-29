@@ -1,0 +1,4 @@
+lengi: error: out-of-bounds: 1-byte read at offset 4 of global name of 4 bytes
+  at tests/bad/printf_no_zero.nim(9, 9) in the top level of printf_no_zero.nim
+  allocated at tests/bad/printf_no_zero.nim(4, 5)
+  help: check the index and the size that was allocated. Raw pointers and slices of them have no bounds checks.

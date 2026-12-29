@@ -26,11 +26,13 @@ type
   Thread* = object
     waits*: WaitFor
     address: uint64          ## of the lock or futex it waits for
+    bits: uint64             ## the bit set of FUTEX_WAIT_BITSET, all bits for any other wait
     target: int              ## the thread it joins
     wakeAt: int64            ## high(int64): never
     phase: Phase
     files: seq[WaitFile]     ## that it waits for
     until: int64             ## the time limit of a call that waits for files
+    moved*: int              ## the bytes that a call has sent or received before it had to wait
     retry*: bool             ## the call where it waited has to be done again
     joined, detached: bool
     pausedUntil: int64       ## in steps, others run first, see `pause`
@@ -50,6 +52,7 @@ type
     thread, depth: int
     phase: Phase
     until: int64
+    moved: int
 
   Mutex = object
     owner: int               ## -1: free
@@ -98,10 +101,11 @@ const
   EPERM = 1
   EBUSY = 16
   Destroyed = -1
+  AnyBits = 0xffff_ffff'u64
 
 proc newThread(creator: Creator; pc: int): Thread =
-  Thread(waits: Nothing, address: 0'u64, target: -1, wakeAt: Never, phase: Fresh,
-         files: @[], until: Never, retry: false, joined: false,
+  Thread(waits: Nothing, address: 0'u64, bits: AnyBits, target: -1, wakeAt: Never, phase: Fresh,
+         files: @[], until: Never, moved: 0, retry: false, joined: false,
          detached: false, pausedUntil: 0'i64, ofLibrary: false, gone: false, result: number(0), tls: @[],
          errno: nilPointer(), steps: 0'i64, operations: 0, wakes: 0, creator: creator,
          creatorPc: pc)
@@ -344,14 +348,17 @@ proc interrupt*(t: var Threads; depth: int; restart: bool): bool =
   of OnFile, OnSleep, OnFutex: wakeUp t.list[me], (if restart: Restarted else: Interrupted)
   of OnCond: wakeUp t.list[me], Woken
   else: wakeUp t.list[me], t.list[me].phase
-  t.interrupts.add Interrupt(thread: me, depth: depth, phase: t.list[me].phase, until: t.list[me].until)
+  t.interrupts.add Interrupt(thread: me, depth: depth, phase: t.list[me].phase, until: t.list[me].until,
+                               moved: t.list[me].moved)
   t.list[me].phase = Fresh
+  t.list[me].moved = 0
 
 proc resume*(t: var Threads; depth: int) =
   let last = t.interrupts.len - 1
   if last < 0 or t.interrupts[last].thread != t.current or t.interrupts[last].depth != depth: return
   t.list[t.current].phase = t.interrupts[last].phase
   t.list[t.current].until = t.interrupts[last].until
+  t.list[t.current].moved = t.interrupts[last].moved
   discard t.interrupts.pop()
 
 proc timedOut*(t: Threads): bool = t.list[t.current].phase == TimedOut
@@ -362,6 +369,7 @@ proc isFirstTry*(t: Threads): bool = t.list[t.current].phase == Fresh
 proc finished*(t: var Threads) =
   ## The call that waited is done.
   t.list[t.current].phase = Fresh
+  t.list[t.current].moved = 0
 
 proc wokenInOrder(t: var Threads; i: int; hadLimit: bool) =
   ## With a time limit the thread could have gone on before.
@@ -369,11 +377,11 @@ proc wokenInOrder(t: var Threads; i: int; hadLimit: bool) =
     let p = t.orders.points[i]
     woken t.orders, i, p
 
-proc wake(t: var Threads; what: WaitFor; address: uint64; most: int): int =
+proc wake(t: var Threads; what: WaitFor; address: uint64; most: int; bits = AnyBits): int =
   ## Wakes up to `most` threads in random order and returns their number.
   var found: seq[int] = @[]
   for i in t.living:
-    if t.list[i].waits == what and t.list[i].address == address: found.add i
+    if t.list[i].waits == what and t.list[i].address == address and (t.list[i].bits and bits) != 0'u64: found.add i
   result = 0
   inc t.list[t.current].wakes
   while result < most and found.len > 0:
@@ -497,8 +505,10 @@ proc guards(t: Threads): seq[uint64] =
 
 proc wantLock*(t: var Threads; lock: Pointer; site: Site): Failure =
   ## The running thread may have to wait for the lock. A deadlock that is there already gets its own report.
-  t.circle = request(t.races.order, t.current, lock, site, t.races.active, guards(t))
+  t.circle = @[]
   result = ok()
+  if not holdsAny(t.races.order, t.current): return
+  t.circle = request(t.races.order, t.current, lock, site, t.races.active, guards(t))
   if t.circle.len > 0 and not hangsNow(t):
     result = failure(LockOrder, "threads take these locks in different orders, so another run may end in a deadlock")
 
@@ -574,9 +584,9 @@ proc deadline*(m: Machine; p: Pointer; now: int64; relative: bool; host: Host; d
   let s = cast[int64](sec.bits)
   valid = s >= 0'i64 and nano.bits < 1_000_000_000'u64
   if not valid: return
-  if s > 1_000_000_000'i64 * 8'i64: return
+  if s > 9_200_000_000'i64: return
   let given = s * 1_000_000_000'i64 + cast[int64](nano.bits)
-  dest = if relative: now + given else: given - host.realStart
+  dest = if relative: later(now, given) else: given - host.realStart
 
 proc condWait(t: var Threads; m: Machine; a: Regs; wakeAt: int64; site: Site; code: var int; act: var Action): Failure =
   let me = t.current
@@ -677,7 +687,7 @@ proc rwLockCall(t: var Threads; m: Machine; f: CFn; p: Pointer; site: Site; code
   of FnRwLockWrite, FnRwLockTryWrite: writeLock t, p, site, code
   of FnRwLockUnlock: result = rwUnlock(t, p)
   else: result = rwDestroy(t, m, p)
-  if f == FnRwLockTryRead and code == EDEADLK: code = OwnWriteLock
+  if f in {FnRwLockTryRead, FnRwLockTryWrite} and code == EDEADLK: code = OwnWriteLock
   elif f in {FnRwLockTryRead, FnRwLockTryWrite} and code != 0: code = EBUSY
   if code < 0: act = suspend(t, OnRwLock, p.address)
 
@@ -690,6 +700,14 @@ proc futex(t: var Threads; m: Machine; h: var Host; a: Regs; n: int; now: int64;
   let me = t.current
   let p = toPointer(a[0])
   let op = int(a[1].bits and 0x7f'u64)
+  var bits = AnyBits
+  if op == 9 or op == 10:   # FUTEX_WAIT_BITSET and FUTEX_WAKE_BITSET
+    if n < 6 or not a[5].init: return failure(UninitUse, "a futex call without a bit set")
+    bits = a[5].bits and AnyBits
+    if bits == 0'u64:
+      setErrno m, h, EINVAL
+      dest = number(-1)
+      return ok()
   futexFence t.races, me
   result = ok()
   case op
@@ -716,6 +734,7 @@ proc futex(t: var Threads; m: Machine; h: var Host; a: Regs; n: int; now: int64;
           return
         if op == 9 and wakeAt != Never and (a[1].bits and 256'u64) == 0'u64: wakeAt += h.realStart - h.monotonicStart
       t.list[me].phase = Waiting
+      t.list[me].bits = bits
       act = suspend(t, OnFutex, p.address, wakeAt)
     else:
       let phase = t.list[me].phase
@@ -726,7 +745,7 @@ proc futex(t: var Threads; m: Machine; h: var Host; a: Regs; n: int; now: int64;
       t.list[me].phase = Fresh
   of 1, 10:
     release t.races, me, wakeOf(p.address)
-    dest = number(wake(t, OnFutex, p.address, int(a[2].bits and 0x7fffffff'u64)))
+    dest = number(wake(t, OnFutex, p.address, int(a[2].bits and 0x7fffffff'u64), bits))
     act = Pass
   else: result = failure(Unsupported, "futex operation " & $op)
 
@@ -797,8 +816,8 @@ proc sleep(t: var Threads; m: Machine; h: var Host; a: Regs; now: int64; code: v
   else:
     let left = if interrupted(t, true): max(t.list[me].until - now, 0'i64) else: 0'i64
     t.list[me].phase = Fresh
-    if a[1].bits != 0'u64: result = putTime(m, toPointer(a[1]), left)
-    if left > 0'i64:
+    if left > 0'i64:   # else the time that is left stays as it was
+      if a[1].bits != 0'u64: result = putTime(m, toPointer(a[1]), left)
       setErrno m, h, EINTR
       code = -1
 
@@ -975,8 +994,9 @@ proc threadCall*(t: var Threads; m: Machine; h: var Host; f: CFn; a: Regs; n: in
      FnCondAttrInit, FnCondAttrDestroy: discard
   of FnAttrInit:
     result = fillBytes(m.mem, p, AttrSize, 0'u8)
-    if not result.failed: result = storeScalar(m.mem, p + GuardAt, 8, 8, number(4096))
-    if not result.failed: result = storeScalar(m.mem, p + StackSizeAt, 8, 8, number(8 shl 20))
+    if not result.failed: result = storeScalar(m.mem, p, 4, 4, number(CreateJoinable))
+    if not result.failed: result = storeScalar(m.mem, p + GuardAt, 8, 8, number(PageSize))
+    if not result.failed: result = storeScalar(m.mem, p + StackSizeAt, 8, 8, number(ThreadStack))
   of FnAttrGuard: result = storeScalar(m.mem, p + GuardAt, 8, 8, a[1])
   of FnAttrStackSize: result = storeScalar(m.mem, p + StackSizeAt, 8, 8, a[1])
   of FnAttrStack:

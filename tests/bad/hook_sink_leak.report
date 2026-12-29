@@ -1,0 +1,8 @@
+lengi: error: broken-hook: heap block of 32 bytes is not freed when all values are destroyed
+  at tests/bad/hook_sink_leak.nim(30, 1) in =sink
+  the test ran a = =dup(x), =sink(a, x), =wasMoved(x), =destroy(x), =destroy(a)
+  x is the value that the program destroys at tests/bad/hook_sink_leak.nim(47, 5)
+  allocated at tests/bad/hook_sink_leak.nim(19, 56)
+  called from tests/bad/hook_sink_leak.nim(22, 59)
+  called from tests/bad/hook_sink_leak.nim(10, 1)
+  help: after =wasMoved(x), =destroy(x) must do nothing, and all other hooks must still work with x. A value and its copy must be independent: each is destroyed once, in any order. =copy(x, x) must keep the value.

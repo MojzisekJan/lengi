@@ -1,0 +1,9 @@
+lengi: error: use-after-free: 8-byte write of released heap block of 8 bytes
+  at tests/bad/fork_child.nim(8, 3) in the top level of fork_child.nim
+    inlined from std/system.nim
+  allocated at tests/bad/fork_child.nim(5, 23)
+  freed at tests/bad/fork_child.nim(7, 3)
+  in the child process made by fork at tests/bad/fork_child.nim(6, 4)
+  see its history with --track:1
+  help: a raw pointer does not keep its target alive. A seq or string may move to a new block when it grows, so take the address again after that, or keep an index.
+lengi: a child process ended with a report

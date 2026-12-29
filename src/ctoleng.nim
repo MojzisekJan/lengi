@@ -15,12 +15,14 @@ type
     b: TokenBuf
     homes: seq[int32]         ## by block: where its variables are declared
     early: seq[bool]          ## by block: its variables are declared at its start
+    firstAt, nextAt: seq[int32]     ## by block: the first with its home there, and the next with the same home, or -1
+    firstCase, nextCase: seq[int32]    ## the same for the cases: by switch, and by case
     breaks, continues: seq[SymId]   ## the labels of the open loops and switches
     rest: SymId               ## the parameter with the variable arguments
 
 proc newOut(p: Program; u: CUnit): Out =
-  Out(p: p, u: u, b: createTokenBuf(256, p.pool, p.tags), homes: @[], early: @[], breaks: @[], continues: @[],
-      rest: NoSymId)
+  Out(p: p, u: u, b: createTokenBuf(256, p.pool, p.tags), homes: @[], early: @[], firstAt: @[], nextAt: @[],
+      firstCase: @[], nextCase: @[], breaks: @[], continues: @[], rest: NoSymId)
 
 proc open(o: var Out; tag: string; token = -1) =
   o.b.openTag o.p.tags.registerTag(tag)
@@ -59,12 +61,12 @@ proc isEnv(u: CUnit; t: CType; i: int): bool =
 
 proc writeParams(o: var Out; typ: TypeId; names: seq[SymId]) =
   ## `names` are those of the definition, or none. Then only the environment of a closure in Nim 2 keeps its name.
-  let t = o.u.types[int(typ)]
+  let t = addr o.u.types[int(typ)]      # `writeType` makes no types, so it stays there
   o.open "params"
   for i in 0 ..< t.params.len:
     o.open "param"
     o.b.addSymDef(if i < names.len: names[i]
-                   else: newSym(o.u, (if isEnv(o.u, t, i): EnvName else: "p"), isLocal = true))
+                   else: newSym(o.u, (if isEnv(o.u, t[], i): EnvName else: "p"), isLocal = true))
     o.dot
     o.writeType t.params[i]
     o.close
@@ -80,7 +82,7 @@ proc writeParams(o: var Out; typ: TypeId; names: seq[SymId]) =
 
 proc writeType(o: var Out; typ: TypeId) =
   let u = o.u
-  let t = u.types[int(u.plain(typ))]
+  let t = addr u.types[int(u.plain(typ))]      # as in `writeParams`. A copy would have all its fields
   case t.kind
   of VoidC:
     o.open "void"
@@ -126,7 +128,7 @@ proc declareRecord(o: Out; t: TypeId) =
   let u = o.u
   if u.types[int(t)].isDeclared: return
   u.types[int(t)].isDeclared = true
-  let rec = u.types[int(t)]
+  let rec = addr u.types[int(t)]
   var d = newOut(o.p, u)
   var placed = PlacedObject(size: rec.size, align: rec.align, fields: @[])
   d.open "type"
@@ -516,6 +518,13 @@ proc writeRecord(o: var Out; n: NodeId) =
       o.writeInit x.a, f.typ
       o.close
     else:
+      if at < x.val and u.countOf(typ) >= 0:
+        # so many elements are zero, `buildArray` in expressions.nim reads this
+        o.open "kv"
+        o.b.addIntLit x.val - at
+        o.dot
+        o.close
+        at = x.val
       while at < x.val:
         o.writeZero u.elemOf(typ)
         inc at
@@ -885,7 +894,7 @@ proc overflow(o: var Out; n: NodeId): NodeId =
   result = u.convert(result, IntT, token)
 
 proc atomicValue(o: var Out; n: NodeId; needsValue: bool): NodeId =
-  ## An atomic operation whose result is the new value. Leng gives the old one.
+  ## An atomic operation whose result is the new value. Leng gives the old one, and nothing for a store.
   let u = o.u
   let x = u.nodes[int(n)]
   let token = int(x.token)
@@ -896,8 +905,11 @@ proc atomicValue(o: var Out; n: NodeId; needsValue: bool): NodeId =
     arg = u.nodes[int(arg)].next
   let value = args[1]
   for i in 0 ..< args.len: args[i] = u.newNode(u.nodes[int(args[i])])
+  if Word(x.word) == Assign:
+    o.writeExpr u.atomicNode(int(x.val), cunit.VoidT, args, token)
+    return value
   let old = o.hold(u.atomicNode(int(x.val), x.typ, args, token))
-  if Word(x.word) == Assign or not needsValue: result = value
+  if not needsValue: result = value
   else: result = o.hold(u.convert(u.binary(Word(x.word), old, value, token), x.typ, token))
 
 proc writeUnreachable(o: var Out; token: int) =
@@ -951,11 +963,37 @@ proc simplify(o: var Out; n: NodeId): NodeId =
     result = u.numberNode(0'i64, IntT, token)
   else: result = u.copyOf(n, o.simplify(x.a), 0'i32, 0'i32)
 
+proc readsVolatile(u: CUnit; n: NodeId; isRead = true): bool =
+  ## An expression without effects reads something that is `volatile`. `isRead` is false for a place of which only the
+  ## address is needed.
+  let x = u.nodes[int(n)]
+  case x.kind
+  of NameN, DerefN, IndexN, MemberN:
+    if isRead and u.hasQualifier(x.typ, VolatileQ) and u.kindOf(x.typ) notin {VoidC, ArrayC, FunctionC}: return true
+    case x.kind
+    of DerefN: result = u.readsVolatile(x.a)
+    of IndexN: result = u.readsVolatile(x.a, false) or u.readsVolatile(x.b)
+    of MemberN: result = u.readsVolatile(x.a, false)
+    else: result = false
+  of AddressN, DecayN: result = u.readsVolatile(x.a, false)
+  of NotN, NegN, ComplementN, CastN: result = u.readsVolatile(x.a)
+  of BinaryN, AndN, OrN: result = u.readsVolatile(x.a) or u.readsVolatile(x.b)
+  else: result = false
+
+proc readVolatile(o: var Out; n: NodeId) =
+  ## `*p;` with a pointer to something `volatile` is a read, every other expression without effects is left out.
+  if not o.u.readsVolatile(n): return
+  var value = n
+  while o.u.nodeKind(value) == CastN and o.u.kindOf(o.u.typeOf(value)) == VoidC: value = o.u.nodes[int(value)].a
+  discard o.hold(value)
+
 proc exec(o: var Out; n: NodeId) =
   ## The effects of an expression whose value nobody uses.
   let u = o.u
   let x = u.nodes[int(n)]
-  if not x.emits and not x.calls: return
+  if not x.emits and not x.calls:
+    o.readVolatile n
+    return
   case x.kind
   of AssignN: discard o.assignment(n, false)
   of UpdateN, StepN: discard o.update(n, false)
@@ -1025,17 +1063,34 @@ proc findHomes(o: var Out) =
         # the outermost home counts
         if isInside(u, o.homes[int(s)], common) : o.homes[int(s)] = common
         s = u.blocks[int(s)].parent
+  for i in 0 ..< u.blocks.len:
+    o.firstAt.add(-1'i32)
+    o.nextAt.add(-1'i32)
+  for i in countdown(u.blocks.len - 1, 0):       # from the end, so that each list is in the order of the file
+    let home = int(o.homeOf(int32(i)))
+    o.nextAt[i] = o.firstAt[home]
+    o.firstAt[home] = int32(i)
+
+proc linkCases(o: var Out) =
+  let u = o.u
+  for i in 0 ..< int(u.switchCount): o.firstCase.add(-1'i32)
+  for i in 0 ..< u.cases.len: o.nextCase.add(-1'i32)
+  for i in countdown(u.cases.len - 1, 0):
+    let owner = int(u.cases[i].owner)
+    o.nextCase[i] = o.firstCase[owner]
+    o.firstCase[owner] = int32(i)
 
 proc openScope(o: var Out; scope: int32; token: int) =
   let u = o.u
   o.open "scope", token
-  for i in int(scope) ..< u.blocks.len:
-    if o.homeOf(int32(i)) == scope:
-      for k in 0 ..< u.blocks[i].hoisted.len: o.declareLocal u.blocks[i].hoisted[k], 0'i32
-      if o.early[i] or i != int(scope):
-        for k in 0 ..< u.blocks[i].vars.len:
-          let name = u.blocks[i].vars[k]
-          if not u.isVariableArray(u.names[int(name)].typ): o.declareLocal name, 0'i32
+  var i = int(o.firstAt[int(scope)])
+  while i >= 0:
+    for k in 0 ..< u.blocks[i].hoisted.len: o.declareLocal u.blocks[i].hoisted[k], 0'i32
+    if o.early[i] or i != int(scope):
+      for k in 0 ..< u.blocks[i].vars.len:
+        let name = u.blocks[i].vars[k]
+        if not u.isVariableArray(u.names[int(name)].typ): o.declareLocal name, 0'i32
+    i = int(o.nextAt[i])
 
 proc variableArray(o: var Out; n: NodeId) =
   ## Its size in bytes is the value of the declaration.
@@ -1161,24 +1216,25 @@ proc switch(o: var Out; n: NodeId) =
   o.open "case", token
   o.writeExpr value
   var other = past
-  for i in 0 ..< u.cases.len:
+  var i = int(o.firstCase[int(x.val)])
+  while i >= 0:
     let c = u.cases[i]
-    if c.owner == int32(x.val):
-      let target = u.labels[int(c.label)].sym
-      if c.isDefault: other = target
-      else:
-        o.open "of"
-        o.open "ranges"
-        if c.lo != c.hi: o.open "range"
-        o.writeNumber c.lo, typ
-        if c.lo != c.hi:
-          o.writeNumber c.hi, typ
-          o.close
+    let target = u.labels[int(c.label)].sym
+    if c.isDefault: other = target
+    else:
+      o.open "of"
+      o.open "ranges"
+      if c.lo != c.hi: o.open "range"
+      o.writeNumber c.lo, typ
+      if c.lo != c.hi:
+        o.writeNumber c.hi, typ
         o.close
-        o.open "stmts"
-        o.jump target, token
-        o.close
-        o.close
+      o.close
+      o.open "stmts"
+      o.jump target, token
+      o.close
+      o.close
+    i = int(o.nextCase[i])
   o.open "else"
   o.open "stmts"
   o.jump other, token
@@ -1268,6 +1324,7 @@ proc translate*(p: Program; u: CUnit; name: NameId): Cursor =
   if u.failed: o.problemBody
   else:
     o.findHomes
+    o.linkCases
     o.open "stmts", int(u.names[int(name)].token)
     if u.allocas != 0'i32: o.declareLocal u.allocas, u.numberNode(0'i64, VoidPtrT, u.problemToken)
     o.writeBlock body

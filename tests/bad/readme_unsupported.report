@@ -1,0 +1,4 @@
+lengi: error: unsupported: emit
+  at tests/bad/readme_unsupported.nim(4, 11) in work
+  called from tests/bad/readme_unsupported.nim(5, 1) in the top level of readme_unsupported.nim
+  help: this is a limit of lengi and says nothing about your program. Other code for lengi can be chosen with `when defined(lengi)`. See the limits in doc/guide.md.

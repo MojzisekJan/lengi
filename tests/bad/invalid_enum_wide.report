@@ -1,0 +1,5 @@
+lengi: error: invalid-value: 8-byte read gives 5, which is not a value of Big
+  at tests/bad/invalid_enum_wide.nim(6, 4) in the top level of invalid_enum_wide.nim
+  allocated at tests/bad/invalid_enum_wide.nim(5, 5)
+  see who wrote the value with --track:number
+  help: the memory does not hold a value of this type. Look for a cast, a copyMem or a C function that wrote it, or a pointer cast to the wrong type.

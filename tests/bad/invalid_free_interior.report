@@ -1,0 +1,6 @@
+lengi: error: invalid-free: release of a pointer to offset 8 of heap block of 32 bytes
+  at tests/bad/invalid_free_interior.nim(7, 3) in main
+  called from tests/bad/invalid_free_interior.nim(9, 1) in the top level of invalid_free_interior.nim
+  allocated at tests/bad/invalid_free_interior.nim(5, 41)
+  see its history with --track:4
+  help: only the start of a block from alloc, alloc0 or realloc can be freed, not a place inside of it, a variable or a literal.
