@@ -1,4 +1,4 @@
-lengi: error: write-to-const: 1-byte write to read-only constant strlit of 72 bytes
+lengi: error: write-to-const: 1-byte write to read-only constant string literal with header of 72 bytes
   at tests/bad/const_string_storage.nim(8, 5) in main
     inlined from std/system.nim
   called from tests/bad/const_string_storage.nim(11, 1) in the top level of const_string_storage.nim

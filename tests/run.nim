@@ -425,11 +425,21 @@ proc withoutAddress(line: string): string =
   let ends = line.find(',', at)
   result = if ends < 0: line else: line.substr(0, at + Before.len - 1) & "N" & line.substr(ends)
 
+proc withoutRoot(text, root: string): string =
+  ## The compiler writes some paths relative to the current folder: `../../../home/me/lengi/tests/bad/leak.nim`.
+  result = ""
+  let parts = text.split(root)
+  for i in 0 ..< parts.len:
+    var part = parts[i]
+    if i + 1 < parts.len:
+      part = part.strip(leading = false, chars = {'.', '/'}) & "tests"
+    result.add part
+
 proc reportOf(r: Runner; err, folder: string): string {.raises.} =
   ## What lengi has written, without the lines of the program itself.
   result = ""
   let root = $absolutePath(path("tests"))
-  let text = err.replace(folder, "PROGRAM").replace(r.work, "WORK").replace(root, "tests")
+  let text = withoutRoot(err.replace(folder, "PROGRAM").replace(r.work, "WORK"), root)
   var isReport = false
   for line in text.split('\n'):
     if not line.startsWith(" "): isReport = line.startsWith("lengi:")

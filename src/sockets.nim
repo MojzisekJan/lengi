@@ -32,6 +32,7 @@ proc hostPeerName(fd: int32; address: nil pointer; size: nil ptr uint32): int32 
 proc hostWrite(fd: int32; data: nil pointer; n: int): int {.importc: "write", header: "<unistd.h>".}
 proc hostSeek(fd: int32; offset: int; origin: int32): int {.importc: "lseek", header: "<unistd.h>".}
 
+const TimerClocks = [0'i32, 1'i32, 7'i32, 8'i32, 9'i32]    ## that `timerfd_create` takes
 const Senders* = {FnWrite, FnWritev, FnSend, FnSendTo, FnSendMsg}
 
 proc int32At(a: Regs; i: int): int32 = int32Of(a[i])
@@ -185,10 +186,11 @@ proc epollControl(t: var Threads; m: Machine; a: Regs; code: var int): Failure =
 
 proc epollWait(t: var Threads; m: Machine; a: Regs; now: int64; code: var int; act: var Action): Failure =
   let ep = int32At(a, 0)
-  let most = int(int32At(a, 2))
+  let wanted = int(int32At(a, 2))
+  let most = min(wanted, 1_000_000)     # it may always give fewer
   result = ok()
   code = 0
-  if most <= 0 or most > 1_000_000:
+  if wanted <= 0 or wanted > int(high(int32)) div EventSize:
     code = -EINVAL
     return
   var events = buffer(most * EventSize)
@@ -426,7 +428,9 @@ proc newDescriptor(t: var Threads; h: Host; f: CFn; a: Regs): int =
   of FnEpollCreate1: result = int(hostEpollCreate(int32At(a, 0)))
   of FnKqueue: result = int(hostKqueue())
   of FnEventFd: result = int(hostEventFd(uint32(a[0].bits and 0xffffffff'u64), int32At(a, 1)))
-  else: result = int(hostEventFd(0'u32, int32At(a, 1)))
+  else:
+    if int32At(a, 0) notin TimerClocks: return -EINVAL
+    result = int(hostEventFd(0'u32, int32At(a, 1)))
   if result >= 0:
     addInner t.files, int32(result)
     if f == FnTimerCreate:

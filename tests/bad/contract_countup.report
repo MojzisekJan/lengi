@@ -1,5 +1,5 @@
 lengi: error: broken-contract: countup breaks its ensures: a <= result and result <= b
-  at ../../..tests/bad/contract_countup.nim(6, 17) in the top level of contract_countup.nim
+  at tests/bad/contract_countup.nim(6, 17) in the top level of contract_countup.nim
     inlined from std/system/iterators.nim
   a is 0
   result is -56

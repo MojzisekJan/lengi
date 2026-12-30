@@ -9,7 +9,7 @@
 ## run out, the result is the same each time.
 
 import std / [syncio, strutils, monotimes]
-import values, messages, modules, capture, signals, switches, eval, orders
+import values, messages, modules, capture, signals, switches, eval, orders, hostfiles
 
 type
   Shortening = object
@@ -25,8 +25,6 @@ type
     timeUp: bool
 
 const MostRuns = 1000
-
-proc cSeek(fd: int32; offset: int; whence: int32): int {.importc: "lseek", header: "<unistd.h>".}
 
 proc keyOf(ending: Ending; errors: string): string =
   ## Two runs with the same key have found the same error.
@@ -48,7 +46,7 @@ proc planned(opts: Options; choices: seq[Choice]): Options =
 proc runWith(s: var Shortening; choices: seq[Choice]; opts: Options; c: var Capture; ending: var Ending): string =
   ## Returns "" or the error message.
   const Patience = 60_000_000_000'i64       # a run that waits for something outside of the program
-  discard cSeek(0'i32, 0, 0'i32)
+  discard hostSeek(0'i32, 0, 0'i32)
   c = default(Capture)
   s.notes.count = 0
   result = startCapture(c)

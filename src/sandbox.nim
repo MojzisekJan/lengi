@@ -15,6 +15,12 @@ proc isHidden(path: string): bool =
   for folder in Hidden:
     if path.startsWith(folder & "/"): return true
 
+proc placeOf*(file: string): string =
+  ## What must stay visible for a program: its folder, or only the file if the folder is one of the hidden ones.
+  result = parentDir(file)
+  for folder in Hidden:
+    if result == folder: return file
+
 proc add(list: var seq[string]; more: openArray[string]) =
   for s in more: list.add s
 

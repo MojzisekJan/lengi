@@ -55,15 +55,14 @@ proc addThread*(o: var LockGraph; parent: int) =
   ## The new thread has the next number.
   let child = o.clocks.len
   var c = o.clocks[parent]
-  while c.len <= child: c.add 0'u32
+  c.grow child + 1, 0'u32
   c[child] = 1'u32
   o.clocks.add c
   o.clocks[parent][parent] += 1'u32
   o.held.add newSeq[HeldLock](0)
 
 proc joined*(o: var LockGraph; me, other: int; alone: bool) =
-  let c = o.clocks[other]
-  join o.clocks[me], c
+  join o.clocks[me], o.clocks[other]
   o.clocks[other] = @[]        # each clock is as long as the number of threads before it
   if alone:
     o.groups = @[]
@@ -78,15 +77,12 @@ proc isPartOfLock(o: LockGraph; address: uint64): bool =
 proc release*(o: var LockGraph; me: int; address: uint64) =
   ## The running thread writes an atomic variable or wakes another one.
   if isPartOfLock(o, address): return
-  var c = o.released.getOrDefault(address, newSeq[uint32](0))
-  join c, o.clocks[me]
-  o.released[address] = c
+  join o.released.mgetOrPut(address, @[]), o.clocks[me]
   o.clocks[me][me] += 1'u32
 
 proc acquire*(o: var LockGraph; me: int; address: uint64) =
   if isPartOfLock(o, address) or not o.released.hasKey(address): return
-  let c = o.released.getOrDefault(address, newSeq[uint32](0))
-  join o.clocks[me], c
+  join o.clocks[me], o.released.getOrQuit(address)
 
 proc forget*(o: var LockGraph; address: uint64) =
   ## The 8 bytes there are gone, and no other variable gets their address.
@@ -127,13 +123,12 @@ proc sameRequest(a, b: Request): bool =
 proc add(g: var Group; r: Request) =
   ## Of equal ones the newest is enough.
   let lock = r.wanted.lock.address
-  var places = g.wanted.getOrDefault(lock, newSeq[int](0))
-  for i in places:
+  let places = addr g.wanted.mgetOrPut(lock, @[])
+  for i in places[]:
     if sameRequest(g.requests[i], r):
       g.requests[i] = r
       return
-  places.add g.requests.len
-  g.wanted[lock] = places
+  places[].add g.requests.len
   g.requests.add r
 
 proc remember(o: var LockGraph; r: Request) =
@@ -195,7 +190,7 @@ proc giveOther*(o: var LockGraph; address: uint64; waiting: seq[int]): bool =
   for thread in waiting:
     if drop(o, thread, address): return true
 
-proc locksOf*(o: LockGraph; thread: int): seq[HeldLock] = o.held[thread]
+proc locksOf*(o: LockGraph; thread: int): lent seq[HeldLock] = o.held[thread]
 
 proc destroyed*(o: var LockGraph; address: uint64) =
   ## Another lock may get this address.

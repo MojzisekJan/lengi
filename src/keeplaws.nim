@@ -113,9 +113,11 @@ proc keepLaws*(folder: string; old: var seq[OldFile]): string =
       eachLaw s, moduleOf(file), modules, at, name, found:
         let changed = if found.named: keepHook(s, at, name) else: ""
         if changed.len > 0:
-          s = s.substr(0, at - 1) & changed & s.substr(at + changed.len)
+          overwrite s, at, changed
           some = true
       if some:
-        writeFile file, s
+        rewriteOrRaise file, s
         old.add OldFile(name: file, content: before)
-  except: result = "cannot change the files of the compiler in " & folder
+  except:
+    discard restore(old)
+    result = "cannot change the files of the compiler in " & folder

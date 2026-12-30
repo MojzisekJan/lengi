@@ -6,7 +6,7 @@
 
 import std / [tables, strutils, algorithm]
 import "../compiler/src/lib" / nifcore
-import platform, values, memory, modules, layout, code, cnames, cfiles
+import platform, values, memory, modules, layout, code, cnames, cfiles, cextras
 
 proc voidTy*(): Ty = Ty(kind: TVoid, size: 0'i64, align: 1'i32, cur: default(Cursor))
 proc badTy*(): Ty = Ty(kind: TBad, size: 0'i64, align: 1'i32, cur: default(Cursor))
@@ -122,17 +122,15 @@ proc libraryName(cname: string; sig: Sig): string =
     result = if sig.params[0].size == 4: "__fpclassifyf" else: "__fpclassify"
 
 proc newProc*(s: SymId; name: string; decl: Cursor; sig: Sig): Proc =
-  Proc(sym: s, name: name, kind: LengProc, fn: -1'i32, sig: sig, decl: decl, ready: false, code: @[], lines: @[],
-       positions: @[], spots: @[], inlinedCalls: @[], aggParams: @[], borrowed: @[], slotLo: 0'i32, slotHi: 0'i32,
-       tempLo: 0'i32, tempHi: 0'i32, nregs: 0'i32, clearLo: 0'i32, clearHi: 0'i32, address: nilPointer(),
-       anySig: false, noAlloc: false, calleeAt: 0'i32)
+  Proc(sym: s, name: name, kind: LengProc, fn: -1'i32, sig: sig, decl: decl, address: nilPointer())
 
 proc definition*(m: Machine; s: SymId): SymId =
   ## The symbol behind an `importc` that another module of the program exports, else `s`.
   result = s
   let cname = importName(m.prog, s)
   if cname.len > 0:
-    let e = findExport(m.prog, cname)
+    var e = findExport(m.prog, cname)
+    if e == NoSymId and cname in ExtraVariables: e = ownFunction(m.prog, cname)
     if e != NoSymId and importName(m.prog, e).len == 0: result = e
 
 proc procId*(m: Machine; s: SymId): int32 =
@@ -157,6 +155,12 @@ proc procId*(m: Machine; s: SymId): int32 =
       let inlined = headerFunction(m.prog, cname, strVal(sub(header), m.prog.pool))
       if inlined != NoSymId:
         result = procId(m, inlined)
+        m.procIds[s] = result
+        return
+    if p.fn < 0'i32:
+      let own = ownFunction(m.prog, cname)
+      if own != NoSymId:
+        result = procId(m, own)
         m.procIds[s] = result
         return
   else:
@@ -259,11 +263,13 @@ proc newGlobal*(m: Machine; s: SymId): GlobalVar =
   if result.ty.kind == TBad: return
   let size = storageSize(m.layout, t, d.value)
   let isConst = node.stmtKind == ConstS
-  let name = symName(m.prog, s)
+  let own = symName(m.prog, s)
+  # the compiler's name for the constant that holds a long string literal
+  let name = if isConst and own == "strlit": "string literal with header" else: own
   var pos = posOf(m.prog, node)
   if isMadeByNim(pos.file): pos = noPos()      # Nim 2 writes no line of the source for the declaration of a global
-  result.address = allocate(m.mem, size, declAlign(m.layout, d.pragmas, t), (if isConst: ConstData else: Global),
-                            newSite(m.mem, name, pos))
+  result.address = allocateVariable(m.mem, size, declAlign(m.layout, d.pragmas, t), (if isConst: ConstData else: Global),
+                                    newSite(m.mem, name, pos))
   if size > 0: discard fillBytes(m.mem, result.address, size, 0'u8)
   if not isConst and isTracked(m, name, node): track m.mem, result.address
 
@@ -307,4 +313,5 @@ proc cConstant*(name: string): int64 =
   of "FP_NORMAL": result = int64(FpNormal)
   else: result = -1'i64
 
-proc isKnownConstant*(name: string): bool {.nimcall.} = name == "environ" or streamIndex(name) >= 0 or cConstant(name) >= 0'i64
+proc isKnownConstant*(name: string): bool {.nimcall.} =
+  name == "environ" or name in ExtraVariables or streamIndex(name) >= 0 or cConstant(name) >= 0'i64

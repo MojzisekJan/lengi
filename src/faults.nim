@@ -57,17 +57,6 @@ type
     unnoted*: int
     steps*: int64
 
-proc hostMmap(address: nil pointer; size: uint; prot, flags, fd: int32; offset: int): nil pointer {.
-  importc: "mmap", header: "<sys/mman.h>".}
-
-proc sharedMemory*(size: int): nil pointer =
-  ## Zeros that the processes made later share, or nil.
-  const
-    ReadWrite = 3'i32
-    SharedPages = int32(MapAnonymous or 1)
-  result = hostMmap(nil, uint(size), ReadWrite, SharedPages, -1'i32, 0)
-  if cast[int](result) == -1: result = nil
-
 proc noCounter(): Counter = Counter(seen: 0, failAt: 0, andLater: false, failed: 0, site: 0'i32, what: 0'i32)
 
 proc noFaults*(): Faults =
@@ -146,11 +135,3 @@ proc plan*(f: Faults; kinds: set[FaultKind]; limit: int): Plan =
     for x in list:
       if chosen.len < limit: chosen.add x
   for x in chosen: result.trials.add Trial(kind: FaultKind(x div KindBit), at: x mod KindBit, andLater: false)
-
-proc clearPlaces*(f: Faults) =
-  let s = f.shared
-  if s == nil: return
-  s.seen = [0'i64, 0'i64]
-  s.unnoted = 0'i64
-  s.steps = 0'i64
-  for i in 0 ..< Slots: s.slots[i].key = 0'u64

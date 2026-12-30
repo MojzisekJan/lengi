@@ -6,6 +6,7 @@
 
 import std / [tables, strutils]
 import "../compiler/src/lib" / nifcore
+import "../compiler/src/models" / tags
 import ctokens, cunit, cnodes, crecords, cparse, modules
 
 type
@@ -24,8 +25,8 @@ proc newOut(p: Program; u: CUnit): Out =
   Out(p: p, u: u, b: createTokenBuf(256, p.pool, p.tags), homes: @[], early: @[], firstAt: @[], nextAt: @[],
       firstCase: @[], nextCase: @[], breaks: @[], continues: @[], rest: NoSymId)
 
-proc open(o: var Out; tag: string; token = -1) =
-  o.b.openTag o.p.tags.registerTag(tag)
+proc open(o: var Out; tag: TagEnum; token = -1) =
+  o.b.openTag cast[TagId](uint32(ord(tag)))
   if token >= 0:
     let t = o.u.w.tokens[token]
     while o.u.fileIds.len < o.u.w.files.len: o.u.fileIds.add NoFile
@@ -62,19 +63,19 @@ proc isEnv(u: CUnit; t: CType; i: int): bool =
 proc writeParams(o: var Out; typ: TypeId; names: seq[SymId]) =
   ## `names` are those of the definition, or none. Then only the environment of a closure in Nim 2 keeps its name.
   let t = addr o.u.types[int(typ)]      # `writeType` makes no types, so it stays there
-  o.open "params"
+  o.open ParamsTagId
   for i in 0 ..< t.params.len:
-    o.open "param"
+    o.open ParamTagId
     o.b.addSymDef(if i < names.len: names[i]
                    else: newSym(o.u, (if isEnv(o.u, t[], i): EnvName else: "p"), isLocal = true))
     o.dot
     o.writeType t.params[i]
     o.close
   if t.isVariadic or not t.hasPrototype:
-    o.open "param"
+    o.open ParamTagId
     o.b.addSymDef(if o.rest != NoSymId: o.rest else: newSym(o.u, "rest", isLocal = true))
     o.dot
-    o.open "varargs"
+    o.open VarargsTagId
     o.close
     o.close
   o.close
@@ -85,31 +86,31 @@ proc writeType(o: var Out; typ: TypeId) =
   let t = addr u.types[int(u.plain(typ))]      # as in `writeParams`. A copy would have all its fields
   case t.kind
   of VoidC:
-    o.open "void"
+    o.open VoidTagId
     o.close
   of BoolC:
-    o.open "bool"
+    o.open BoolTagId
     o.close
   of IntC, FloatC:
-    o.open(if t.kind == FloatC: "f" elif t.signed: "i" else: "u")
+    o.open(if t.kind == FloatC: FTagId elif t.signed: ITagId else: UTagId)
     o.b.addIntLit int64(t.size * 8)
     o.close
   of PointerC:
     if u.kindOf(t.elem) == FunctionC: o.writeType t.elem
     else:
-      o.open "ptr"
+      o.open PtrTagId
       var elem = t.elem
       while u.isVariableArray(elem): elem = u.elemOf(elem)
       if u.kindOf(elem) == RecordC and not u.isCompleteType(elem): o.writeType cunit.VoidT else: o.writeType elem
       o.close
   of FunctionC:
-    o.open "proctype"
+    o.open ProctypeTagId
     o.dot
     o.writeParams u.plain(typ), @[]
     o.dot
     o.close
   of ArrayC:
-    o.open(if t.count >= 0: "array" else: "flexarray")
+    o.open(if t.count >= 0: ArrayTagId else: FlexarrayTagId)
     o.writeType t.elem
     if t.count >= 0: o.b.addIntLit int64(t.count)
     o.close
@@ -117,9 +118,9 @@ proc writeType(o: var Out; typ: TypeId) =
     declareRecord o, u.plain(typ)
     o.b.addSymUse t.sym
   of OddC:      # only the size counts
-    o.open "f"
+    o.open FTagId
     o.b.addIntLit 64'i64
-    o.open "importc"
+    o.open ImportcTagId
     o.b.addStrLit "long double"
     o.close
     o.close
@@ -131,13 +132,13 @@ proc declareRecord(o: Out; t: TypeId) =
   let rec = addr u.types[int(t)]
   var d = newOut(o.p, u)
   var placed = PlacedObject(size: rec.size, align: rec.align, fields: @[])
-  d.open "type"
+  d.open TypeTagId
   d.b.addSymDef rec.sym
   d.dot
-  d.open(if rec.isUnion: "union" else: "object")
+  d.open(if rec.isUnion: UnionTagId else: ObjectTagId)
   if not rec.isUnion: d.dot
   for f in rec.fields:
-    d.open "fld"
+    d.open FldTagId
     d.b.addSymDef f.sym
     d.dot
     d.writeType f.typ
@@ -156,7 +157,7 @@ proc declareName(o: Out; name: NameId)
 proc writeInit(o: var Out; n: NodeId; typ: TypeId)
 
 proc writeOdd(o: var Out; what: string; token: int) =
-  o.open "emit", token
+  o.open EmitTagId, token
   o.b.addStrLit CProblem & what
   o.close
 
@@ -164,21 +165,21 @@ proc writeNumber(o: var Out; v: int64; typ: TypeId) =
   let u = o.u
   case u.kindOf(typ)
   of BoolC:
-    o.open(if v != 0'i64: "true" else: "false")
+    o.open(if v != 0'i64: TrueTagId else: FalseTagId)
     o.close
   of PointerC:
     if v == 0'i64:
-      o.open "nil"
+      o.open NilTagId
       o.writeType typ
       o.close
     else:
-      o.open "cast"
+      o.open CastTagId
       o.writeType typ
       o.writeNumber v, UlongT
       o.close
   else:
     let signed = u.isSigned(typ)
-    o.open "suf"
+    o.open SufTagId
     if signed: o.b.addIntLit v else: o.b.addUIntLit cast[uint64](v)
     o.b.addStrLit (if signed: "i" else: "u") & $(u.sizeOf(typ) * 8)
     o.close
@@ -186,13 +187,13 @@ proc writeNumber(o: var Out; v: int64; typ: TypeId) =
 proc writeReal(o: var Out; v: float64; typ: TypeId) =
   let name = if o.u.sizeOf(typ) == 4: "f32" else: "f64"
   if v != v or v == Inf or v == -Inf:
-    o.open "cast"
+    o.open CastTagId
     o.writeType typ
-    o.open(if v != v: "nan" elif v > 0.0: "inf" else: "neginf")
+    o.open(if v != v: NanTagId elif v > 0.0: InfTagId else: NeginfTagId)
     o.close
     o.close
   else:
-    o.open "suf"
+    o.open SufTagId
     o.b.addFloatLit v
     o.b.addStrLit name
     o.close
@@ -216,29 +217,29 @@ proc wideText(o: Out; n: NodeId): NameId =
   result = u.hiddenGlobal(u.arrayOf(u.qualified(u.elemOf(x.typ), {ConstQ}), u.countOf(x.typ)), int(x.token))
   u.names[int(result)].initial = n
 
-proc writeTwo(o: var Out; tag: string; x: Node) =
+proc writeTwo(o: var Out; tag: TagEnum; x: Node) =
   o.open tag, int(x.token)
   o.writeType x.typ
   o.writeExpr x.a
   o.writeExpr x.b
   o.close
 
-proc operationTag(w: Word): string =
+proc operationTag(w: Word): TagEnum =
   case w
-  of Plus: "add"
-  of Minus: "sub"
-  of Star: "mul"
-  of Slash: "div"
-  of Percent: "mod"
-  of ShlW: "shl"
-  of ShrW: "shr"
-  of Amp: "bitand"
-  of Pipe: "bitor"
-  of Caret: "bitxor"
-  of EqEq: "eq"
-  of NotEq: "neq"
-  of Less, Greater: "lt"
-  else: "le"
+  of Plus: AddTagId
+  of Minus: SubTagId
+  of Star: MulTagId
+  of Slash: DivTagId
+  of Percent: ModTagId
+  of ShlW: ShlTagId
+  of ShrW: ShrTagId
+  of Amp: BitandTagId
+  of Pipe: BitorTagId
+  of Caret: BitxorTagId
+  of EqEq: EqTagId
+  of NotEq: NeqTagId
+  of Less, Greater: LtTagId
+  else: LeTagId
 
 proc isComparison(x: Node): bool = x.kind == BinaryN and Word(x.word) in Comparisons
 
@@ -259,19 +260,19 @@ proc writeCond(o: var Out; n: NodeId) =
   case x.kind
   of NumberN: o.writeNumber int64(ord(x.val != 0'i64)), cunit.BoolT
   of AndN, OrN:
-    o.open (if x.kind == AndN: "and" else: "or"), int(x.token)
+    o.open (if x.kind == AndN: AndTagId else: OrTagId), int(x.token)
     o.writeCond x.a
     o.writeCond x.b
     o.close
   of NotN:
-    o.open "not", int(x.token)
+    o.open NotTagId, int(x.token)
     o.writeCond x.a
     o.close
   of CastN:
     if u.kindOf(x.typ) == IntC and u.kindOf(u.typeOf(x.a)) == BoolC: o.writeCond x.a
     elif u.kindOf(x.typ) == BoolC: o.writeCond x.a
     else:
-      o.open "neq", int(x.token)
+      o.open NeqTagId, int(x.token)
       o.writeExpr n
       o.writeNumber 0'i64, x.typ
       o.close
@@ -279,7 +280,7 @@ proc writeCond(o: var Out; n: NodeId) =
     if isComparison(x): o.writeCompare x
     elif u.kindOf(x.typ) == BoolC: o.writeExpr n
     else:
-      o.open "neq", int(x.token)
+      o.open NeqTagId, int(x.token)
       o.writeExpr n
       if u.kindOf(x.typ) == FloatC: o.writeReal 0.0, x.typ else: o.writeNumber 0'i64, x.typ
       o.close
@@ -313,11 +314,11 @@ proc intrinsicSym(o: Out; name: string; x: Node): SymId =
   t.elem = x.typ
   t.params = types
   var d = newOut(o.p, u)
-  d.open "proc"
+  d.open ProcTagId
   d.b.addSymDef result
   d.writeParams newType(u, t), @[]
-  d.open "pragmas"
-  d.open "intrinsic"
+  d.open PragmasTagId
+  d.open IntrinsicTagId
   d.b.addStrLit name
   d.close
   d.close
@@ -327,7 +328,7 @@ proc intrinsicSym(o: Out; name: string; x: Node): SymId =
 
 proc writeIntrinsic(o: var Out; name: string; x: Node) =
   let s = intrinsicSym(o, name, x)
-  o.open "instr", int(x.token)
+  o.open InstrTagId, int(x.token)
   o.b.addSymUse s
   o.writeArguments x.b
   o.close
@@ -337,12 +338,12 @@ proc writeAddress(o: var Out; x: Node) =
   let place = u.nodes[int(x.a)]
   if place.kind == NameN and u.names[int(place.val)].kind == FunctionName: o.writeName int32(place.val)
   elif place.kind in {TextN, WideTextN} or not u.isPlace(x.a):     # what is no place is an array in a value
-    o.open "cast", int(x.token)
+    o.open CastTagId, int(x.token)
     o.writeType x.typ
     o.writeExpr x.a
     o.close
   else:
-    o.open "addr", int(x.token)
+    o.open AddrTagId, int(x.token)
     o.writeExpr x.a
     o.close
 
@@ -359,7 +360,7 @@ proc writePointer(o: var Out; n: NodeId) =
   ## A pointer from a call gets the type that it has in this file. In the file of the function the struct can be unknown.
   let x = o.u.nodes[int(n)]
   if x.kind == CallN:
-    o.open "cast", int(x.token)
+    o.open CastTagId, int(x.token)
     o.writeType x.typ
     o.writeExpr n
     o.close
@@ -367,16 +368,16 @@ proc writePointer(o: var Out; n: NodeId) =
 
 proc writeIndex(o: var Out; x: Node) =
   let isOpen = isOpenEnded(o.u, x.a)
-  o.open (if isOpen: "pat" else: "at"), int(x.token)
+  o.open (if isOpen: PatTagId else: AtTagId), int(x.token)
   if isOpen:
-    o.open "cast"
+    o.open CastTagId
     o.writeType o.u.pointerTo(o.u.elemOf(o.u.typeOf(x.a)))
     o.writeExpr x.a
     o.close
   elif o.u.kindOf(o.u.typeOf(x.a)) == VectorC:
     let typ = o.u.typeOf(x.a)
     declareRecord o, o.u.plain(typ)
-    o.open "dot", int(x.token)
+    o.open DotTagId, int(x.token)
     o.writeExpr x.a
     o.b.addSymUse o.u.fieldAt(typ, 0).sym
     o.b.addIntLit 0'i64
@@ -398,9 +399,9 @@ proc writeLoose(o: var Out; x: Node) =
     u.placeFields rec, @[RawField(word: 0'i32, typ: t, width: -1, align: u.alignOf(t), packed: true)], true, 0, 0
     u.looseTypes[t] = rec
   declareRecord o, rec
-  o.open "dot", int(x.token)
-  o.open "deref", int(x.token)
-  o.open "cast", int(x.token)
+  o.open DotTagId, int(x.token)
+  o.open DerefTagId, int(x.token)
+  o.open CastTagId, int(x.token)
   o.writeType u.pointerTo(rec)
   o.writeExpr x.a
   o.close
@@ -422,23 +423,23 @@ proc writeExpr(o: var Out; n: NodeId) =
   of SizeN: o.b.addSymUse u.names[int(u.names[int(u.nodes[int(x.a)].val)].value)].sym
   of BinaryN:
     if isComparison(x):
-      o.open "cast", token
+      o.open CastTagId, token
       o.writeType x.typ
       o.writeCompare x
       o.close
     else: o.writeTwo operationTag(Word(x.word)), x
   of AndN, OrN, NotN:
-    o.open "cast", token
+    o.open CastTagId, token
     o.writeType x.typ
     o.writeCond n
     o.close
   of NegN, ComplementN:
-    o.open (if x.kind == NegN: "neg" else: "bitnot"), token
+    o.open (if x.kind == NegN: NegTagId else: BitnotTagId), token
     o.writeType x.typ
     o.writeExpr x.a
     o.close
   of CastN, DecayN:
-    o.open "cast", token
+    o.open CastTagId, token
     o.writeType x.typ
     o.writeExpr x.a
     o.close
@@ -446,20 +447,20 @@ proc writeExpr(o: var Out; n: NodeId) =
   of DerefN:
     if u.isScalarType(x.typ) and u.alignOf(x.typ) < u.sizeOf(x.typ) or u.hasLowerAlign(x.typ): o.writeLoose x
     else:
-      o.open "deref", token
+      o.open DerefTagId, token
       o.writePointer x.a
       o.close
   of IndexN: o.writeIndex x
   of MemberN:
     let rec = u.typeOf(x.a)
     declareRecord o, u.plain(rec)
-    o.open "dot", token
+    o.open DotTagId, token
     o.writeExpr x.a
     o.b.addSymUse u.fieldAt(rec, int(x.val)).sym
     o.b.addIntLit 0'i64
     o.close
   of CallN:
-    o.open "call", token
+    o.open CallTagId, token
     o.writeExpr x.a
     o.writeArguments x.b
     o.close
@@ -475,7 +476,7 @@ proc writeZero(o: var Out; typ: TypeId) =
   let u = o.u
   case u.kindOf(typ)
   of ArrayC, VectorC, RecordC:
-    o.open(if u.kindOf(typ) == ArrayC: "aconstr" else: "oconstr")
+    o.open(if u.kindOf(typ) == ArrayC: AconstrTagId else: OconstrTagId)
     o.writeType typ
     o.close
   of FloatC: o.writeReal 0.0, typ
@@ -489,11 +490,41 @@ proc writeTextValue(o: var Out; n: NodeId; typ: TypeId) =
   if x.kind == TextN: o.b.addStrLit u.texts[int(x.val)]
   else:
     let elem = u.elemOf(typ)
-    o.open "aconstr", int(x.token)
+    o.open AconstrTagId, int(x.token)
     o.writeType typ
     for i in 0 ..< min(u.countOf(typ), u.countOf(x.typ)):
       o.writeNumber u.wrapped(wideElement(u, n, i, u.sizeOf(elem)), elem), elem
     o.close
+
+proc numbersOf(u: CUnit; n: NodeId; typ: TypeId): string =
+  ## The bytes of an array of integers, if it is a long list of constants with few gaps, else "".
+  const Least = 32
+  result = ""
+  if u.nodeKind(n) != RecordN or u.kindOf(typ) != ArrayC or u.countOf(typ) < Least: return
+  let elem = u.elemOf(typ)
+  if u.kindOf(elem) != IntC: return
+  var count = 0'i64
+  var slot = u.nodes[int(n)].a
+  while slot != 0'i32:
+    let x = addr u.nodes[int(slot)]
+    inc count
+    if not u.isNumber(x.a) or x.val > 2'i64 * count + int64(Least): return
+    slot = x.next
+  if count < int64(Least): return
+  let size = u.sizeOf(elem)
+  slot = u.nodes[int(n)].a
+  while slot != 0'i32:
+    let x = addr u.nodes[int(slot)]
+    let v = u.nodes[int(x.a)].val
+    while result.len < int(x.val) * size: result.add '\0'
+    for k in 0 ..< size: result.add char((v shr int64(8 * k)) and 0xff'i64)
+    slot = x.next
+
+proc writeValue(o: var Out; n: NodeId; typ: TypeId) =
+  ## The value of a global variable, a field or an element. A text gives all bytes of an array in one step.
+  let bytes = o.u.numbersOf(n, typ)
+  if bytes.len > 0: o.b.addStrLit bytes
+  else: o.writeInit n, typ
 
 proc writeRecord(o: var Out; n: NodeId) =
   let u = o.u
@@ -501,11 +532,11 @@ proc writeRecord(o: var Out; n: NodeId) =
   let isRecord = u.kindOf(typ) == RecordC
   let isVector = u.kindOf(typ) == VectorC
   if isVector:
-    o.open "oconstr", int(u.nodes[int(n)].token)
+    o.open OconstrTagId, int(u.nodes[int(n)].token)
     o.writeType typ
-    o.open "kv"
+    o.open KvTagId
     o.b.addSymUse u.fieldAt(typ, 0).sym
-  o.open (if isRecord: "oconstr" else: "aconstr"), int(u.nodes[int(n)].token)
+  o.open (if isRecord: OconstrTagId else: AconstrTagId), int(u.nodes[int(n)].token)
   o.writeType(if isVector: u.fieldAt(typ, 0).typ else: typ)
   var slot = u.nodes[int(n)].a
   var at = 0'i64
@@ -513,14 +544,14 @@ proc writeRecord(o: var Out; n: NodeId) =
     let x = u.nodes[int(slot)]
     if isRecord:
       let f = u.fieldAt(typ, int(x.val))
-      o.open "kv"
+      o.open KvTagId
       o.b.addSymUse f.sym
-      o.writeInit x.a, f.typ
+      o.writeValue x.a, f.typ
       o.close
     else:
       if at < x.val and u.countOf(typ) >= 0:
         # so many elements are zero, `buildArray` in expressions.nim reads this
-        o.open "kv"
+        o.open KvTagId
         o.b.addIntLit x.val - at
         o.dot
         o.close
@@ -528,7 +559,7 @@ proc writeRecord(o: var Out; n: NodeId) =
       while at < x.val:
         o.writeZero u.elemOf(typ)
         inc at
-      o.writeInit x.a, u.elemOf(typ)
+      o.writeValue x.a, u.elemOf(typ)
       inc at
     slot = x.next
   o.close
@@ -549,7 +580,7 @@ proc isConst(u: CUnit; typ: TypeId): bool =
   result = u.hasQualifier(typ, ConstQ) and not u.hasQualifier(typ, VolatileQ)
   if u.kindOf(typ) == ArrayC: result = result or u.isConst(u.elemOf(typ))
 
-proc writeText(o: var Out; pragma, s: string) =
+proc writeText(o: var Out; pragma: TagEnum; s: string) =
   o.open pragma
   o.b.addStrLit s
   o.close
@@ -565,7 +596,7 @@ proc writeAlign(o: var Out; x: CName) =
   while u.kindOf(t) == ArrayC: t = u.elemOf(t)
   let align = max(x.value, int64(u.alignOf(x.typ)))
   if align > int64(u.alignOf(u.plain(t))):
-    o.open "align"
+    o.open AlignTagId
     o.b.addIntLit align
     o.close
 
@@ -575,11 +606,11 @@ proc declareVariable(o: Out; name: NameId) =
   var d = newOut(o.p, u)
   let isImport = not x.isDefined
   let constant = isConst(u, x.typ) and not x.isThread and not isImport
-  d.open (if x.isThread: "tvar" elif constant: "const" else: "gvar"), int(x.token)
+  d.open (if x.isThread: TvarTagId elif constant: ConstTagId else: GvarTagId), int(x.token)
   d.b.addSymDef x.sym
-  d.open "pragmas"
-  if isImport: d.writeText "importc", x.cname
-  elif not x.isStatic: d.writeText "exportc", x.cname
+  d.open PragmasTagId
+  if isImport: d.writeText ImportcTagId, x.cname
+  elif not x.isStatic: d.writeText ExportcTagId, x.cname
   d.writeAlign x
   d.close
   var typ = x.typ
@@ -587,19 +618,19 @@ proc declareVariable(o: Out; name: NameId) =
   d.writeType typ
   if x.initial == 0'i32 or isImport: d.dot
   elif u.nodes[int(x.initial)].emits: d.writeOdd "this initial value", int(x.token)
-  else: d.writeInit x.initial, typ
+  else: d.writeValue x.initial, typ
   d.close
   d.addDecl x.sym, (if isImport or (x.isStatic and not u.isShared): "" else: x.cname)
 
 proc writeHead(o: var Out; name: NameId; params: seq[SymId]) =
   ## `(proc` up to its pragmas.
   let x = o.u.names[int(name)]
-  o.open "proc", int(x.token)
+  o.open ProcTagId, int(x.token)
   o.b.addSymDef x.sym
   o.writeParams o.u.plain(x.typ), params
-  o.open "pragmas"
-  if not x.isDefined: o.writeText "importc", x.cname
-  elif not x.isStatic: o.writeText "exportc", x.cname
+  o.open PragmasTagId
+  if not x.isDefined: o.writeText ImportcTagId, x.cname
+  elif not x.isStatic: o.writeText ExportcTagId, x.cname
   o.close
 
 proc declareFunction(o: Out; name: NameId) =
@@ -645,11 +676,11 @@ proc hidden(u: CUnit; typ: TypeId; token: int): NodeId =
 
 proc declareLocal(o: var Out; name: NameId; value: NodeId) =
   let x = o.u.names[int(name)]
-  o.open "var", int(x.token)
+  o.open VarTagId, int(x.token)
   o.b.addSymDef x.sym
   if o.u.isVariableArray(x.typ): o.dot
   else:
-    o.open "pragmas"
+    o.open PragmasTagId
     o.writeAlign x
     o.close
   o.writeType x.typ
@@ -684,7 +715,7 @@ proc fixPlace(o: var Out; n: NodeId): NodeId =
   else: result = n
 
 proc openAssign(o: var Out; place: NodeId; token: int) =
-  o.open "asgn", token
+  o.open AsgnTagId, token
   o.writeExpr place
 
 proc assign(o: var Out; place, value: NodeId; token: int) =
@@ -736,13 +767,13 @@ proc update(o: var Out; n: NodeId; needsValue: bool): NodeId =
 
 proc openChoice(o: var Out; cond: NodeId; token: int) =
   ## `(ite cond`, two blocks have to follow.
-  o.open "ite", token
+  o.open IteTagId, token
   o.writeCond cond
-  o.open "stmts"
+  o.open StmtsTagId
 
 proc otherwise(o: var Out) =
   o.close
-  o.open "stmts"
+  o.open StmtsTagId
 
 proc closeChoice(o: var Out) =
   o.close
@@ -878,16 +909,16 @@ proc overflow(o: var Out; n: NodeId): NodeId =
   let typ = u.plain(u.typeOf(a))
   let value = hidden(u, typ, token)
   o.declareLocal int32(u.nodes[int(value)].val), 0'i32
-  o.open "keepovf", token
+  o.open KeepovfTagId, token
   o.writeTwo operationTag(Word(x.word)), u.nodes[int(u.add(BinaryN, typ, token, a, b))]
   o.writeExpr value
   o.close
   result = hidden(u, cunit.BoolT, token)
-  o.open "var", token
+  o.open VarTagId, token
   o.b.addSymDef u.names[int(u.nodes[int(result)].val)].sym
   o.dot
   o.writeType cunit.BoolT
-  o.open "ovf"
+  o.open OvfTagId
   o.close
   o.close
   o.assign u.deref(place, token), value, token
@@ -913,7 +944,7 @@ proc atomicValue(o: var Out; n: NodeId; needsValue: bool): NodeId =
   else: result = o.hold(u.convert(u.binary(Word(x.word), old, value, token), x.typ, token))
 
 proc writeUnreachable(o: var Out; token: int) =
-  o.open "emit", token
+  o.open EmitTagId, token
   o.b.addStrLit CUnreachable
   o.close
 
@@ -1023,12 +1054,12 @@ proc exec(o: var Out; n: NodeId) =
 # Statements
 
 proc writeLabel(o: var Out; s: SymId; token: int) =
-  o.open "lab", token
+  o.open LabTagId, token
   o.b.addSymDef s
   o.close
 
 proc jump(o: var Out; s: SymId; token: int) =
-  o.open "jmp", token
+  o.open JmpTagId, token
   o.b.addSymUse s
   o.close
 
@@ -1082,7 +1113,7 @@ proc linkCases(o: var Out) =
 
 proc openScope(o: var Out; scope: int32; token: int) =
   let u = o.u
-  o.open "scope", token
+  o.open ScopeTagId, token
   var i = int(o.firstAt[int(scope)])
   while i >= 0:
     for k in 0 ..< u.blocks[i].hoisted.len: o.declareLocal u.blocks[i].hoisted[k], 0'i32
@@ -1102,10 +1133,10 @@ proc variableArray(o: var Out; n: NodeId) =
   o.declareLocal size, o.simplify(u.sizeNode(x.typ, token))
   var elem = u.elemOf(x.typ)
   while u.isVariableArray(elem): elem = u.elemOf(elem)
-  o.open "var", token
+  o.open VarTagId, token
   o.b.addSymDef u.names[int(name)].sym
   o.dot
-  o.open "flexarray"
+  o.open FlexarrayTagId
   o.writeType elem
   o.close
   o.b.addSymUse u.names[int(size)].sym
@@ -1130,20 +1161,20 @@ proc pointerJump(o: var Out; n: NodeId) =
   let x = u.nodes[int(n)]
   let token = int(x.token)
   let value = u.convert(o.simplify(x.a), UlongT, token)
-  o.open "case", token
+  o.open CaseTagId, token
   o.writeExpr value
   for i in 0 ..< u.pointed.len:
     let label = u.pointed[i]
-    o.open "of"
-    o.open "ranges"
+    o.open OfTagId
+    o.open RangesTagId
     o.writeNumber int64(label) + 1'i64, UlongT
     o.close
-    o.open "stmts"
+    o.open StmtsTagId
     o.jump u.labels[int(label)].sym, token
     o.close
     o.close
-  o.open "else"
-  o.open "stmts"
+  o.open ElseTagId
+  o.open StmtsTagId
   o.writeOdd "a goto to an address that is no label of the function", token
   o.close
   o.close
@@ -1177,7 +1208,7 @@ proc writeBlock(o: var Out; n: NodeId) =
 proc leaveUnless(o: var Out; cond: NodeId; token: int) =
   ## The test of a loop.
   let c = o.simplify(cond)
-  o.open "ite", token
+  o.open IteTagId, token
   o.writeCond c
   o.dot
   o.jump o.breaks[o.breaks.len - 1], token
@@ -1191,9 +1222,9 @@ proc loop(o: var Out; body, cond, step: NodeId; testsFirst: bool; token: int) =
   o.breaks.add past
   o.continues.add next
   let isWhile = testsFirst and cond != 0'i32 and not u.nodes[int(cond)].emits
-  o.open (if isWhile: "while" else: "loop"), token
+  o.open (if isWhile: WhileTagId else: LoopTagId), token
   if isWhile: o.writeCond cond
-  o.open "stmts"
+  o.open StmtsTagId
   if testsFirst and not isWhile and cond != 0'i32: o.leaveUnless cond, token
   o.writeBlock body
   o.writeLabel next, token
@@ -1213,7 +1244,7 @@ proc switch(o: var Out; n: NodeId) =
   let typ = u.typeOf(x.a)
   let value = o.simplify(x.a)
   o.breaks.add past
-  o.open "case", token
+  o.open CaseTagId, token
   o.writeExpr value
   var other = past
   var i = int(o.firstCase[int(x.val)])
@@ -1222,21 +1253,21 @@ proc switch(o: var Out; n: NodeId) =
     let target = u.labels[int(c.label)].sym
     if c.isDefault: other = target
     else:
-      o.open "of"
-      o.open "ranges"
-      if c.lo != c.hi: o.open "range"
+      o.open OfTagId
+      o.open RangesTagId
+      if c.lo != c.hi: o.open RangeTagId
       o.writeNumber c.lo, typ
       if c.lo != c.hi:
         o.writeNumber c.hi, typ
         o.close
       o.close
-      o.open "stmts"
+      o.open StmtsTagId
       o.jump target, token
       o.close
       o.close
     i = int(o.nextCase[i])
-  o.open "else"
-  o.open "stmts"
+  o.open ElseTagId
+  o.open StmtsTagId
   o.jump other, token
   o.close
   o.close
@@ -1255,7 +1286,7 @@ proc statement(o: var Out; n: NodeId; scope: int32) =
   of VarS: o.variable n, scope
   of IfS:
     let cond = o.simplify(x.a)
-    o.open "ite", token
+    o.open IteTagId, token
     o.writeCond cond
     o.writeBlock x.b
     if x.c != 0'i32: o.writeBlock x.c else: o.dot
@@ -1277,13 +1308,13 @@ proc statement(o: var Out; n: NodeId; scope: int32) =
     if x.a == 0'i32 or u.kindOf(u.typeOf(x.a)) == VoidC:
       if x.a != 0'i32: o.exec x.a
       o.freeBlocks token
-      o.open "ret", token
+      o.open RetTagId, token
       o.dot
     else:
       var v = o.simplify(x.a)
       if u.allocas != 0'i32: v = o.hold(v)
       o.freeBlocks token
-      o.open "ret", token
+      o.open RetTagId, token
       o.writeExpr v
     o.close
   else: o.writeOdd "this statement", token
@@ -1296,18 +1327,18 @@ proc endOfFunction(o: var Out; name: NameId) =
   o.freeBlocks token
   if u.kindOf(typ) == VoidC: return
   if u.names[int(name)].cname == "main":
-    o.open "ret", token
+    o.open RetTagId, token
     o.writeNumber 0'i64, typ
   else:
     let v = hidden(u, typ, token)
     o.declareLocal int32(u.nodes[int(v)].val), 0'i32
-    o.open "ret", token
+    o.open RetTagId, token
     o.writeExpr v
   o.close
 
 proc problemBody(o: var Out) =
   let u = o.u
-  o.open "stmts", u.problemToken
+  o.open StmtsTagId, u.problemToken
   o.writeOdd u.problem, u.problemToken
   o.close
   u.problem = ""
@@ -1325,7 +1356,7 @@ proc translate*(p: Program; u: CUnit; name: NameId): Cursor =
   else:
     o.findHomes
     o.linkCases
-    o.open "stmts", int(u.names[int(name)].token)
+    o.open StmtsTagId, int(u.names[int(name)].token)
     if u.allocas != 0'i32: o.declareLocal u.allocas, u.numberNode(0'i64, VoidPtrT, u.problemToken)
     o.writeBlock body
     o.endOfFunction name

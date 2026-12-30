@@ -3,6 +3,7 @@
 ## `build.sh`.
 
 import std / [syncio, os, envvars, strutils]
+import "../../src/keephooks"
 
 const Folder = "nimcache/tcache"
 
@@ -91,6 +92,28 @@ for name in ["one.txt", "two.txt"]:
   if got != "1\n":
     inc errors
     stderr.write "tcache: two starts at the same time: got\n" & got & "\n"
+
+# lengi cannot change one of two files of the compiler: neither may stay changed, and the next start works.
+save "first.nim", "proc one*(x: var int) = x = x + 1\n"
+save "second.nim", "proc two*(x: var int) = x = x + 2\n"
+for module in ["first", "second"]:
+  save "both.nim", "import std/syncio\nimport first, second\nvar n = 0\none n\ntwo n\necho n\n"
+  save "locking", "#!/bin/sh\n" & quoteShell(getEnv("NIMONY", "../../compiler/bin/nimony")) & """ "$@" || exit 1
+cd nimcache/lengi/both-*-exclusive && mkdir -p saved && cp *.s.nif saved && chmod a-w $(grep -l 'proc :""" &
+    (if module == "first": "one" else: "two") & ".' *.s.nif)\n"
+  let differ = execShellCmd("cd " & Folder & """ && rm -rf nimcache/lengi/both-* && chmod +x locking &&
+    ! ../../bin/lengi --nimony:./locking --exclusive both.nim > out.txt 2>&1 && grep -q "cannot change the files" out.txt &&
+    cd nimcache/lengi/both-*-exclusive && for f in *.s.nif; do cmp $f saved/$f || exit 1; done""")
+  if differ != 0:
+    inc errors
+    stderr.write "tcache: a file stays changed when that of " & module & " cannot be changed\n"
+  check "the start after that", "--exclusive", "both.nim", "0 3"
+
+when defined(linux):     # there is no /dev/full elsewhere
+  if execShellCmd("ln -s /dev/full " & Folder & "/full") != 0 or rewrite(Folder & "/full", "a") or
+      execShellCmd("test -L " & Folder & "/full") == 0:
+    inc errors
+    stderr.write "tcache: a file on a full disk is kept\n"
 
 echo "tcache: ", errors, " errors"
 if errors > 0: quit 1

@@ -1,4 +1,4 @@
-lengi: error: out-of-bounds: -1-byte read at offset 0 of heap block of 16 bytes
+lengi: error: out-of-bounds: 18446744073709551615-byte read (-1 as a signed number) at offset 0 of heap block of 16 bytes
   at tests/bad/send_huge.nim(10, 72) in main
   called from tests/bad/send_huge.nim(13, 1) in the top level of send_huge.nim
   allocated at tests/bad/send_huge.nim(9, 11)

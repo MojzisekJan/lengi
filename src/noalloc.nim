@@ -3,50 +3,32 @@
 ## `*.s.nif`, the checked source of the modules of the program.
 
 import std / [syncio, sets, dirs, paths, strutils]
-import keephooks
+import keephooks, varparams, hostfiles
 
-const
-  Routines = ["proc", "func", "method", "converter"]
-  Use = " noAlloc."        ## the pragma as an argument: `(pragma@2 noAlloc.0.module)`
+const Use = " noAlloc."        ## the pragma as an argument: `(pragma@2 noAlloc.0.module)`
 
-proc cOpen(path: cstring; flags: int32): int32 {.importc: "open", header: "<fcntl.h>".}
-proc cSeek(fd: int32; offset: int; whence: int32): int {.importc: "lseek", header: "<unistd.h>".}
-proc cPread(fd: int32; p: pointer; n, offset: int): int {.importc: "pread", header: "<unistd.h>".}
-proc cClose(fd: int32): int32 {.importc: "close", header: "<unistd.h>".}
 proc cFind(text, part: cstring): pointer {.importc: "strstr", header: "<string.h>".}
 
 proc wholeFile(name: string): string =
-  ## In one piece, or "". Every start of lengi reads these files, so it has to be cheap.
+  ## In one piece with a zero behind it, or "". Every start of lengi reads these files, so it has to be cheap.
   const AtEnd = 2'i32
   var path = name
-  let fd = cOpen(path.toCString, 0'i32)
+  let fd = hostOpen(path.toCString, 0'i32)
   if fd < 0'i32: return ""
-  let size = cSeek(fd, 0, AtEnd)
-  result = newString(max(size, 0))
-  if size > 0 and cPread(fd, cast[pointer](result.toCString), size, 0) != size: result = ""
-  discard cClose(fd)
-
-proc usesMark(text: var string): bool =
-  var part = Use
-  result = text.len > 0 and cFind(text.toCString, part.toCString) != nil
-
-proc hexValue(c: char): int =
-  case c
-  of '0'..'9': ord(c) - ord('0')
-  of 'A'..'F': ord(c) - ord('A') + 10
-  else: 0
-
-proc symbolAt(s: string; at: int): string =
-  ## Without the position behind it.
+  let size = hostSeek(fd, 0, AtEnd)
   result = ""
-  var i = at
-  while i < s.len and s[i] notin {'@', '~', ' ', '\n', '(', ')'}:
-    if s[i] == '\\' and i + 2 < s.len:
-      result.add chr((16 * hexValue(s[i+1]) + hexValue(s[i+2])) and 255)
-      i += 3
-    else:
-      result.add s[i]
-      inc i
+  if size > 0:
+    let p = beginStore(result, size + 1)
+    let isRead = p != nil and hostPread(fd, cast[pointer](p), size, 0) == size
+    if isRead: p[size] = '\0'
+    endStore result
+    if not isRead: result = ""
+  discard hostClose(fd)
+
+proc usesMark(text: string): bool =
+  ## Does not copy the text to add a zero.
+  var part = Use
+  result = text.len > 0 and cFind(cast[cstring](text.readRawData), part.toCString) != nil
 
 proc pragmasOf(s: string; name: int): int =
   ## `(proc :name export pattern typevars params type pragmas`
@@ -89,7 +71,7 @@ proc noAllocProcs*(folder: string): HashSet[string] =
     for kind, file in walkDir(path(folder)):
       let name = $file
       if kind == pcFile and name.endsWith(Ending):
-        var text = wholeFile(name)
+        let text = wholeFile(name)
         if usesMark(text):
           addMarked text, name.substr(name.rfind('/') + 1, name.len - Ending.len - 1), result
   except: discard

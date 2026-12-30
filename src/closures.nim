@@ -38,8 +38,7 @@ proc noEnv(): Env = Env(typ: default(Cursor), start: 0, owner: "")
 proc symOfConst(m: Machine; known: var EnvTypes; id: AllocId): SymId =
   if known.hasKey(int32(id)): return known.getOrDefault(int32(id), NoSymId)
   result = NoSymId
-  let globals = m.globals
-  for s, g in pairs(globals):
+  for s, g in pairs(uncheckedBorrow(m.globals)):
     if g.address.prov == id: result = s
   known[int32(id)] = result
 

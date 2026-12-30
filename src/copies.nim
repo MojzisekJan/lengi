@@ -9,58 +9,68 @@ import values
 type
   Copy = object
     id, source: AllocId    ## `source` is `NoAlloc` while it is not known
+    before, after: AllocId ## the other copies of the same source, a list
     site: int32
     filled: int            ## the copy has its contents up to here
 
   Copies* = object
     byId: Table[int32, Copy]
-    bySource: Table[int32, seq[AllocId]]
+    first: Table[int32, AllocId]     ## of the list, by source
 
 proc initCopies*(): Copies =
-  Copies(byId: initTable[int32, Copy](), bySource: initTable[int32, seq[AllocId]]())
-
-proc begin*(c: var Copies; id: AllocId; site: int32) =
-  c.byId[int32(id)] = Copy(id: id, source: NoAlloc, site: site, filled: 0)
+  Copies(byId: initTable[int32, Copy](), first: initTable[int32, AllocId]())
 
 proc isCopy*(c: Copies; id: AllocId): bool = c.byId.contains(int32(id))
 
-proc isInvolved*(c: Copies; id: AllocId): bool = c.isCopy(id) or c.bySource.contains(int32(id))
+proc isInvolved*(c: Copies; id: AllocId): bool = c.isCopy(id) or c.first.contains(int32(id))
+
+proc link(c: var Copies; before, after: AllocId; source: AllocId) =
+  ## Makes two copies of the source neighbours. `NoAlloc` is the end of the list.
+  if before != NoAlloc: c.byId.getOrQuit(int32(before)).after = after
+  elif after != NoAlloc: c.first[int32(source)] = after
+  else: c.first.del int32(source)
+  if after != NoAlloc: c.byId.getOrQuit(int32(after)).before = before
+
+proc remove(c: var Copies; copy: Copy) =
+  if copy.source != NoAlloc: link c, copy.before, copy.after, copy.source
+  c.byId.del int32(copy.id)
+
+proc begin*(c: var Copies; id: AllocId; site: int32) =
+  if c.isCopy(id):
+    let old = c.byId.getOrQuit(int32(id))
+    remove c, old
+  c.byId[int32(id)] = Copy(id: id, source: NoAlloc, before: NoAlloc, after: NoAlloc, site: site, filled: 0)
 
 proc fills*(c: var Copies; id: AllocId; offset, size: int; isFirst: var bool): bool =
   ## The copy gets its contents from the start to the end. Any other store is a change.
   result = false
   isFirst = false
   if not c.isCopy(id): return
-  var copy = c.byId.getOrDefault(int32(id))
-  if offset < copy.filled: return
-  isFirst = copy.filled == 0
-  copy.filled = offset + size
-  c.byId[int32(id)] = copy
+  let filled = c.byId.getOrQuit(int32(id)).filled
+  if offset < filled: return
+  isFirst = filled == 0
+  c.byId.getOrQuit(int32(id)).filled = offset + size
   result = true
 
 proc setSource*(c: var Copies; id, source: AllocId) =
-  var copy = c.byId.getOrDefault(int32(id))
-  copy.source = source
-  c.byId[int32(id)] = copy
-  var others = c.bySource.getOrDefault(int32(source))
-  others.add id
-  c.bySource[int32(source)] = others
+  ## Of a copy that has none yet.
+  if not c.isCopy(id) or c.byId.getOrQuit(int32(id)).source != NoAlloc: return
+  let next = c.first.getOrDefault(int32(source), NoAlloc)
+  c.byId.getOrQuit(int32(id)).source = source
+  link c, id, next, source
+  link c, NoAlloc, id, source
 
 proc forget*(c: var Copies; id: AllocId; undecided: var seq[int32]) =
   ## The block has changed or is gone. The pairs it belongs to are decided, `undecided` gets the places of their copies.
   ## A copy with an unknown source is left out.
   if c.isCopy(id):
-    let copy = c.byId.getOrDefault(int32(id))
-    c.byId.del int32(id)
-    if copy.source != NoAlloc:
-      undecided.add copy.site
-      var others: seq[AllocId] = @[]
-      for other in c.bySource.getOrDefault(int32(copy.source)):
-        if other != id: others.add other
-      if others.len > 0: c.bySource[int32(copy.source)] = others
-      else: c.bySource.del int32(copy.source)
-  if c.bySource.contains(int32(id)):
-    for other in c.bySource.getOrDefault(int32(id)):
-      undecided.add c.byId.getOrDefault(int32(other)).site
-      c.byId.del int32(other)
-    c.bySource.del int32(id)
+    let copy = c.byId.getOrQuit(int32(id))
+    if copy.source != NoAlloc: undecided.add copy.site
+    remove c, copy
+  var other = c.first.getOrDefault(int32(id), NoAlloc)
+  c.first.del int32(id)
+  while other != NoAlloc:
+    let copy = c.byId.getOrQuit(int32(other))
+    undecided.add copy.site
+    c.byId.del int32(other)
+    other = copy.after

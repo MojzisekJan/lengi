@@ -3,6 +3,7 @@
 import std / [syncio, os, envvars, strutils]
 import "../../src/platform"
 import "../../src/inputs"
+import "../../src/hostfiles"
 import "../../src/fuzz"
 
 const

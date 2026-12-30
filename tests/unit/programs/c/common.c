@@ -63,6 +63,9 @@ int main(void) {
     execve("/bin/echo", args, none);
     _exit(1);
   }
-  waitpid(child, &status, 0);
+  putc_unlocked('u', stdout);
+  putchar_unlocked(' ');
+  printf("%d ", wait(&status) == child);
+  printf("%d %d\n", WEXITSTATUS(status), wait(0));
   return WEXITSTATUS(status);
 }

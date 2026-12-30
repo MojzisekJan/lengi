@@ -82,22 +82,19 @@ proc release*(r: var Races; me: int; address: uint64; ofLock = false) =
   ## there is luck, so it orders no requests for locks.
   if not r.active: return
   if not ofLock: release r.order, me, address
-  var c = r.released.getOrDefault(address, newSeq[uint32](0))
-  join c, r.clocks[me]
-  r.released[address] = c
+  join r.released.mgetOrPut(address, @[]), r.clocks[me]
   tick r, me
 
 proc acquire*(r: var Races; me: int; address: uint64; ofLock = false) =
   if r.active and not ofLock: acquire r.order, me, address
   if not r.active or not r.released.hasKey(address): return
-  let c = r.released.getOrDefault(address, newSeq[uint32](0))
-  join r.clocks[me], c
+  join r.clocks[me], r.released.getOrQuit(address)
 
 proc started*(r: var Races; parent, child: int) =
   ## `child` is the next number.
   r.active = true
   var c = r.clocks[parent]
-  while c.len <= child: c.add 0'u32
+  c.grow child + 1, 0'u32
   c[child] = 1'u32
   r.clocks.add c
   r.ends.add 0'u32
@@ -119,23 +116,23 @@ proc clear*(r: var Races) =
 
 proc joined*(r: var Races; me, other: int; alone: bool) =
   ## `alone`: no other thread is left. If this one has seen the end of all others, nothing can race any more.
-  let c = r.clocks[other]
-  join r.clocks[me], c
-  r.ends[other] = c[other]
+  join r.clocks[me], r.clocks[other]
+  r.ends[other] = r.clocks[other][other]
   r.clocks[other] = @[]        # each clock is as long as the number of threads before it
   r.acquired[other] = @[]
   r.fenced[other] = @[]
   joined r.order, me, other, alone
   if not alone: return
   for i in 0 ..< r.clocks.len:
-    if i != me and max(r.ends[i], (if r.clocks[i].len > 0: r.clocks[i][i] else: 0'u32)) > seen(r.clocks[me], i): return
+    if i != me and (if r.ends[i] > 0'u32: r.ends[i] else: r.clocks[i][i]) > seen(r.clocks[me], i): return
   r.active = false
   clear r
 
 proc isAcquire(order: int): bool {.inline.} = order in Consume .. Acquire or order in AcqRel .. SeqCst
 proc isRelease(order: int): bool {.inline.} = order in Release .. SeqCst
 
-proc learn(r: var Races; me, order: int; message: Clock) =
+template learn(r: var Races; me, order: int; message: Clock) =
+  ## Not a proc, because `message` can be a part of `r`.
   if isAcquire(order): join r.clocks[me], message
   else: join r.acquired[me], message
 
@@ -203,7 +200,7 @@ proc atomicLoad*(r: var Races; me: int; p: Pointer; width, order, back: int; eve
   noteLoad r.stores, p.address, width, back, user(me, order, event), r.clocks[me]
   let known = if isAcquire(order): joinMessage(r.stores, p.address, width, back, r.clocks[me])
               else: joinMessage(r.stores, p.address, width, back, r.acquired[me])
-  if not known: learn r, me, order, r.released.getOrDefault(p.address, newSeq[uint32](0))
+  if not known and r.released.hasKey(p.address): learn r, me, order, r.released.getOrQuit(p.address)
   acquire r.order, me, p.address
 
 proc atomicWrite*(r: var Races; me: int; p: Pointer; width, order, back: int; value: Scalar;
@@ -225,12 +222,10 @@ proc atomicWrite*(r: var Races; me: int; p: Pointer; width, order, back: int; va
 
 proc fence*(r: var Races; me, order: int; event = 0'i32) =
   if isAcquire(order):
-    let c = r.acquired[me]
-    join r.clocks[me], c
+    join r.clocks[me], r.acquired[me]
   if order == SeqCst: strictFence r.stores, me, r.clocks[me], event
   if isRelease(order):
-    let c = r.clocks[me]
-    r.fenced[me] = c
+    r.fenced[me] = r.clocks[me]
     tick r, me
 
 proc futexFence*(r: var Races; me: int) =
@@ -274,7 +269,7 @@ proc shadowOf(r: var Races; m: Memory; id: AllocId; address: uint64): int =
   ## -1 when there is no memory behind the pointer.
   result = int(id)
   if result <= 0: return -1
-  while r.shadows.len <= result: r.shadows.add Shadow(base: 0'u64, size: 0'u64, heads: nil, synced: false)
+  if r.shadows.len <= result: r.shadows.grow result + 1, Shadow(base: 0'u64, size: 0'u64, heads: nil, synced: false)
   if r.shadows[result].heads != nil:
     if address - r.shadows[result].base < r.shadows[result].size: return
     forget r, result       # the id has a new owner
@@ -330,7 +325,7 @@ proc allocated*(r: var Races; me: int; p: Pointer; site: Site) =
   ## A new heap block.
   let id = int(p.prov)
   if not r.active or id <= 0: return
-  while r.births.len <= id: r.births.add Birth(base: 0'u64, thread: 0'i32, count: 0'u32, site: NoSite)
+  if r.births.len <= id: r.births.grow id + 1, Birth(base: 0'u64, thread: 0'i32, count: 0'u32, site: NoSite)
   r.births[id] = Birth(base: p.address, thread: int32(me), count: r.clocks[me][me], site: site)
 
 proc racesWithBirth(r: Races; me, id: int; base: uint64; other: var Access): bool =

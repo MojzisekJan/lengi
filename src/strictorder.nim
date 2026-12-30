@@ -38,7 +38,7 @@ const
 proc join*(dest: var Clock; source: Clock) =
   let n = source.len
   if n == 0: return
-  while dest.len < n: dest.add 0'u32
+  if dest.len < n: dest.grow n, 0'u32
   # this runs at every atomic operation, so without a test of each index
   let d = cast[ptr UncheckedArray[uint32]](addr dest[0])
   let s = cast[ptr UncheckedArray[uint32]](addr source[0])

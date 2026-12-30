@@ -36,7 +36,6 @@ const
   NoHang = 1'i32
   ESRCH = 3
   ReadWrite = 3'i32
-  SharedAnonymous = int32(MapAnonymous or 1)
   SharedFile = 1'i32
   OpenReadWrite = 2'i32
 
@@ -76,8 +75,8 @@ proc initFamily*(): Family =
   Family(children: @[], shells: @[], childFinding: nil, sharedFile: "", isChild: false, parent: 0'i32,
          spawns: initSpawns())
 
-proc sharedMemory(fd, flags: int32): nil ptr int32 =
-  let p = hostMmap(nil, 4096'u, ReadWrite, flags, fd, 0)
+proc mapped(fd: int32): nil ptr int32 =
+  let p = hostMmap(nil, 4096'u, ReadWrite, SharedFile, fd, 0)
   result = if cast[int](p) == -1: nil else: cast[nil ptr int32](p)
 
 proc memoryOfStarter(): nil ptr int32 =
@@ -87,7 +86,7 @@ proc memoryOfStarter(): nil ptr int32 =
   if path.len == 0: return
   let fd = hostOpen(path.toCString, OpenReadWrite)
   if fd < 0'i32: return
-  result = sharedMemory(fd, SharedFile)
+  result = mapped(fd)
   discard hostClose(fd)
 
 proc share(family: var Family; again: Restart): bool =
@@ -97,14 +96,14 @@ proc share(family: var Family; again: Restart): bool =
     var path = "/tmp/lengi-XXXXXX"
     let fd = hostMkstemp(cast[pointer](path.toCString))
     if fd >= 0'i32:
-      if hostFtruncate(fd, 4096) == 0'i32: family.childFinding = sharedMemory(fd, SharedFile)
+      if hostFtruncate(fd, 4096) == 0'i32: family.childFinding = mapped(fd)
       discard hostClose(fd)
       if family.childFinding == nil: discard hostUnlink(path.toCString)
       else:
         family.sharedFile = path
         var name = SharedName
         discard hostSetenv(name.toCString, path.toCString, 1'i32)
-  if family.childFinding == nil: family.childFinding = sharedMemory(-1'i32, SharedAnonymous)
+  if family.childFinding == nil: family.childFinding = cast[nil ptr int32](sharedMemory(4096))
   result = family.childFinding != nil
 
 proc finish*(family: var Family) =
@@ -146,12 +145,11 @@ proc fork(family: var Family; t: var Threads; h: Host; again: Restart; code: var
     family.isChild = true
     family.parent = own
 
-proc wait(family: var Family; t: var Threads; m: Machine; a: Regs; now: int64; code: var int;
-          act: var Action): Failure =
+proc wait(family: var Family; t: var Threads; m: Machine; which: int32; place: Scalar; options: int32; now: int64;
+          code: var int; act: var Action): Failure =
   ## The host is asked again and again, so that the other threads go on.
-  let options = int32Of(a[2])
   var status = 0'i32
-  let pid = hostWait(int32Of(a[0]), status, options or NoHang)
+  let pid = hostWait(which, status, options or NoHang)
   code = int(pid)
   result = ok()
   if pid == 0'i32 and (options and NoHang) == 0'i32:
@@ -161,7 +159,7 @@ proc wait(family: var Family; t: var Threads; m: Machine; a: Regs; now: int64; c
     act = sleepUntil(t, now + PollTime)
     return
   if pid <= 0'i32: return
-  if a[1].bits != 0'u64: result = storeScalar(m.mem, toPointer(a[1]), 4, 4, number(int(status) and 0xffffffff))
+  if place.bits != 0'u64: result = storeScalar(m.mem, toPointer(place), 4, 4, number(int(status) and 0xffffffff))
   let stopped = (status and 0xff'i32) == 0x7f'i32 or status == 0xffff'i32
   let at = family.children.find(pid)
   if at >= 0 and not stopped: family.children.del at
@@ -319,10 +317,11 @@ proc processCall*(family: var Family; t: var Threads; s: Signals; m: Machine; h:
   var code = 0
   case f
   of FnFork: result = fork(family, t, h, again, code)
-  of FnWaitpid: result = wait(family, t, m, a, h.elapsed, code, act)
+  of FnWaitAny: result = wait(family, t, m, -1'i32, a[0], 0'i32, h.elapsed, code, act)
+  of FnWaitpid: result = wait(family, t, m, int32Of(a[0]), a[1], int32Of(a[2]), h.elapsed, code, act)
   of FnWait4:
     if a[3].bits != 0'u64: return failure(Unsupported, "wait4 with a place for the used resources")
-    result = wait(family, t, m, a, h.elapsed, code, act)
+    result = wait(family, t, m, int32Of(a[0]), a[1], int32Of(a[2]), h.elapsed, code, act)
   of FnSystem: result = system(family, t, m, h, a, h.elapsed, code, act, again)
   of FnExecve, FnExecv, FnExecvp, FnExecvpe, FnExecl, FnExeclp: result = exec(m, h, f, a, n, again, code)
   of FnSpawnAttrInit .. FnSpawnFolderOf: result = spawnObjectCall(family.spawns, m, f, a, code)

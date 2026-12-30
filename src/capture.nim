@@ -2,7 +2,7 @@
 ## are kept in files without a name.
 
 import std / [syncio, monotimes]
-import platform, values, messages, signals
+import platform, values, messages, signals, hostfiles
 
 type
   Ending* = object
@@ -17,13 +17,7 @@ type
 
 proc cFork*(): int32 {.importc: "fork", header: "<unistd.h>".}
 proc cWait*(pid: int32; status: var int32; options: int32): int32 {.importc: "waitpid", header: "<sys/wait.h>".}
-proc cDup2(a, b: int32): int32 {.importc: "dup2", header: "<unistd.h>".}
-proc cClose(fd: int32): int32 {.importc: "close", header: "<unistd.h>".}
 proc cExit(code: int32) {.importc: "_exit", header: "<unistd.h>".}
-proc cSeek(fd: int32; offset: int; whence: int32): int {.importc: "lseek", header: "<unistd.h>".}
-proc cPread(fd: int32; p: pointer; n, offset: int): int {.importc: "pread", header: "<unistd.h>".}
-proc cRead(fd: int32; p: pointer; n: int): int {.importc: "read", header: "<unistd.h>".}
-proc cWrite(fd: int32; p: pointer; n: int): int {.importc: "write", header: "<unistd.h>".}
 proc cKill(pid, sig: int32): int32 {.importc: "kill", header: "<signal.h>".}
 proc cUsleep(microseconds: uint32): int32 {.importc: "usleep", header: "<unistd.h>".}
 
@@ -33,17 +27,6 @@ proc endingWith*(finding: Finding): Ending =
                                  of ErrorFound: 101
                                  of LeaksFound: 102
                                  of UnsupportedFound: 103)
-
-proc copyAll*(source, dest: int32): bool =
-  var part = newString(65536)
-  while true:
-    let n = cRead(source, cast[pointer](part.toCString), part.len)
-    if n <= 0: return n == 0
-    var done = 0
-    while done < n:
-      let written = cWrite(dest, cast[pointer](cast[int](part.toCString) + done), n - done)
-      if written <= 0: return false
-      done += written
 
 proc exitCode*(status: int32): int =
   ## Of the result of `waitpid`, as a shell shows it.
@@ -61,10 +44,10 @@ proc startCapture*(c: var Capture): string =
   if c.pid < 0'i32: return "cannot start a process for a run"
   result = ""
   if c.pid == 0'i32:
-    discard cDup2(c.output, 1'i32)
-    discard cDup2(c.err, 2'i32)
+    discard hostDup2(c.output, 1'i32)
+    discard hostDup2(c.err, 2'i32)
     for file in [c.output, c.err]:
-      if file > 2'i32: discard cClose(file)
+      if file > 2'i32: discard hostClose(file)
     keepResult c.verdict
 
 proc writeVerdict*(ending: Ending) =
@@ -86,7 +69,7 @@ proc endCapture*(c: Capture; ending: var Ending): string =
   let waited = cWait(c.pid, status, 0'i32)
   passTo 0'i32
   if waited < 0'i32: return "cannot wait for the process of a run"
-  if cPread(c.verdict, addr finding, 1, 0) < 0 or int(finding) > ord(high(Finding)):
+  if hostPread(c.verdict, addr finding, 1, 0) < 0 or int(finding) > ord(high(Finding)):
     return "cannot read the result of a run"
   ending = Ending(code: exitCode(status), finding: Finding(finding), signal: int(status and 0x7f'i32))
   result = ""
@@ -117,22 +100,14 @@ proc endCaptureWithin*(c: Capture; ending: var Ending; nanoseconds: int64; late:
     if pause < 2000'u32: pause = pause * 2'u32
   passTo 0'i32
   var finding = 0'u8
-  if cPread(c.verdict, addr finding, 1, 0) < 0 or int(finding) > ord(high(Finding)):
+  if hostPread(c.verdict, addr finding, 1, 0) < 0 or int(finding) > ord(high(Finding)):
     return "cannot read the result of a run"
   ending = Ending(code: exitCode(status), finding: Finding(finding), signal: int(status and 0x7f'i32))
   result = ""
 
 proc close*(c: Capture) =
   for file in [c.output, c.err, c.verdict]:
-    if file >= 0'i32: discard cClose(file)
-
-proc contents(fd: int32; start = 0): string =
-  result = ""
-  var part = newString(65536)
-  while true:
-    let n = cPread(fd, cast[pointer](part.toCString), part.len, start + result.len)
-    if n <= 0: return
-    result.add part.substr(0, n - 1)
+    if file >= 0'i32: discard hostClose(file)
 
 proc outputOf*(c: Capture): string = contents(c.output)
 proc errorsOf*(c: Capture): string = contents(c.err)
@@ -144,4 +119,4 @@ proc show*(c: Capture): bool =
   ## False when not all of the output could be written.
   result = true
   for (saved, dest) in [(c.output, 1'i32), (c.err, 2'i32)]:
-    if cSeek(saved, 0, 0'i32) != 0 or not copyAll(saved, dest): result = false
+    if hostSeek(saved, 0, 0'i32) != 0 or not copyAll(saved, dest): result = false

@@ -5,7 +5,7 @@
 ## The bodies of functions are only skipped when a file is read. Headers have many functions, and a body is translated
 ## when the function is called first.
 
-import std / tables
+import std / [tables, strutils]
 import "../compiler/src/lib" / nifcore
 import ctokens
 
@@ -458,6 +458,10 @@ proc globalNamed(u: CUnit; kind: NameKind; word: int32; typ: TypeId; token: int;
   if result != 0'i32:
     u.mergeTypes result, typ
     if u.meaningOf(word) != result: u.declare word, result
+    if linkName.len > 0 and linkName != u.names[int(result)].cname:
+      # the last declaration names the function for the linker, glibc has such ones for C23
+      u.names[int(result)].cname = linkName
+      if not u.byLinkName.hasKey(linkName): u.byLinkName[linkName] = result
     return
   var n = blankName(kind, word, typ, token)
   n.isGlobal = true

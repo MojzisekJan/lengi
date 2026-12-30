@@ -188,18 +188,17 @@ proc addUnused(notes: seq[string]; known: var Table[string, seq[int]]; lines: va
       inc i
     if numbers.len == 0 or parts.len != 3: continue
     sort numbers, cmpInts
-    let own = known.getOrDefault(parts[2], @[])
     var isUsed = false
-    for line in own:
-      if line >= numbers[0] and line <= numbers[numbers.len - 1]: isUsed = true
+    for line in known.mgetOrPut(parts[2], @[]):
+      if line >= numbers[0] and line <= numbers[numbers.len - 1]:
+        isUsed = true
+        break
     if isUsed: continue
     owners.add Owner(name: parts[1], file: parts[2], ran: false)
-    var all = own
     for k in 0 ..< numbers.len:
       if k == 0 or numbers[k] != numbers[k - 1]:
         lines.add Line(file: parts[2], line: numbers[k], owner: owners.len - 1, ran: false)
-        all.add numbers[k]
-    known[parts[2]] = all
+        known.mgetOrPut(parts[2], @[]).add numbers[k]
 
 proc granted(notes: string; lines: seq[Line]): Granted =
   ## Each line once, sorted.
@@ -256,9 +255,7 @@ proc collect(notes: string; owners: var seq[Owner]): seq[Line] =
         places[rest] = result.len
         let file = rest.substr(middle + 1)
         result.add Line(file: file, line: numberIn(rest), owner: owner, ran: false)
-        var all = known.getOrDefault(file, @[])
-        all.add numberIn(rest)
-        known[file] = all
+        known.mgetOrPut(file, @[]).add numberIn(rest)
   for i in 0 ..< result.len:
     if ran.hasKey($result[i].line & Separator & result[i].file):
       result[i].ran = true
@@ -345,13 +342,14 @@ proc json(lines: seq[Line]; missed: seq[Gap]; ran: int; g: Granted): string =
 
 proc printCoverage*(style: Style) =
   var owners: seq[Owner] = @[]
-  let lines = collect(keptLines(), owners)
+  let notes = keptLines()
+  let lines = collect(notes, owners)
   var ran = 0
   for one in lines:
     if one.ran: inc ran
   if lines.len == 0: return      # no program ran
   let missed = gaps(lines, owners)
-  let g = granted(keptLines(), lines)
+  let g = granted(notes, lines)
   flushFile stdout
   if style.json: stderr.write json(lines, missed, ran, g)
   else:

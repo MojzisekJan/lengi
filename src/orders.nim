@@ -23,7 +23,7 @@
 ## A second kind of choice is a `Pick` between several results of one operation: which older value an atomic load
 ## gives, which of the waiting threads is woken. All of them are tried.
 
-import std / [syncio, strutils, tables, monotimes]
+import std / [syncio, strutils, tables, monotimes, bitops]
 import platform, messages, capture, values, signals, switches
 
 type
@@ -111,8 +111,8 @@ type
 
   OrderSettings* = object
     mode*: Mode
-    seconds*: int                ## 0: no limit
-    bound*: int                  ## -1: with reduction
+    seconds*: int = 60           ## 0: no limit
+    bound*: int = -1             ## -1: with reduction
     outcomes*: bool              ## show all results instead of the first error
     plan*: string                ## for `Replay`, see `orderText`
     notes*: NotesPtr             ## `Explore` leaves the choices of the order that failed there
@@ -173,8 +173,6 @@ proc cSeek(fd: int32; offset: int; whence: int32): int {.importc: "lseek", heade
 proc cWrite(fd: int32; p: pointer; n: int): int {.importc: "write", header: "<unistd.h>".}
 proc cFlush(f: nil pointer): int32 {.importc: "fflush", header: "<stdio.h>".}
 proc cExitNow(code: int32) {.importc: "_exit", header: "<unistd.h>".}
-proc cMmap(address: nil pointer; size: uint; prot, flags, fd: int32; offset: int): nil pointer {.
-  importc: "mmap", header: "<sys/mman.h>".}
 
 # --- points
 
@@ -223,9 +221,7 @@ proc bit(thread: int32): uint64 {.inline.} = 1'u64 shl uint64(thread)
 
 proc has(mask: uint64; thread: int32): bool {.inline.} = (mask and bit(thread)) != 0'u64
 
-proc lowest(mask: uint64): int32 =
-  result = 0'i32
-  while not has(mask, result): inc result
+proc lowest(mask: uint64): int32 {.inline.} = int32(trailingZeroBits(mask))
 
 proc following(thread: int32; mask: uint64): int32 =
   ## The next thread of the mask, after the last one comes the first.
@@ -242,7 +238,7 @@ proc seenBy(clock: seq[int32]; thread, event: int32): bool {.inline.} =
   int(thread) < clock.len and clock[int(thread)] > event
 
 proc learn(clock: var seq[int32]; other: seq[int32]) =
-  while clock.len < other.len: clock.add 0'i32
+  if clock.len < other.len: clock.grow other.len, 0'i32
   for i in 0 ..< other.len: clock[i] = max(clock[i], other[i])
 
 proc lastOf(s: Search; thread: int32; before: int): int32 =
@@ -266,12 +262,15 @@ proc firstThreads(s: Search; i: int; p: Point; thread: int32; clock: seq[int32];
   for k in i + 1 .. now:
     let q = if k == now: thread else: s.nodes[k].e.thread
     if k < now and (s.nodes[k].e.isPick or seenBy(s.nodes[k].clock, own, int32(i))): continue
-    var free = not has(met, q)
-    for j in left:
-      let r = s.nodes[int(j)].e.thread
-      free = free and not (if k < now: seenBy(s.nodes[k].clock, r, j)
-                           else: seenBy(clock, r, j) or depend(happened(s.nodes[int(j)].e), p))
-    if free: result = result or bit(q)
+    if not has(met, q):
+      var free = true
+      for j in left:
+        let r = s.nodes[int(j)].e.thread
+        if (if k < now: seenBy(s.nodes[k].clock, r, j)
+            else: seenBy(clock, r, j) or depend(happened(s.nodes[int(j)].e), p)):
+          free = false
+          break
+      if free: result = result or bit(q)
     met = met or bit(q)
     left.add int32(k)
 
@@ -309,7 +308,7 @@ proc addNode(s: var Search; i: int; e: Event; bound: int) =
     let p = happened(e)
     for k in 0 ..< i:
       if not s.nodes[k].e.isPick and depend(happened(s.nodes[k].e), p): learn clock, s.nodes[k].clock
-    while clock.len <= int(e.thread): clock.add 0'i32
+    if clock.len <= int(e.thread): clock.grow int(e.thread) + 1, 0'i32
     clock[int(e.thread)] = int32(i) + 1'i32
   if i < s.nodes.len:
     s.nodes[i].e = e
@@ -559,11 +558,8 @@ proc initOrders*(settings: OrderSettings): Orders =
                   plan: initPlan(nil), turns: @[], where: @[], points: @[], ready: @[], cause: @[], loops: @[],
                   results: @[], flaky: @[])
   if settings.mode != Off:
-    const
-      ReadWrite = 3'i32
-      SharedAnonymous = int32(MapAnonymous or 1)
-    let p = cMmap(nil, uint(sizeof(Shared)), ReadWrite, SharedAnonymous, -1'i32, 0)
-    if cast[int](p) == -1: quit "lengi: no memory for the orders"
+    let p = sharedMemory(sizeof(Shared))
+    if p == nil: quit "lengi: no memory for the orders"
     result.shared = cast[SharedPtr](p)
     if settings.mode == Replay:
       var choices: seq[Choice] = @[]

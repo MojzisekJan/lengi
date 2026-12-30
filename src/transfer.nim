@@ -12,6 +12,16 @@ proc buffer*(n: int): Buffer =
 
 proc data*(s: var Buffer): pointer = cast[pointer](addr s[0])
 
+proc textSize*(s: Buffer): int =
+  ## With the zero.
+  result = 1
+  while s[result - 1] != 0'u8: inc result
+
+proc textOf*(s: Buffer): string =
+  ## Up to the zero.
+  result = ""
+  for i in 0 ..< textSize(s) - 1: result.add char(s[i])
+
 proc int32Of*(s: Scalar): int32 {.inline.} = cast[int32](uint32(s.bits and 0xffffffff'u64))
 
 proc limit*(s: Scalar): int {.inline.} = int(min(s.bits, uint64(high(int))))
@@ -88,6 +98,16 @@ proc fetchText*(m: Machine; p: Pointer; most: int; dest: var Buffer): Failure =
     result = readPart(m, p + dest.len, 1, s)
     if result.failed or s.bits == 0'u64: return
     dest.add uint8(s.bits)
+
+proc textLength*(m: Machine; p: Pointer; most: int; dest: var int): Failure =
+  ## Of a C string, at most `most`.
+  dest = 0
+  result = ok()
+  var s = unset()
+  while dest < most:
+    result = readPart(m, p + dest, 1, s)
+    if result.failed or s.bits == 0'u64: return
+    inc dest
 
 proc fetchCString*(m: Machine; p: Pointer; dest: var Buffer): Failure =
   ## With the zero.

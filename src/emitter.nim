@@ -424,13 +424,9 @@ proc tempFor*(c: var Lower; ty: Ty): Val =
   result = memVal(r, 0'i64, ty, ty.align)
 
 proc newLower*(m: Machine; p: Proc; node: Cursor): Lower =
-  Lower(m: m, p: p, node: node, user: node, nodeIdx: -1'i32, next: 0'i32, slot: 0'i32, temp: 0'i32,
-        ovfReg: 0'i32, retReg: 0'i32, arrayNode: 0, arrayLevels: 0, arrayAlign: 0'i32,
-        isEnd: false, locals: initTable[SymId, Val](),
-        types: initTable[SymId, Cursor](), taken: initHashSet[SymId](),
-        vflags: initHashSet[SymId](), labels: @[], named: initTable[SymId, int32](), blocks: @[], blk: -1'i32,
-        breaks: @[], varCount: 0'i32, tempCount: 0'i32, triesLock: false, start: default(NifLineInfo), usesOvf: false,
-        inlined: -1'i32, isFirst: false, length: NoLength, lengthOf: default(Cursor),
+  Lower(m: m, p: p, node: node, user: node, nodeIdx: -1'i32, locals: initTable[SymId, Val](),
+        types: initTable[SymId, Cursor](), taken: initHashSet[SymId](), vflags: initHashSet[SymId](),
+        named: initTable[SymId, int32](), blk: -1'i32, inlined: -1'i32, length: NoLength,
         lengths: initTable[SymId, (LengthKind, Cursor)]())
 
 proc layoutFrame*(c: var Lower; params: int) =

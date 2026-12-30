@@ -79,7 +79,8 @@ proc testAccess() =
     "8-byte read at offset " & $high(int) & " of heap block b of 12 bytes"
   fails m.fillBytes(p + 4, high(int), 0'u8), OutOfBounds,
     $high(int) & "-byte write at offset 4 of heap block b of 12 bytes"
-  fails m.fillBytes(p, -1, 0'u8), OutOfBounds, "-1-byte write at offset 0 of heap block b of 12 bytes"
+  fails m.fillBytes(p, -1, 0'u8), OutOfBounds,
+    $high(uint64) & "-byte write (-1 as a signed number) at offset 0 of heap block b of 12 bytes"
   fails m.copyBytes(q, Pointer(address: high(uint64), prov: p.prov), 16), OutOfBounds,
     "16-byte read at offset " & $cast[int64](high(uint64) - p.address) & " of heap block b of 12 bytes"
 

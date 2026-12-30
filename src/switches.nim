@@ -38,6 +38,8 @@ type
 
   NotesPtr* = nil ptr Notes
 
+  Moment = (int, int, int)    ## the thread, the place, and the round with the kind
+
   Asked = object
     place, round: array[ChoiceKind, int]
 
@@ -45,25 +47,20 @@ type
     way*: Way
     isOdd*: bool              ## the last choice was not the usual one
     notes: NotesPtr
-    values: Table[string, int]
+    values: Table[Moment, int]
     stops: seq[seq[int]]      ## by thread the places of `OnStop`, rising
     passed: seq[int]          ## how many of them are over
     asked: seq[Asked]
 
 const MostNotes = 200_000
 
-proc cMmap(address: nil pointer; size: uint; prot, flags, fd: int32; offset: int): nil pointer {.
-  importc: "mmap", header: "<sys/mman.h>".}
-
 proc sharedNotes*(): NotesPtr =
   ## nil when there is no memory.
-  const
-    ReadWrite = 3'i32
-    SharedAnonymous = int32(MapAnonymous or 1)
-  let p = cMmap(nil, uint(sizeof(Notes)), ReadWrite, SharedAnonymous, -1'i32, 0)
-  result = if cast[int](p) == -1: nil else: cast[NotesPtr](p)
+  cast[NotesPtr](sharedMemory(sizeof(Notes)))
 
 proc isFull*(n: Notes): bool = n.count > MostNotes
+
+proc momentOf(c: Choice): Moment = (c.thread, c.place, 8 * c.round + ord(c.kind))
 
 proc placeText(c: Choice): string =
   result = $c.thread & "." & $c.place
@@ -116,7 +113,7 @@ proc parseChoices*(text: string; dest: var seq[Choice]): bool =
 
 proc initPlan*(notes: NotesPtr): Plan =
   ## Without `notes` nothing is written down.
-  Plan(way: (if notes == nil: BySeed else: Recorded), isOdd: false, notes: notes, values: initTable[string, int](),
+  Plan(way: (if notes == nil: BySeed else: Recorded), isOdd: false, notes: notes, values: initTable[Moment, int](),
        stops: @[], passed: @[], asked: @[])
 
 proc grow(p: var Plan; thread: int) =
@@ -130,7 +127,7 @@ proc grow(p: var Plan; thread: int) =
 proc follow*(p: var Plan; choices: openArray[Choice]) =
   p.way = Followed
   for c in choices:
-    p.values[placeText(c)] = c.value
+    p.values[momentOf(c)] = c.value
     if c.kind != OnStop: continue
     grow p, c.thread
     p.stops[c.thread].add c.place
@@ -155,8 +152,6 @@ proc choices*(n: Notes): seq[Choice] =
   result = @[]
   for i in 0 ..< min(n.count, MostNotes): result.add n.list[i]
 
-proc isOn*(p: Plan): bool = p.way != BySeed
-
 proc leave*(p: var Plan) = p.notes = nil
   ## In a process that the program has made with `fork`.
 
@@ -173,14 +168,14 @@ proc choose*(p: var Plan; thread, place: int; kind: ChoiceKind; usual, bySeed: i
     p.asked[thread].place[kind] = place
     p.asked[thread].round[kind] = 0
   var c = Choice(thread: thread, place: place, round: p.asked[thread].round[kind], kind: kind, value: bySeed)
-  if p.way == Followed: c.value = p.values.getOrDefault(placeText(c), usual)
+  if p.way == Followed: c.value = p.values.getOrDefault(momentOf(c), usual)
   p.isOdd = c.value != usual
   if p.isOdd: note p, c
   result = c.value
 
 proc stopsBefore*(p: Plan; thread, place: int): bool =
   ## The plan stops the thread before this atomic operation.
-  p.values.hasKey(placeText(Choice(thread: thread, place: place, round: 0, kind: OnAtomic, value: 0)))
+  p.values.hasKey(momentOf(Choice(thread: thread, place: place, round: 0, kind: OnAtomic, value: 0)))
 
 proc nextStop*(p: var Plan; thread, place: int): int =
   ## The next place after this one where the plan stops the thread at a jump or a call, or -1.

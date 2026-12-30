@@ -9,7 +9,7 @@
 ## other the file says `varies` instead of a number, which `--budget:accept` finds out with a second run.
 
 import std / [syncio, strutils, tables, algorithm]
-import values, memory, report, calls
+import values, memory, report, calls, hostfiles
 
 const
   FileName = "/costs.txt"
@@ -215,9 +215,7 @@ proc write*(c: Costs): string =
   for k in Kind: text.add (if k > low(Kind): ", " else: "") & $k & " " & $c.allowed[k] & " %"
   text.add "\n"
   for e in entries: text.add "\n" & show(e)
-  try: writeFile c.path, text
-  except: return "cannot write " & c.path
-  result = ""
+  result = if store(c.path, text): "" else: "cannot write " & c.path
 
 proc find*(c: Costs; name: string): int =
   for i in 0 ..< c.entries.len:

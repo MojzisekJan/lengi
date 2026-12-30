@@ -9,7 +9,7 @@
 ## a pipe says that the other one can go on.
 
 import std / [syncio, strutils, monotimes]
-import platform, values, messages, trace, inputs, fuzz, report
+import platform, values, messages, trace, inputs, fuzz, report, hostfiles
 
 type
   Answer = object
@@ -48,10 +48,6 @@ type
     unread: int                ## runs with an input that nobody has read
 
 proc hostPipe(ends: pointer): int32 {.importc: "pipe", header: "<unistd.h>".}
-proc hostRead(fd: int32; p: pointer; n: int): int {.importc: "read", header: "<unistd.h>".}
-proc hostWrite(fd: int32; p: pointer; n: int): int {.importc: "write", header: "<unistd.h>".}
-proc hostClose(fd: int32): int32 {.importc: "close", header: "<unistd.h>".}
-proc hostSeek(fd: int32; offset: int; whence: int32): int {.importc: "lseek", header: "<unistd.h>".}
 
 proc newLink*(link: var Link): bool =
   ## Before the second process is made. The numbers are high, so the programs do not notice the files.

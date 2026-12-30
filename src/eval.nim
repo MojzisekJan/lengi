@@ -27,7 +27,7 @@ type
     ## What `--track` names.
     heapBlock*: int      ## its number, or 0
     name*: string        ## of a variable, or ""
-    offset*: int         ## -1 for the history of the block
+    offset*: int = -1    ## -1 for the history of the block
 
   Options* = object
     leaks*: bool
@@ -187,6 +187,10 @@ proc callPc(f: Frame): int {.inline.} =
   ## Where a frame that is not on top is. It may not have begun yet when a signal comes.
   max(f.pc - 1, 0)
 
+proc frameLine(vm: Vm; frame, pc: int): int {.inline.} =
+  ## The instruction that the frame is at. The one on top is at `pc`.
+  if frame == vm.frames.len - 1: pc else: callPc(vm.frames[frame])
+
 proc freeRegister(vm: Vm): int =
   ## The first one behind those of the frame on top.
   result = 16
@@ -226,7 +230,7 @@ proc initSite(vm: Vm; pc: int): Site {.noinline.} =
   ## The innermost position in the code that a module runs at the start.
   var i = vm.frames.len - 1
   while vm.frames[i].p.name != ModuleInit: dec i
-  result = userSite(vm.m, vm.frames[i].p, (if i == vm.frames.len - 1: pc else: callPc(vm.frames[i])))
+  result = userSite(vm.m, vm.frames[i].p, frameLine(vm, i, pc))
 
 proc findSite(vm: Vm; pc: int; frame: var int): Site =
   ## Where a heap block is allocated or freed: the innermost position that is not in the standard library. For the start
@@ -255,6 +259,13 @@ proc inlinedSite(m: Machine; p: ProcPtr; call: int): Site =
     p.inlinedCalls[call].known = true
     if pos.file.len > 0 and not isLibrary(pos): p.inlinedCalls[call].site = newSite(m.mem, "", pos)
   result = p.inlinedCalls[call].site
+
+iterator inlinedAt(p: ProcPtr; at: int): int =
+  ## The calls whose code is around this position, the innermost first.
+  var k = p.spots[at].inlined
+  while k >= 0'i32:
+    yield int(k)
+    k = p.inlinedCalls[int(k)].outer
 
 proc isRepeated(vm: Vm; i: int): bool {.inline.} =
   ## The same call as in one of the two frames above it, as in a recursion of one proc or of two destructors.
@@ -292,17 +303,13 @@ proc heapSite(vm: Vm; pc: int): Site =
   let first = max(0, i - Depth)
   while i >= first and n < callers.len:
     let p = vm.frames[i].p
-    let isInnermost = i == vm.frames.len - 1
     if isRepeated(vm, i):
       dec i
       continue
-    let at = positionIndex(vm.m, p, (if isInnermost: pc else: callPc(vm.frames[i])))
+    let at = positionIndex(vm.m, p, frameLine(vm, i, pc))
     if i == 0 and p.name == "`main" or isNimStart(vm.m, p): break
     if not p.spots[at].userInLib: take p.spots[at].site
-    var k = p.spots[at].inlined
-    while k >= 0'i32:
-      take inlinedSite(vm.m, p, int(k))
-      k = p.inlinedCalls[int(k)].outer
+    for k in inlinedAt(p, at): take inlinedSite(vm.m, p, k)
     if vm.frames[i].dest == HandlerDest: break   # nothing called it
     dec i
   result = withCallers(vm.m.mem, result, callers)
@@ -380,12 +387,12 @@ proc noteUpdate(vm: var Vm; pc: int; p: Pointer; size: int; write: bool): Failur
   ## For `--lost-updates`.
   result = ok()
   let me = vm.threads.current
-  let held = locksOf(vm.threads.races.order, me)
   let top = vm.frames[vm.frames.len-1]
   if not write:
-    hasRead vm.updates, me, p, size, held, cast[int](addr top.p.code[pc]), blockSite(vm, pc)
+    hasRead vm.updates, me, p, size, locksOf(vm.threads.races.order, me), cast[int](addr top.p.code[pc]), blockSite(vm, pc)
     return
-  if not hasWritten(vm.updates, me, p, size, held, blockSite(vm, pc), vm.lost): return
+  dropFreed vm.updates, vm.m.mem
+  if not hasWritten(vm.updates, me, p, size, locksOf(vm.threads.races.order, me), blockSite(vm, pc), vm.lost): return
   const Depth = 30
   var callers: seq[Caller] = @[]
   for i in max(vm.frames.len - Depth, 0) ..< vm.frames.len - 1:
@@ -659,8 +666,7 @@ proc runPending(vm: var Vm; free: int): Outcome =
   ## in the order in which they were added. A value may be computed from another one, also by a proc that it calls.
   ## `free` is the first unused register.
   result = Done
-  let list = vm.m.pending
-  vm.m.pending = @[]
+  let list = move(vm.m.pending)
   for constants in [true, false]:
     for p in list:
       if (p.address.prov != NoAlloc) == constants:
@@ -747,7 +753,7 @@ proc takeVariable(vm: var Vm; a: AggParam; r: Regs; count: int): Failure =
   ## one has the address for the result, which is behind the arguments.
   let first = int(a.reg)
   let resultAt = r[max(count, first)]
-  let list = allocate(vm.m.mem, 8 * max(count - first, 0), 8, StackVar, a.site)
+  let list = allocateVariable(vm.m.mem, 8 * max(count - first, 0), 8, StackVar, a.site)
   result = ok()
   for i in first ..< count:
     let place = list + 8 * (i - first)
@@ -845,8 +851,8 @@ proc leave(vm: var Vm; p: ProcPtr; r: Regs; pc: int) =
     releaseSlots vm, r, p.aggParams[i].reg, p.aggParams[i].reg + 1'i32, site
 
 proc newVariable(vm: var Vm; info: int): Scalar =
-  toScalar(allocate(vm.m.mem, int(vm.m.vars[info].size), int(vm.m.vars[info].align), StackVar,
-                    vm.m.vars[info].site))
+  toScalar(allocateVariable(vm.m.mem, int(vm.m.vars[info].size), int(vm.m.vars[info].align), StackVar,
+                            vm.m.vars[info].site))
 
 proc setStop(vm: var Vm) =
   vm.stopAt = if vm.opts.maxSteps > 0'i64: vm.opts.maxSteps else: high(int64)
@@ -1035,7 +1041,8 @@ proc checkLocks(vm: var Vm; pc: int): Failure {.noinline.} =
   for held in own:
     if isAlive(vm.m.mem, held.lock.prov): return heldLock(vm, held)
   goOnAt vm, pc + 1
-  for held in locksOf(vm.threads.races.order, me):
+  let left = locksOf(vm.threads.races.order, me)
+  for held in left:
     vm.failure = heldLock(vm, held)
     vm.abandoned.add Abandoned(thread: me, held: held, report: makeReport(vm), key: foundKey(vm))
   vm.failure = ok()
@@ -1169,7 +1176,7 @@ proc exitThread(vm: var Vm; a: Regs; pc: int; act: var Action): Failure =
   if result.failed: return
   for i in countdown(vm.frames.len - 1, 0):
     let f = vm.frames[i]
-    leave vm, f.p, offset(vm.regs, f.base), max(f.pc - 1, 0)
+    leave vm, f.p, offset(vm.regs, f.base), callPc(f)
   noteThreadEnd vm
   if vm.raced.failed: return vm.raced   # the report still needs the frames
   vm.frames.len = 0
@@ -1558,7 +1565,7 @@ proc jumpBack(vm: var Vm; a: Regs; pc: int): Failure =
   if depth <= vm.abortDepth: vm.abortDepth = 0     # out of the handler, so `abort` does not end the program
   while vm.frames.len > depth:
     let f = vm.frames[vm.frames.len-1]
-    leave vm, f.p, offset(vm.regs, f.base), max(f.pc - 1, 0)
+    leave vm, f.p, offset(vm.regs, f.base), callPc(f)
     dec vm.frames.len
   goOnAt vm, words[2]
   if words[3] >= 0: offset(vm.regs, vm.frames[depth-1].base)[words[3]] = number(if value == 0: 1 else: value)
@@ -2235,7 +2242,7 @@ proc exec(vm: var Vm): Outcome =
           releaseSlots vm, r, i.a, i.a + 1'i32, userSite(vm.m, p, pc)
           noRaced
         let info = addr vm.m.vars[int(i.imm)]
-        r[int(i.a)] = toScalar(allocate(vm.m.mem, int(n.bits), int(info.align), StackVar, info.site))
+        r[int(i.a)] = toScalar(allocateVariable(vm.m.mem, int(n.bits), int(info.align), StackVar, info.site))
       of OpTrack:
         let q = toPointer(r[int(i.a)])
         track vm.m.mem, q
@@ -2365,14 +2372,12 @@ proc exec(vm: var Vm): Outcome =
 proc addInlined(m: Machine; p: ProcPtr; at: int; stack: var seq[Place]) =
   ## The calls in the program that were replaced by the code around this position. The name of the proc goes to the
   ## last one, because the code does not tell the names of the others.
-  var i = p.spots[at].inlined
-  while i >= 0'i32:
-    let pos = posOf(m.prog, p.inlinedCalls[int(i)].call)
+  for i in inlinedAt(p, at):
+    let pos = posOf(m.prog, p.inlinedCalls[i].call)
     let last = stack.len - 1
     if not isLibrary(pos) and pos.file.len > 0 and (pos.line != stack[last].pos.line or pos.file != stack[last].pos.file):
       stack[last].procName = ""
       stack.add Place(pos: pos, inlinedFrom: noPos(), procName: p.name)
-    i = p.inlinedCalls[int(i)].outer
 
 proc callStack(m: Machine; frames: Frames; omitted: var int): seq[Place] =
   result = @[]
@@ -2465,12 +2470,11 @@ proc callsOutside(vm: Vm; pc: int; users: var seq[SrcPos]): seq[SrcPos] =
       users.add inProgram
   for i in countdown(vm.frames.len - 1, 0):
     let p = vm.frames[i].p
-    let at = positionIndex(vm.m, p, if i == vm.frames.len - 1: pc else: callPc(vm.frames[i]))
+    let at = positionIndex(vm.m, p, frameLine(vm, i, pc))
     take p.positions[at].pos, p.positions[at].userPos
-    var k = p.spots[at].inlined
-    while k >= 0'i32 and result.len < 3:
-      take posOf(vm.m.prog, p.inlinedCalls[int(k)].place), posOf(vm.m.prog, p.inlinedCalls[int(k)].call)
-      k = p.inlinedCalls[int(k)].outer
+    for k in inlinedAt(p, at):
+      if result.len >= 3: return
+      take posOf(vm.m.prog, p.inlinedCalls[k].place), posOf(vm.m.prog, p.inlinedCalls[k].call)
     if result.len >= 3: return
 
 proc add(calls: var ManualCalls; place: string) =
@@ -2514,13 +2518,11 @@ proc addPlaces(m: Machine; p: ProcPtr; pc: int; places: var seq[Place]) =
   ## Where an instruction is, then the calls that were inlined around it. Only the last place has the name of the proc.
   let at = positionIndex(m, p, pc)
   places.add Place(pos: p.positions[at].userPos, inlinedFrom: noPos(), procName: "")
-  var i = p.spots[at].inlined
-  while i >= 0'i32:
-    let pos = posOf(m.prog, p.inlinedCalls[int(i)].call)
+  for i in inlinedAt(p, at):
+    let pos = posOf(m.prog, p.inlinedCalls[i].call)
     let last = places[places.len - 1].pos
     if pos.line != last.line or pos.file != last.file:
       places.add Place(pos: pos, inlinedFrom: noPos(), procName: "")
-    i = p.inlinedCalls[int(i)].outer
   places[places.len - 1].procName = p.name
 
 proc libraryHook(m: Machine; pos: SrcPos): Hook =
@@ -2530,12 +2532,11 @@ proc hookAround(vm: var Vm; pc: int): Hook =
   ## The innermost hook of the standard library that the instruction belongs to.
   for i in countdown(vm.frames.len - 1, 0):
     let p = vm.frames[i].p
-    let at = positionIndex(vm.m, p, if i == vm.frames.len - 1: pc else: max(vm.frames[i].pc - 1, 0))
+    let at = positionIndex(vm.m, p, frameLine(vm, i, pc))
     result = libraryHook(vm.m, p.positions[at].pos)
-    var k = p.spots[at].inlined
-    while k >= 0'i32 and result == NoHook:
-      result = libraryHook(vm.m, posOf(vm.m.prog, p.inlinedCalls[int(k)].place))
-      k = p.inlinedCalls[int(k)].outer
+    for k in inlinedAt(p, at):
+      if result != NoHook: return
+      result = libraryHook(vm.m, posOf(vm.m.prog, p.inlinedCalls[k].place))
     if result != NoHook or not p.spots[at].userInLib: return
   result = NoHook
 
@@ -2548,10 +2549,6 @@ proc userFrame(vm: Vm; pc: int): int =
       return
     dec result
 
-proc frameLine(vm: Vm; frame, pc: int): int =
-  ## The instruction that the frame is at.
-  if frame == vm.frames.len - 1: pc else: max(vm.frames[frame].pc - 1, 0)
-
 proc isManualCount(vm: var Vm; pc, user: int; site: int32): bool =
   ## The change of a count comes from `GC_ref` or `GC_unref`. An inlined call may have lost its position in refops.nim,
   ## so the line of the program is read too, once.
@@ -2560,10 +2557,8 @@ proc isManualCount(vm: var Vm; pc, user: int; site: int32): bool =
     let p = vm.frames[i].p
     let at = positionIndex(vm.m, p, frameLine(vm, i, pc))
     if p.positions[at].pos.file.endsWith(File): return true
-    var k = p.spots[at].inlined
-    while k >= 0'i32:
-      if posOf(vm.m.prog, p.inlinedCalls[int(k)].place).file.endsWith(File): return true
-      k = p.inlinedCalls[int(k)].outer
+    for k in inlinedAt(p, at):
+      if posOf(vm.m.prog, p.inlinedCalls[k].place).file.endsWith(File): return true
   if not knowsLine(vm.refCosts, site):
     let p = vm.frames[user].p
     var line = ""
@@ -2991,8 +2986,8 @@ proc foundKey(vm: Vm): uint64 =
   if vm.opts.batch == nil or n == 0: return
   let inner = vm.frames[n-1].p
   let outer = vm.frames[programFrame(vm)]
-  result = errorKey(vm.failure.kind, [inner.positions[positionIndex(vm.m, inner, max(vm.frames[n-1].pc - 1, 0))].pos,
-                                      outer.p.positions[positionIndex(vm.m, outer.p, max(outer.pc - 1, 0))].userPos])
+  result = errorKey(vm.failure.kind, [inner.positions[positionIndex(vm.m, inner, callPc(vm.frames[n-1]))].pos,
+                                      outer.p.positions[positionIndex(vm.m, outer.p, callPc(outer))].userPos])
 
 proc isInStack(stack: seq[Place]; pos: SrcPos): bool =
   result = false
@@ -3288,8 +3283,7 @@ proc stoppedAnywhere(vm: Vm; last: Outcome): bool =
 proc printUnchecked(vm: Vm) =
   ## The procs with the pragma `noAlloc` that never ran as procs of their own.
   var names: seq[string] = @[]
-  let left = vm.m.noAllocs
-  for symbol in left: names.add shortName(symbol)
+  for symbol in uncheckedBorrow(vm.m.noAllocs): names.add shortName(symbol)
   sort names
   printNoAllocUnchecked names, vm.opts.style
 
@@ -3411,6 +3405,7 @@ proc destructors(vm: var Vm): Outcome =
     if last != Done and (last != Exited or vm.host.atOnce): return
 
 proc start(vm: var Vm; args: seq[string]): Outcome =
+  if args.len > 0: vm.host.programName = args[0].substr(args[0].rfind('/') + 1)
   vm.m.environ = allocate(vm.m.mem, 8, 8, Global, newSite(vm.m.mem, "environ", noPos()))
   let envp = fillEnviron(vm.m)
   if vm.m.prog.emitProblem.len > 0: refuseEmit vm.m, moduleEmits(vm.m.prog)[0]
@@ -3456,16 +3451,11 @@ proc noCalls(): ManualCalls = ManualCalls(count: 0, places: @[], counts: @[])
 
 proc newVm(prog: Program; opts: Options; regs: Regs): Vm =
   result = Vm(m: newMachine(prog, opts.seed), host: initHost(), opts: opts, regs: regs, frames: noFrames(),
-              steps: 0'i64, stopAt: 0'i64, failure: ok(), unset: NoSite, threads: initThreads(opts.seed, opts.orders),
-              stacks: @[Stack(frames: noFrames(), regs: nil)], spareStacks: @[], stopped: @[],
-              regCount: RegCount, family: initFamily(), signals: initSignals(), forkedAt: noPos(), abortDepth: 0, fixed: 0,
-              pauseNow: false, atomicNow: false, watch: false, raced: ok(), writes: @[], refCosts: initRefCosts(), calls: initCalls(), growth: initGrowth(),
-              other: default(Access), abandoned: @[], heldAtEnd: default(HeldLock), test: default(HookTest),
-              endedVars: initTable[int, int](),
-              stoppedBy: 0'i32, refCalls: noCalls(), unrefCalls: noCalls(), unclearCalls: false, releasedLast: false,
-              failedCheck: default(Report), divided: false,
-              ordered: opts.orders.mode != Off, quiet: 0, quietProc: nil, parked: -1,
-              updates: initLostUpdates(), lost: default(Lost), turns: initTurns(), lastTurn: 0, stackWords: @[])
+              failure: ok(), unset: NoSite, threads: initThreads(opts.seed, opts.orders),
+              stacks: @[Stack(frames: noFrames(), regs: nil)], regCount: RegCount, family: initFamily(),
+              signals: initSignals(), forkedAt: noPos(), raced: ok(), refCosts: initRefCosts(), calls: initCalls(),
+              growth: initGrowth(), endedVars: initTable[int, int](), refCalls: noCalls(), unrefCalls: noCalls(),
+              ordered: opts.orders.mode != Off, parked: -1, updates: initLostUpdates(), turns: initTurns())
   # all of them look for pointers in registers
   result.m.clearsAll = opts.leaks or opts.exclusive or opts.arrayBounds or tracks(opts.track)
   if opts.notes != nil: result.threads.plan = initPlan(opts.notes)

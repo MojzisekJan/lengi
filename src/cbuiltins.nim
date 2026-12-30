@@ -278,7 +278,7 @@ proc plainBuiltin(u: CUnit; name: string; args: seq[NodeId]; token: int): NodeId
   ## Those with the prefix `__builtin_`, which `name` does not have.
   result = 0'i32
   case name
-  of "expect", "expect_with_probability", "assume_aligned": 
+  of "expect", "expect_with_probability", "assume_aligned":
     if args.len >= 1: result = u.convert(u.value(args[0]), (if name == "assume_aligned": VoidPtrT else: LongT), token)
     if args.len >= 2 and u.nodes[int(args[1])].emits: result = u.oddNode("this second argument of " & name, LongT, token)
   of "constant_p": result = u.number(int64(ord(u.isConstant(u.value(args[0])) or u.nodeKind(args[0]) == TextN)), token)
@@ -322,9 +322,23 @@ proc plainBuiltin(u: CUnit; name: string; args: seq[NodeId]; token: int): NodeId
     let least = if u.sizeOf(u.typeOf(x)) == 4: 1.1754943508222875e-38 else: 2.2250738585072014e-308
     result = u.after(start, u.logic(true, u.binary(GreaterEq, size, u.realNode(least, DoubleT, token), token),
                                     u.binary(Less, size, u.infinity(DoubleT, token), token), token), token)
+  of "fpclassify":
+    # the arguments before the value are the results for NaN, infinite, normal, subnormal and zero
+    var start = 0'i32
+    let x = u.keep(args[5], token, start)
+    let size = u.libraryCall("fabs", @[x], token)
+    let least = if u.sizeOf(u.typeOf(x)) == 4: 1.1754943508222875e-38 else: 2.2250738585072014e-308
+    let isZero = u.binary(EqEq, x, u.realNode(0.0, DoubleT, token), token)
+    let isSmall = u.binary(Less, size, u.realNode(least, DoubleT, token), token)
+    let isInfinite = u.binary(EqEq, size, u.infinity(DoubleT, token), token)
+    result = u.conditional(isSmall, args[3], args[2], token)
+    result = u.conditional(isZero, args[4], result, token)
+    result = u.conditional(isInfinite, args[1], result, token)
+    result = u.conditional(u.binary(NotEq, x, x, token), args[0], result, token)
+    result = u.after(start, result, token)
   of "isgreater", "isgreaterequal", "isless", "islessequal":
     result = u.binary(compared(name), args[0], args[1], token)
-  of "va_start": result = u.add(VaStartN, VoidT, token, u.vaList(args[0], token))
+  of "va_start", "c23_va_start": result = u.add(VaStartN, VoidT, token, u.vaList(args[0], token))
   of "va_copy":
     result = u.convert(u.assign(u.deref(u.vaList(args[0], token), token), u.deref(u.vaList(args[1], token), token),
                                 token), VoidT, token)
@@ -479,11 +493,12 @@ proc syncCall(u: CUnit; name: string; args: seq[NodeId]; token: int): NodeId =
 proc leastArguments(name: string): int =
   ## Of the functions that look at their arguments here. A file that compiles gives enough.
   const One = ["constant_p", "alloca", "isnan", "isinf", "isfinite", "isinf_sign", "isnanf", "isinff", "isfinitef",
-               "isnormal", "signbit", "signbitf", "signbitl", "va_start"]
+               "isnormal", "signbit", "signbitf", "signbitl", "va_start", "c23_va_start"]
   if name.startsWith("__builtin_"):
     let known = name.substr("__builtin_".len)
     if known == "va_copy" or known.startsWith("isless") or known.startsWith("isgreater") or known == "isunordered": 2
     elif known in One: 1
+    elif known == "fpclassify": 6
     else: 0
   elif name.contains("synchronize") or name.endsWith("_fence"): 0
   elif name.contains("compare_") or name == "__atomic_exchange": 3

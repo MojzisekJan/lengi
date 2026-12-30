@@ -1090,7 +1090,6 @@ main()
 ```
 $ lengi --laws lost_key.nim
 120
-0
 lengi: error: broken-law: a == b is true, but hash(a) and hash(b) are different
   at lost_key.nim(7, 1) in hash
     7 | func hash(h: Header): Hash = hash(h.name)
@@ -1173,7 +1172,6 @@ main()
 
 ```
 $ lengi --exclusive swap_in.nim
-3
 lengi: error: changed-param: this write to parameter item discards one that did not go through item
   at swap_in.nim(15, 7) in take
    15 |   item.count = result - 1
@@ -1363,14 +1361,19 @@ What is different in C code:
   `bad-call`. The names of the types are not compared.
 - An atomic operation uses the memory order that its arguments name. Operators on `_Atomic` variables and the `__sync`
   functions are sequentially consistent.
+- A struct that a C function returns stays valid until the calling function returns, and not only until the end of the statement.
+  A later use of a pointer into it is not reported.
 - The types of variable arguments are not checked. `va_arg` or a format of `printf` that names another type than the argument has
   gives a wrong value and no report. Only a missing argument is reported.
 - A write to a local variable that is declared `const` is not reported, only one to a global or static constant.
 - A report of an uninitialised value can be about bits that the program never uses. If code shifts an uninitialised byte into a
   larger number and masks it later, the shift is already reported.
 - In a line with macros the column can be wrong, the line is right.
-- `qsort`, `bsearch`, `frexp`, `ldexp`, `modf`, `fmin`, `fmax` and `pthread_barrier_wait` work in programs with C code only.
-  Memory from `alloca` counts as a heap block that is freed at the end of the function.
+- `scanf` and its relatives read no `long double` on Linux, no wide characters and no arguments with a number (`%1$d`).
+  `setlocale` and `newlocale` know only the locales `C` and `POSIX` and give nil for any other, so the functions for
+  multibyte characters accept no byte above 127 on Linux.
+- More than 64 programs that `popen` has started at the same time are reported as `unsupported`.
+- Memory from `alloca` counts as a heap block that is freed at the end of the function.
 - Not supported are `long double` except for constants that are converted to another type at once, decimal and complex
   numbers, vector types with other sizes than 16 bytes in calls of `immintrin.h`, inline assembly except for `cpuid`,
   functions in functions, functions with the attributes `weak`, `alias` and `cleanup`, structs with an array
@@ -1437,7 +1440,8 @@ so `lengi nim --leaks --mm:orc -d:release --path:src prog.nim` works. A `config.
   and the control register. Of the newer functions only `_mm_extract_epi8`, `_mm_extract_epi32` and `_mm_extract_epi64` are
   there. `cpuid` says that the processor has none of these features, so a program that asks takes its plain version.
 - `lengi DIR` takes C files that were made before, where `DIR.final.build.nif` beside the folder names them, as in `nimcache/lengi`.
-- `lengi test`, `--hooks`, `--laws`, `--contracts` and `--exclusive` are for Nimony only.
+- `lengi nim test FOLDER` runs the programs `t*.nim` of a folder, as `lengi test` does for Nimony.
+- `--hooks`, `--laws`, `--contracts` and `--exclusive` are for Nimony only.
 
 ## Failed checks
 
@@ -2610,7 +2614,7 @@ lengi: input: "%0", saved as decode-e2a5e82c.input
 lengi: repeat with: lengi --sandbox decode.nim < decode-e2a5e82c.input
 ```
 
-lengi makes the failing input as short as it can and saves it in the current folder. The last line is the command that runs the
+lengi makes the failing input as short as it can within another 60 seconds and saves it in the current folder. The last line runs the
 program with this input. Without an error the search ends after 60 seconds with exit code 0. `--time:N` and `--runs:N` set
 another limit.
 
@@ -2738,13 +2742,13 @@ echo total
 $ lengi --leaks --fail-allocs sum.nim
 40
 lengi: error: leak: heap block of 8 bytes is not reachable and was not freed
-  allocated at sum.nim(5, 41)
-    5 |   let a = cast[ptr UncheckedArray[int]](alloc(n * sizeof(int)))
+  allocated at sum.nim(4, 41)
+    4 |   let a = cast[ptr UncheckedArray[int]](alloc(n * sizeof(int)))
       |                                         ^
-  called from sum.nim(18, 27)
+  called from sum.nim(17, 27)
   see its history with --track:4
   help: the program cannot reach this block any more. Free it on every way out, or let a ref, seq or =destroy hook own it.
-lengi: allocation 2 returned nil at sum.nim(7, 41), called from sum.nim(18, 27)
+lengi: allocation 2 returned nil at sum.nim(6, 41), called from sum.nim(17, 27)
 lengi: repeat with: lengi --fail-alloc:2 --leaks sum.nim
 lengi: 12 allocations at 4 places, 12 runs with a failure: 8 ok, 4 failed, 0 unsupported, 1 different report
 ```
@@ -2872,7 +2876,8 @@ written. `captures` says whether the code of this closure uses the variable. The
 A `leak` that stands for several of the same origin has their number as `count`.
 
 `broken-hook` has `order`, the calls of the test, and `value`, the place where the program destroys `x`, with `file`, `line` and
-`col`.
+`col`. The compiler gives the end of a block the position of its start. If the variable with the value is declared on another
+line, `declared` has that place.
 
 `broken-law` has the proc in `stack` and its values in `steps`, each with the place where the program compared or hashed it. For
 `==` and `hash` that do not fit together the first step is the place of `==`.
@@ -2964,8 +2969,8 @@ reports use the names and lines of the Nim source, and a run with threads can be
 - `emit` inside of a proc, assembler, and `dlopen` of anything but the C library are not supported. [C files](#c-files) of the program are, with the exceptions named
   there.
 - Only the C functions that the standard library commonly uses and the small ones of `string.h`, `stdlib.h`, `ctype.h`,
-  `time.h`, `dirent.h` and the network headers are supported. A call to any other function, such as `popen`, is
-  reported as `unsupported`.
+  `time.h`, `dirent.h` and the network headers are supported, also `scanf`, `getline`, `getopt_long`, `asprintf`, `popen` and
+  `mbstowcs`. A call to any other function, such as `wordexp`, is reported as `unsupported`.
 - Threads take turns on one processor. An error that depends on their order is found only if a seed leads to it, unless
   `--all-orders` can try them all. The same
   holds for an atomic load that sees an older value, see [Weak memory orders](#weak-memory-orders).
@@ -2977,9 +2982,10 @@ reports use the names and lines of the Nim source, and a run with threads can be
 - Bit fields in the same byte share one flag for "has a value". If one of them is set, the others count as set to 0. An
   uninitialised value that is stored in one of them later is not found.
 - The program has access to real files, unless `--sandbox` is used. Data written to a shared mapping reaches the
-  file at `munmap` or `msync`, not immediately. In the other direction, a mapping does not see what is written to the file after `mmap`.
-- A mapping can be longer than its file. The system ends a program with SIGBUS when it uses a page behind the end of the
-  file, lengi gives zeros there and reports nothing.
+  file at `munmap` or `msync`, not immediately, and replaces what a `FILE`, another process or another mapping has written there.
+  A shared mapping sees `write`, `writev`, `pwrite` and `ftruncate` of the program at once, but not the writes of a `FILE`.
+- A mapping can be longer than its file. An access to a page behind the end of the file is reported as `out-of-bounds`, where the
+  system ends the program with SIGBUS. If the file gets shorter after `mmap`, such an access gives zeros.
 - `fork` starts a real process, and a handler for a signal runs between two instructions. From then on `sleep` and other waits
   take real time. An error in a child is printed, and the exit code of the first process is 101 as well. A program that the
   child starts with a function such as `execve` or `execvp` is not checked, unless it is the same program again. The same
@@ -3037,6 +3043,7 @@ compiler in the variable `NIMONY`:
 ```
 nimony c -d:useMimalloc -r tests/unit/tmemory.nim
 nimony c -d:useMimalloc -r tests/unit/treport.nim
+nimony c -d:useMimalloc -r tests/unit/tguide.nim
 nimony c -d:useMimalloc -r tests/unit/tcommand.nim
 nimony c -d:useMimalloc -r tests/unit/tcache.nim
 nimony c -d:useMimalloc -r tests/unit/tcoverage.nim

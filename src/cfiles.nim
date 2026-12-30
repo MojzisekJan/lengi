@@ -4,7 +4,7 @@
 
 import std / [tables, strutils, files, paths, syncio, os]
 import "../compiler/src/lib" / nifcore
-import values, ctokens, cunit, cparse, ctoleng, clibrary, cvectors, modules, cheaders
+import values, ctokens, cunit, cparse, ctoleng, clibrary, cvectors, modules, cheaders, cextras
 
 const
   # The headers of the C library declare functions with a special meaning for an optimised or a checked build, and
@@ -15,7 +15,6 @@ const
 
   # these libraries look only at the processor: stb_image, stb_image_resize, SQLite
   Plain = ["STBI_NO_SIMD", "STBIR_NO_SIMD", "SQLITE_DISABLE_INTRINSIC"]
-  LibraryName = "the C library of lengi"
   ProgramMark* = "(cprogram)"      ## in the build file of a program whose `main` is in a C file
 
 type
@@ -116,13 +115,25 @@ proc addUnit(p: Program; name, text, root: string; isShared = false): CUnit {.di
   if u.failed: p.cProblems.add name & " has " & u.problem
   declareUnit p, u
 
+proc addOnce(p: Program; part, text: string) =
+  if p.cHeaders.hasKey(part): return
+  p.cHeaders[part] = true
+  addUnit p, LibraryName, "# 1 \"" & LibraryName & "\"\n" & text, ""
+
 proc addLibrary(p: Program) =
-  ## Only a program with C code needs it.
-  for i in 0 ..< p.cUnits.len:
-    if p.cUnits[i].path == LibraryName: return
+  ## A program without C code gets it when it calls the first function of it.
   if p.cUnits.len > 0:
-    addUnit p, LibraryName, LibraryText, ""
-    if p.cVectors: addUnit p, LibraryName, vectorLibrary(), ""
+    addOnce p, "clibrary", LibraryText
+    if p.cVectors: addOnce p, "vectors", vectorLibrary()
+
+proc ownFunction*(p: Program; name: string): SymId =
+  ## A function of `clibrary.nim` or `cextras.nim`, or a variable of the second one, `NoSymId` for any other name.
+  const Prefix = "__isoc99_"       # the `scanf` of glibc before C23
+  let name = if name.startsWith(Prefix): name.substr(Prefix.len) else: name
+  if name in ExtraFunctions or name in ExtraVariables: addOnce p, "cextras", ExtraText
+  elif name in LibraryFunctions: addOnce p, "clibrary", LibraryText
+  else: return NoSymId
+  result = findExport(p, name)
 
 proc addText(p: Program; name, text: string; unit: var nil CUnit): string =
   ## A C file that the program has not as a file. The result is the problem with it, or "".

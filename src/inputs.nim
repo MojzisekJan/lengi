@@ -6,7 +6,7 @@
 ## The first process then makes this code itself, so that later runs start with it.
 
 import std / [syncio, strutils, os, dirs, files, paths, algorithm, tables, monotimes]
-import platform, values, modules, code, cnames, messages, trace, signals, report
+import platform, values, modules, code, cnames, messages, trace, signals, report, hostfiles
 
 const
   MaxLearned = 4096
@@ -52,17 +52,9 @@ type
 
 proc hostFork(): int32 {.importc: "fork", header: "<unistd.h>".}
 proc hostWait(pid: int32; status: var int32; options: int32): int32 {.importc: "waitpid", header: "<sys/wait.h>".}
-proc hostDup2(a, b: int32): int32 {.importc: "dup2", header: "<unistd.h>".}
-proc hostSeek(fd: int32; offset: int; whence: int32): int {.importc: "lseek", header: "<unistd.h>".}
-proc hostWrite(fd: int32; p: pointer; n: int): int {.importc: "write", header: "<unistd.h>".}
-proc hostRead(fd: int32; p: pointer; n: int): int {.importc: "read", header: "<unistd.h>".}
 proc hostTruncate(fd: int32; size: int): int32 {.importc: "ftruncate", header: "<unistd.h>".}
 proc hostExitNow(code: int32) {.importc: "_exit", header: "<unistd.h>".}
-proc hostMmap(address: nil pointer; size: uint; prot, flags, fd: int32; offset: int): nil pointer {.
-  importc: "mmap", header: "<sys/mman.h>".}
-
 proc hostKill(pid, signal: int32): int32 {.importc: "kill", header: "<signal.h>".}
-proc hostClose(fd: int32): int32 {.importc: "close", header: "<unistd.h>".}
 proc hostSetTimer(which: int32; wanted, old: nil pointer): int32 {.importc: "setitimer", header: "<sys/time.h>".}
 
 const
@@ -100,14 +92,6 @@ proc isPrivate*(id: int32): bool =
                  FnAffinity, FnClockGettime, FnMiCollect, FnMiOption, FnMiStatsMerge, FnMiStatsGet, FnTime, FnClock,
                  FnAtexit} or
     isStringCall(id) or (f >= FnPopcount and f <= FnMiSize) or (f >= FnPthreadCreate and f <= FnNanosleep) or f >= FnSin
-
-proc sharedMemory*(size: int): nil pointer =
-  ## All zero. Nil if there is none.
-  const
-    ReadWrite = 3'i32
-    SharedPages = int32(MapAnonymous or 1)
-  result = hostMmap(nil, uint(size), ReadWrite, SharedPages, -1'i32, 0)
-  if cast[int](result) == -1: result = nil
 
 proc prepareBatch*(b: Batch; asFile, traced: bool): bool =
   ## Opens the files. False if the system refuses.
@@ -154,15 +138,6 @@ proc errorKey*(kind: ErrorKind; places: openArray[SrcPos]): uint64 =
 proc empty(fd: int32) =
   discard hostTruncate(fd, 0)
   discard hostSeek(fd, 0, 0'i32)
-
-proc writeAll*(fd: int32; s: string): bool =
-  var text = s
-  var done = 0
-  while done < s.len:
-    let n = hostWrite(fd, cast[pointer](cast[uint](text.toCString) + uint(done)), s.len - done)
-    if n <= 0: return false
-    done += n
-  result = true
 
 proc replace*(fd: int32; s: string) =
   ## The contents of the file.
@@ -228,15 +203,6 @@ proc endRun*(b: Batch; code: int; finding: Finding; heapRefused: bool) =
     b.shared.finding = finding
     b.shared.heapRefused = heapRefused
     hostExitNow int32(code)
-
-proc contents*(fd: int32): string =
-  result = ""
-  discard hostSeek(fd, 0, 0'i32)
-  var part = newString(65536)
-  while true:
-    let n = hostRead(fd, cast[pointer](part.toCString), part.len)
-    if n <= 0: return
-    result.add part.substr(0, n - 1)
 
 proc showRun*(b: Batch) =
   ## What the last run has written.

@@ -140,11 +140,13 @@ proc openAgain(m: Machine; h: var Host; a: Regs; p: Pointer; file: pointer; dest
 proc printedCall(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Scalar): Failure =
   ## A call for `stdout`. Its text goes the way of `printf`.
   result = ok()
+  if f == FnFputc:
+    putByte m, h, a[0], dest
+    return
   var s: Buffer = @[]
   case f
   of FnFputs: result = fetchText(m, toPointer(a[0]), high(int), s)
   of FnFprintf: result = format(m, toPointer(a[1]), a, 2, n, s)
-  of FnFputc: s.add uint8(a[0].bits and 0xff'u64)
   of FnFwrite:
     let total = max(cast[int](a[1].bits * a[2].bits), 0)
     result = fetch(m, toPointer(a[0]), total, s)
@@ -164,7 +166,6 @@ proc printedCall(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Sca
   if result.failed: return
   case f
   of FnFputs, FnFprintf: dest = number(s.len)
-  of FnFputc: dest = number(int(s[0]))
   of FnFwrite: dest = if a[1].bits == 0'u64: number(0) else: a[2]
   else: discard
   if not putText(m, h, s): dest = number(if f == FnFwrite: 0 else: Eof)

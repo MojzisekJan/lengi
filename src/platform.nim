@@ -324,3 +324,14 @@ else:
   proc hostEventFd*(first: uint32; flags: int32): int32 {.importc: "eventfd", header: "<sys/eventfd.h>".}
 
 proc hostGetentropy*(buf: pointer; n: int): int32 {.importc: "getentropy", header: "<sys/random.h>".}
+
+proc hostMmap(address: nil pointer; size: uint; prot, flags, fd: int32; offset: int): nil pointer {.
+  importc: "mmap", header: "<sys/mman.h>".}
+
+proc sharedMemory*(size: int): nil pointer =
+  ## Zeros that the processes made later share, or nil.
+  const
+    ReadWrite = 3'i32
+    SharedPages = int32(MapAnonymous or 1)
+  result = hostMmap(nil, uint(size), ReadWrite, SharedPages, -1'i32, 0)
+  if cast[int](result) == -1: result = nil

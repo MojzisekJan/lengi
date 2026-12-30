@@ -1,6 +1,6 @@
 lengi: error: broken-contract: clampTo breaks its ensures: result <= most and result <= x
-  at ../../..tests/bad/contract_ensures.nim(6, 35) in clampTo
-  called from ../../..tests/bad/contract_ensures.nim(10, 6) in the top level of contract_ensures.nim
+  at tests/bad/contract_ensures.nim(6, 35) in clampTo
+  called from tests/bad/contract_ensures.nim(10, 6) in the top level of contract_ensures.nim
   result is 6
   most is 5
   x is 7

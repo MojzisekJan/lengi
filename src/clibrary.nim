@@ -6,7 +6,13 @@
 
 const
   FileLockSign = when defined(macosx): "850045863" else: "0"    ## `PTHREAD_MUTEX_INITIALIZER` begins with it
+  RangeErrors = when defined(macosx): "0" else: "1"     ## whether `ldexp` sets `errno`
   ErrnoPlace = when defined(macosx): "__error" else: "__errno_location"
+
+const LibraryFunctions* = ["qsort", "bsearch", "mempcpy", "stpcpy", "memmem", "ctermid", "explicit_bzero", "inet_ntoa",
+  "posix_fallocate", "pthread_barrier_init", "pthread_barrier_destroy", "pthread_barrier_wait", "flockfile",
+  "funlockfile", "fmax", "fmin", "fmaxf", "fminf", "ldexp", "frexp", "copysignf", "modf"]
+  ## What a program without C files can call as well.
 
 const LibraryText* = """
 typedef unsigned long size_t;
@@ -171,7 +177,11 @@ char *inet_ntoa(struct lengi_address a) {
 
 int fallocate(int, int, long, long);
 int *""" & ErrnoPlace & """(void);
-int posix_fallocate(int file, long from, long size) { return fallocate(file, 0, from, size) ? *""" & ErrnoPlace & """() : 0; }
+int posix_fallocate(int file, long from, long size) {
+  int before = *""" & ErrnoPlace & """(), code = fallocate(file, 0, from, size) ? *""" & ErrnoPlace & """() : 0;
+  *""" & ErrnoPlace & """() = before;
+  return code;
+}
 
 long syscall(long, ...);
 
@@ -271,7 +281,8 @@ static double lengi_scaled(double x, int power) {
 
 double ldexp(double x, int power) {
   double result = lengi_scaled(x, power);
-  if (x != 0 && x - x == 0 && (result == 0 || result - result != 0)) *""" & ErrnoPlace & """() = 34;
+  int is_lost = x != 0 && x - x == 0 && (result == 0 || result - result != 0);
+  if (is_lost && """ & RangeErrors & """) *""" & ErrnoPlace & """() = 34;
   return result;
 }
 

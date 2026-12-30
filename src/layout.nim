@@ -119,7 +119,7 @@ proc place*(p: var Placer; size, align: int): int =
     result = roundUp(p.bits, align * 8) div 8
     p.bits = (result + size) * 8
 
-proc placeBits*(p: var Placer; f: var FieldInfo; unit: TypeInfo; align: int; packed: bool) =
+proc placeBits(p: var Placer; f: var FieldInfo; unit: TypeInfo; align: int; packed: bool) =
   ## A bit field continues after the previous one, unless it would then cross a border of its type.
   p.align = max(p.align, align)
   let unitBits = unit.size * 8
@@ -424,16 +424,22 @@ proc namedInfo(l: var Layout; name: Cursor): TypeInfo =
   if decl.body.kind == Symbol: typeInfo(l, decl.body)
   else: bodyInfo(l, decl.body, decl.pragmas)
 
+const NotAsked = -2      ## `size` of a type that is not in the table yet
+
+proc notAsked(): TypeInfo = TypeInfo(class: UnknownT, size: NotAsked, align: 1, typ: default(Cursor))
+
 proc typeInfo*(l: var Layout; typ: Cursor): TypeInfo =
   ## Size, alignment and kind of a type. `size` is -1 for `UnknownT`.
   if typ.kind == Symbol or typ.kind == SymbolDef:
     let s = symId(typ, l.prog.pool)
-    if l.named.hasKey(s): return l.named.getOrDefault(s, unknown(typ))
+    result = l.named.getOrDefault(s, notAsked())
+    if result.size != NotAsked: return
     result = namedInfo(l, typ)
     l.named[s] = result
   else:
     let key = typ.toUniqueId
-    if l.inPlace.hasKey(key): return l.inPlace.getOrDefault(key, unknown(typ))
+    result = l.inPlace.getOrDefault(key, notAsked())
+    if result.size != NotAsked: return
     result = bodyInfo(l, typ, default(Cursor))
     l.inPlace[key] = result
     l.keepAlive.add typ
@@ -472,7 +478,11 @@ proc importedConstant*(l: var Layout; decl: Cursor; value: var int64): string =
   let q = constantQuestion(l, decl, result)
   if result.len > 0: return
   let a = l.prog.answers.answerTo(q)
-  if a.values.len == 0: return "the C compiler gives no constant value for it: " & a.problem
+  if a.values.len == 0:
+    result = "the C compiler gives no constant value for it"
+    if not a.problem.contains("bit-field") and not a.problem.contains("integer constant expression"):   # these are of the question itself
+      result.add ": " & a.problem
+    return
   value = a.values[0]
 
 proc askHeaders*(p: Program; dir: string; known: proc (name: string): bool {.nimcall.}) =

@@ -4,7 +4,7 @@
 
 import std / [syncio, tables, strutils, dirs, paths, files]
 import "../compiler/src/lib" / symparser
-import values, messages, report, faults
+import platform, values, messages, report, faults
 
 const
   Separator* = "\t"
@@ -70,7 +70,7 @@ proc derived*(symbol, what: string): string =
   let dot = symbol.rfind('.')
   result = derivedName(symbol.substr(0, dot - 1), what) & symbol.substr(dot)
 
-proc initContracts*(): Contracts = 
+proc initContracts*(): Contracts =
   Contracts(on: false, list: initTable[string, Contract](), testers: initTable[string, bool](), skipped: @[],
             changes: @[], numbers: initTable[string, int](), trial: noWrongResult())
 

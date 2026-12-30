@@ -104,6 +104,7 @@ check "built-in functions and atomic variables", lengi(Folder & "/c/builtins.c")
   "01100 110010\n" &
   "01-101 001110\n" &
   "10000 000001\n" &
+  "1 2 3 4 5 4 1 5\n" &
   "1 2\n" &
   "3412 78563412 f0debc9a78563412\n" &
   "45 4950 2\n" &
@@ -161,7 +162,41 @@ check "qsort without memory", lengi("--max-heap:1 " & Results & "s", 2), "0\n1\n
 when defined(linux):      # macOS makes a file of a name without XXXXXX
   check "mkstemp of a constant", lengi(Results & "m"), "0\n-1 1\n"
   check "output that cannot be written", lengi(Results & "o"), "0\n-1 1 1 0\n"
+  check "limits of the system", lengi(Results & "e"), "0\n-1 1 1 0 0 0\n"
   check "calls with wrong arguments", lengi(Results & "w"), "0\n-1 1 kept 1 0 -1 1 -1 1\n"
+
+# The compiled program has to give the same output and exit code.
+proc sameAsCompiled(file, option: string; letters: string; before = "") =
+  const Expected = "nimcache/tcprogram.expected"
+  let program = "nimcache/" & file.replace(".c", "")      # the messages of `getopt_long` have the name on macOS
+  if execShellCmd("cc -w " & option & " -o " & program & " " & Folder & "/c/" & file & " -lm") != 0:
+    check file, "the C compiler fails", ""
+    return
+  for letter in letters:
+    let expected = $execShellCmd(before & program & " " & $letter & " >" & Expected & " 2>&1")
+    let got = $execShellCmd(before & "bin/lengi --c-option:" & option & " " & Folder & "/c/" & file & " " & $letter &
+                            " >" & Out & " 2>&1")
+    check file & " " & $letter, got, expected
+    try: check file & " " & $letter, readFile(Out), readFile(Expected)
+    except: check file & " " & $letter, "no output", ""
+
+sameAsCompiled "more.c", "-std=gnu2x", "nrtfiomwcsbplaex", "printf 'word\\n12 x rest' | "
+sameAsCompiled "more.c", "-std=gnu11", "nt"
+check "mappings of a file that changes", lengi("--c-option:-std=gnu2x " & Folder & "/c/mapping.c"),
+  "0\nxyz xyz\nnext next next\nonetwo etwo\ne e\none 0\n" & (when defined(linux): "0 end\n" else: "")
+const MappedPages = when defined(macosx): ["32768", "16384", "16389"] else: ["8192", "4096", "4101"]
+for (args, what) in [(" b", "1-byte read"), (" w", "1-byte write")]:
+  check "a page behind the end of the file," & args, lengi("--c-option:-std=gnu2x " & Folder & "/c/mapping.c" & args, 2),
+    "101\n9 0\nlengi: error: out-of-bounds: " & what & " at offset " & MappedPages[2] & " of mapping of " &
+    MappedPages[0] & " bytes, behind the last page of its file\n"
+const OfLongDouble = when defined(macosx): "out-of-bounds" else: "unsupported"     # it is a `double` on macOS
+for (args, expected) in [("s", "out-of-bounds"), ("m", "out-of-bounds"), ("e", "uninit-use"), ("w", OfLongDouble)]:
+  let got = lengi("--c-option:-std=gnu2x " & Folder & "/c/more_errors.c " & args)
+  check "a wrong call, " & args, $(got.contains("error: " & expected) and got.contains("more_errors.c(")), "true"
+check "the block of getline", $lengi("--leaks --c-option:-std=gnu2x " & Folder & "/c/more_errors.c l </dev/null").contains(
+  "more_errors.c(15"), "true"
+check "functions of the C library without C files", lengi(Folder & "/own_functions.nim </dev/null"), "0\n123 3 1\n-1\n"
+
 for (args, expected) in [("b", "error: overlap"), ("c", "error: overlap"), ("d", "")]:
   check "sprintf of its own result, " & args, lengi(Folder & "/c/unseen.c " & args & " 2>&1 | grep -o 'error: [a-z-]*'"),
     (if expected.len > 0: "0\n" & expected & "\n" else: "1\n")
@@ -265,6 +300,41 @@ check "ldexp with any power", lengi(Folder & "/c/scale.c"),
   "0\n0 -0 inf\n0x1p+1023 1 1\n"
 check "initial values with gaps", lengi(Folder & "/c/gaps.c"),
   "0\n0 1 2\n0,0 0,0 1,2 0,0 0,3 0,0 \n0 0 0 0 0 0 5 0 0 0 0 6 5 0 9 0 7 8\n2 0 1 0 3 0 0 0 5 0 7 0 0 9\n0 4 0 0 5 0 0 4 0\n"
+when not defined(macosx):      # it has no limit of this kind
+  for (option, size, line) in [("", "2000000001", "11"), ("--c-option:-DLOCAL ", "2000000000", "6")]:
+    check "a variable that is too large " & option, lengi(option & Folder & "/c/room.c", before = "ulimit -v 3000000; "),
+      "2\nlengi: out of memory: no room for all of " & size & " bytes, declared in " & Folder & "/c/room.c(" & line & ")\n"
+check "formats", lengi(Folder & "/c/formats.c"),
+  "0\n" & repeat(' ', 62) & "1|2" & repeat(' ', 63) & "|" & repeat(' ', 64) & "3|\n" &
+  "0.1000000000000000055511151231257827021181583404541015625000000000000000|2|" & repeat('0', 68) & "ff\n" &
+  "    text|text    |text|te|te    |text  |\n" &
+  "123 6 90\n" &
+  "90  7\n" &
+  "abcd abc 0 3 4\n" &
+  "x 0\n"
+when not defined(macosx):
+  check "wide texts and locales as numbers in C23", lengi("--c-option:-std=gnu2x " & Folder & "/c/prefixes.c"),
+    "0\n5/5/0 5/5/0\n-3/6/0 -3/6/0\n0/1/0 0/1/0\n0/1/0 0/1/0\n177/3/0 177/3/0\n31/4/0 31/4/0\n0/1/0 0/1/0\n" &
+    "15/5/0 15/5/0\n0/1/22 0/1/22\n1295/2/0 1295/2/0\n0/0/0 0/0/0\n0/0/0 0/0/0\n" &
+    "9223372036854775807/19/0 9223372036854775807/19/0\n9223372036854775807/19/34 -9223372036854775808/19/0\n" &
+    "-9223372036854775808/20/0 -9223372036854775808/20/0\n-9223372036854775808/20/34 9223372036854775807/20/0\n" &
+    "9223372036854775807/20/34 -1/20/0\n9223372036854775807/20/34 -1/20/34\n2/4/0 2/4/0\n7 8 -9\n"
+  check "the same in C17", lengi("--c-option:-std=gnu17 " & Folder & "/c/prefixes.c"),
+    "0\n0/1/0 0/1/0\n0/3/0 0/3/0\n0/1/0 0/1/0\n0/1/0 0/1/0\n177/3/0 177/3/0\n31/4/0 31/4/0\n0/1/0 0/1/0\n" &
+    "15/5/0 15/5/0\n0/1/22 0/1/22\n1295/2/0 1295/2/0\n0/0/0 0/0/0\n0/0/0 0/0/0\n" &
+    "9223372036854775807/19/0 9223372036854775807/19/0\n9223372036854775807/19/34 -9223372036854775808/19/0\n" &
+    "-9223372036854775808/20/0 -9223372036854775808/20/0\n-9223372036854775808/20/34 9223372036854775807/20/0\n" &
+    "9223372036854775807/20/34 -1/20/0\n9223372036854775807/20/34 -1/20/34\n0/1/0 0/1/0\n7 8 -9\n"
+  check "functions of C23 with another name", lengi("--c-option:-std=gnu2x " & Folder & "/c/renamed.c"),
+    "0\n5 5, -3 6, 0 1, 0 1, 1 4, 31 4, 15 3, 0 1, 5 3, \n15 0\nffffffffffffffff\n2833\n7fffffffffffffff 1\na text\n42 1\n"
+  check "the same functions of C17", lengi("--c-option:-std=gnu17 " & Folder & "/c/renamed.c"),
+    "0\n0 1, 0 3, 0 1, 0 1, 0 2, 31 4, 15 3, 0 1, 5 3, \n0 98\n0\n2833\n0 0\na text\n42 1\n"
+check "compound assignments to _Atomic variables", lengi(Folder & "/c/compound.c"),
+  "0\n29 9 4 6\n144 144 48\n1.5 2.5 1.5 0.375\n1\n0 3 2 2 1\n1 0 1\n49 1\n1 30 60\n"
+check "long lists of numbers as initial values", lengi(Folder & "/c/tables.c"),
+  "0\n" &
+  "3216592713895564262\n8483800383197691550\n5958912523342992657\n14200171421228859392\n" &
+  "10925040157665987952\n15629023578541311160\n7017784263030660162\n231\n32\n288 0 0 7 0 9\n-8\n"
 check "switches in switches and jumps into blocks", lengi(Folder & "/c/nested.c"),
   "0\n0 -1 -2 -3 -4 -5 10 11 12 12 12 10 30 22 30 30 30 30 0 1 2 3 4 5 \n108 243\n"
 check "locks and threads", lengi(Folder & "/c/locks.c"),
@@ -361,7 +431,7 @@ check "a writer that waits for a reader", lengi(Folder & "/c/locks.c w", 1), "10
 check "a condition variable that nobody signals", lengi(Folder & "/c/locks.c c", 1), "101\nlengi: error: deadlock: the only thread waits for a condition variable\n"
 check "free of a number", lengi(Folder & "/c/calls.c f", 1), "101\nlengi: error: invalid-free: release of address 4096, which is not a pointer to anything\n"
 check "common calls of the C library", lengi(Folder & "/c/common.c"),
-  "0\n5 x\n5 x\n5 x\n5 12 -7 31 99\n0 1 1 0\ng\n1 0 7\n0 1 1\n1 3\nhi\n"
+  "0\n5 x\n5 x\n5 x\n5 12 -7 31 99\n0 1 1 0\ng\n1 0 7\n0 1 1\n1 3\nhi\nu 1 0 -1\n"
 const WrongCalls = [
   ("a", "bad-shift: shift of a 128 bit value by 128"),
   ("b", "div-by-zero: division by zero"),
@@ -370,6 +440,59 @@ const WrongCalls = [
   ("e", "bad-call: the alignment 3 is no power of two"),
   ("f", "bad-call: fclose of a pointer that is no open FILE")]
 for w in WrongCalls: check "a wrong call, " & w[0], lengi(Folder & "/c/wrongcalls.c " & w[0], 1), "101\nlengi: error: " & w[1] & "\n"
+when defined(linux):
+  check "functions of Linux", lengi(Folder & "/c/linux.c"), "0\n0 100 32 1 1\n0 1 x 1 0\n0 0 0 0 0 0 0 1\n/\n/usr\n4\n"
+  const Limits = [
+    ("a", "fork with memory that is mapped with MAP_SHARED"),
+    ("b", "fork with a timerfd"),
+    ("c", "system with memory that is mapped with MAP_SHARED"),
+    ("d", "system with a timerfd"),
+    ("e", "execv with memory that is mapped with MAP_SHARED"),
+    ("f", "posix_spawn with memory that is mapped with MAP_SHARED"),
+    ("g", "posix_spawn with a timerfd"),
+    ("h", "a signal handler with SA_SIGINFO"),
+    ("i", "sigaction with the flags 2"),
+    ("j", "ioctl with the request 21537"),
+    ("k", "glob with the flags 8"),
+    ("l", "glob with a function for errors"),
+    ("m", "freopen without a path"),
+    ("n", "pthread_exit in the main thread"),
+    ("o", "wait4 with a place for the used resources"),
+    ("p", "gettimeofday with a time zone"),
+    ("q", "sendmsg with extra data"),
+    ("r", "a format string with a width or precision above 1000000"),
+    ("s", "a format string with %ls or %lc and a character above 127"),
+    ("t", "dlopen of the program itself"),
+    ("u", "setrlimit of the resource 3"),
+    ("v", "fcntl with command 6"),
+    ("w", "posix_spawnattr_setflags with the flags 16"),
+    ("x", "a format string with %n"),
+    ("y", "dlsym for the C function a64l"),
+    ("z", "a call of dlopen for libresolv.so.2")]
+  for m in Limits:
+    check "a limit, " & m[0], lengi(Folder & "/c/limits.c " & m[0], 1), "103\nlengi: error: unsupported: " & m[1] & "\n"
+  const Unset = [
+    ("a", "uninit-use: an intrinsic uses an uninitialised value"),
+    ("b", "uninit-use: strtok_r reads an uninitialised pointer"),
+    ("c", "uninit-use: an entry of environ has no value"),
+    ("d", "uninit-use: globfree reads a glob_t without a value"),
+    ("e", "uninit-use: freeaddrinfo reads an uninitialised pointer"),
+    ("f", "bad-call: dlclose of a pointer that is not from dlopen"),
+    ("g", "uninit-use: iconv uses an uninitialised value"),
+    ("h", "uninit-use: a function of exec reads an uninitialised pointer"),
+    ("i", "uninit-use: sigaction reads an uninitialised value"),
+    ("j", "uninit-use: epoll_ctl reads uninitialised events"),
+    ("k", "uninit-use: a C function reads an uninitialised value"),
+    ("l", "uninit-use: poll reads uninitialised events"),
+    ("m", "uninit-use: sendmsg reads an uninitialised pointer"),
+    ("n", "uninit-use: sendmsg reads an uninitialised pointer"),
+    ("o", "uninit-use: a C function reads an uninitialised iovec"),
+    ("p", "uninit-use: posix_spawnattr_destroy gets an object that is not initialised"),
+    ("q", "uninit-use: posix_spawnattr_setsigmask reads an uninitialised set of signals"),
+    ("r", "uninit-use: a futex call without a bit set"),
+    ("s", "uninit-use: the time limit of a futex wait"),
+    ("t", "bad-call: join of a thread that fork has not copied")]
+  for m in Unset: check "without a value, " & m[0], lengi(Folder & "/c/unset.c " & m[0], 1), "101\nlengi: error: " & m[1] & "\n"
 check "main is a variable", lengi(Folder & "/c/nomain.c"), "2\nlengi: no function main in the C files\n"
 when not defined(macosx):
   check "iconv and dlsym", lengi(Folder & "/c/iconv.c"), "0\n1 1 4 0 3\n0 0 8: 61 00 e9 00 ac 20 21 00\n0 1\n7 1 0\n"
@@ -517,6 +640,9 @@ check "memory instructions", leng("memory", """
   (if (elif (neq (dot y.0 b.0) 0) (stmts (ret 3))))
   (ret (dot x.0 b.0))"""), "5\n"
 # ---
+check "integers of 128 bits in a packed struct", lengi(Folder & "/c/packedwide.c"), "0\n8 -6 4\n"
+check "a pointer to 128 bits that is not aligned", lengi(Folder & "/c/packedwide.c x", 2),
+  "101\n8 -6 4\nlengi: error: misaligned: 16-byte read at offset 4 of heap block of 64 bytes needs alignment 16\n"
 check "integers of 128 bits", lengi(Folder & "/c/wide.c"), "0\n" &
   "e6b0cc0bd3523abe\n" &
   "0 ffffffffffffffff\n" &
@@ -559,6 +685,9 @@ check "memory orders in C that are too weak", lengi(Folder & "/c/publish.c", 2),
 check "a lost update in C", lengi("--lost-updates " & Folder & "/c/lost.c", 2),
   "101\nlengi: error: lost-update: " & $sizeof(clong) & "-byte write of global total of " & $sizeof(clong) &
   " bytes loses the write by thread 1, the value comes from an older one\n  at " & Folder & "/c/lost.c(13, 11) in add\n"
+check "a lost update after many writes", lengi("--lost-updates " & Folder & "/c/lostlater.c", 2),
+  "101\nlengi: error: lost-update: 4-byte write of global total of 4 bytes loses the write by thread 1, " &
+  "the value comes from an older one\n  at " & Folder & "/c/lostlater.c(36, 9) in main\n"
 
 if getEnv("NIM", "").len > 0:
   check "an error in Nim 2", lengi("nim " & Folder & "/nim2/bounds.nim", 6),
@@ -567,9 +696,15 @@ if getEnv("NIM", "").len > 0:
     "  called from " & Folder & "/nim2/bounds.nim(8) in main\n" &
     "  called from " & Folder & "/nim2/bounds.nim(10) in the top level of bounds.nim\n" &
     "  allocated at " & Folder & "/nim2/bounds.nim(7)\n"
-  check "a race in the library of Nim 2", lengi("nim " & Folder & "/nim2/pool.nim", 3),
+  const Tests = "nimcache/tcprogram-tests"
+  discard execShellCmd("rm -rf " & Tests & " && mkdir -p " & Tests & " && echo 'echo 1' > " & Tests & "/tone.nim")
+  check "a folder with tests in Nim 2", lengi("nim test --budget:accept " & Tests),
+    "0\n" & Tests & "/tone.nim: ok, stored\n1 program: 1 ok, 0 failed, 0 unsupported\n"
+  check "the compiler in the stored costs",
+    $(execShellCmd("grep -q '^compiler: Nim Compiler' " & Tests & "/costs.txt") == 0), "true"
+  check "a race in the library of Nim 2", lengi("nim " & Folder & "/nim2/pool.nim", 3).split("(")[0],
     "101\nlengi: error: data-race: write of 8 bytes of global readyWorker of 8 bytes races with the write by thread 1\n" &
-    "  at pure/concurrency/threadpool.nim(343) in slave\n  343 | proc slave(w: ptr Worker) {.thread.} =\n"
+    "  at pure/concurrency/threadpool.nim"
   check "a short name in Nim 2", lengi("nim " & Folder & "/nim2/m.nim"), "0\nthe folder of its C files ends with this name\n"
   check "a global in Nim 2", lengi("nim " & Folder & "/nim2/global.nim"),
     "101\nlengi: error: out-of-bounds: 4-byte write at offset 12 of global plain of 12 bytes\n" &

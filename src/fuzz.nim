@@ -9,9 +9,7 @@
 ## it is given as a number of runs.
 
 import std / [syncio, strutils, tables, monotimes]
-import values, modules, trace, inputs
-
-proc hostClose(fd: int32): int32 {.importc: "close", header: "<unistd.h>".}
+import values, modules, trace, inputs, hostfiles
 
 type
   Entry = object
@@ -54,6 +52,7 @@ const
   MaxWord = 16
   MaxWords = 1024
   ReduceRuns = 3000
+  ReduceSeconds = 60'i64
 
 proc setUp*(f: Fuzzer; seeds: seq[string]; seed: int; limits: Limits; answer: int32; repeat: Repeat; given = "") =
   ## `given` is the first input if it is not empty.
@@ -290,15 +289,20 @@ proc attempt(f: Fuzzer; text: string; key: uint64; same: var bool): bool =
   same = not r.stopped and r.verdict == Failing and r.key == key
   result = false
 
+proc hasTime(f: Fuzzer; last: int; start: int64): bool =
+  ## For another run that makes the input shorter. One that ends in an endless loop can take seconds.
+  f.runs < last and ticks(getMonoTime()) - start < ReduceSeconds * 1_000_000_000'i64
+
 proc reduce(f: Fuzzer; key: uint64): bool =
   ## Makes the failing input shorter and simpler as long as the error stays. True in a new process.
   let last = f.runs + ReduceRuns
+  let start = ticks(getMonoTime())
   var same = false
   var size = max(f.current.len div 2, 1)
-  while f.current.len > 0 and f.runs < last:
+  while f.current.len > 0 and hasTime(f, last, start):
     var at = 0
     var shorter = false
-    while at < f.current.len and f.runs < last:
+    while at < f.current.len and hasTime(f, last, start):
       let next = cut(f.current, at, size)
       if attempt(f, next, key, same): return true
       if same:
@@ -309,7 +313,7 @@ proc reduce(f: Fuzzer; key: uint64): bool =
     elif not shorter: break
   for i in 0 ..< f.current.len:
     for c in ['0', 'a', ' ']:
-      if f.current[i] == c or f.runs >= last: break
+      if f.current[i] == c or not hasTime(f, last, start): break
       var next = f.current
       next[i] = c
       if attempt(f, next, key, same): return true

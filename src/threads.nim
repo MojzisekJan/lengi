@@ -614,7 +614,7 @@ proc readersOf(address: uint64): uint64 {.inline.} =
   address + ReadOnly
 
 proc readLock(t: var Threads; p: Pointer; site: Site; code: var int) =
-  var x = t.rwLocks.getOrDefault(p.address, freeRwLock())
+  let x = addr t.rwLocks.mgetOrPut(p.address, freeRwLock())
   if x.writer == t.current: code = EDEADLK
   elif x.writer >= 0: code = -1
   else:
@@ -623,10 +623,9 @@ proc readLock(t: var Threads; p: Pointer; site: Site; code: var int) =
     x.place = p
     code = 0
     acquire t.races, t.current, p.address, ofLock = true
-    t.rwLocks[p.address] = x
 
 proc writeLock(t: var Threads; p: Pointer; site: Site; code: var int) =
-  var x = t.rwLocks.getOrDefault(p.address, freeRwLock())
+  let x = addr t.rwLocks.mgetOrPut(p.address, freeRwLock())
   if x.writer == t.current: code = EDEADLK
   elif x.writer >= 0 or x.readers.len > 0: code = -1
   else:
@@ -636,10 +635,9 @@ proc writeLock(t: var Threads; p: Pointer; site: Site; code: var int) =
     code = 0
     acquire t.races, t.current, p.address, ofLock = true
     acquire t.races, t.current, readersOf(p.address), ofLock = true
-    t.rwLocks[p.address] = x
 
 proc rwUnlock(t: var Threads; p: Pointer): Failure =
-  var x = t.rwLocks.getOrDefault(p.address, freeRwLock())
+  let x = addr t.rwLocks.mgetOrPut(p.address, freeRwLock())
   result = ok()
   if x.writer == t.current:
     x.writer = -1
@@ -653,7 +651,6 @@ proc rwUnlock(t: var Threads; p: Pointer): Failure =
     x.readers.del i
     x.sites.del i
     release t.races, t.current, readersOf(p.address), ofLock = true
-  t.rwLocks[p.address] = x
   discard wake(t, OnRwLock, p.address, high(int))
 
 proc ownLocks*(t: Threads): seq[HeldLock] =
@@ -845,7 +842,7 @@ proc join(t: var Threads; m: Machine; a: Regs; code: var int; act: var Action): 
   let other = threadIndex(t, a[0])
   result = ok()
   if other < 0: return failure(BadCall, "join of a thread that does not exist")
-  if t.list[other].gone: return failure(BadCall, "join of a thread that `fork` has not copied")
+  if t.list[other].gone: return failure(BadCall, "join of a thread that fork has not copied")
   if t.list[other].joined: return failure(BadCall, "join of a thread that was already joined")
   if t.list[other].detached: return failure(BadCall, "join of a detached thread")
   if other == t.current: code = EDEADLK

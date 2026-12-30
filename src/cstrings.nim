@@ -1,8 +1,8 @@
 ## `string.h`, `ctype.h` and the functions of `stdlib.h` that turn text into numbers. They read the simulated memory
 ## byte by byte and not further than C does. A pointer in the result keeps the block of the argument.
 
-import std / strutils
-import values, memory, code, cnames, transfer, externs, cmath
+import std / [strutils, tables]
+import values, memory, modules, code, cnames, transfer, externs, cmath
 
 proc hostStrtol(s: pointer; stop: pointer; base: int32): int {.importc: "strtol", header: "<stdlib.h>".}
 proc hostStrtoul(s: pointer; stop: pointer; base: int32): uint {.importc: "strtoul", header: "<stdlib.h>".}
@@ -79,14 +79,13 @@ proc copyText(m: Machine; f: CFn; to, src: Pointer; n, used, room: int): Failure
 
 proc copyCall(m: Machine; f: CFn; a: Regs; dest: var Scalar): Failure =
   let most = if f in {FnStrncpy, FnStrncat}: limit(a[2]) else: high(int)
-  var text: Buffer = @[]
-  var old: Buffer = @[]
+  var len, old = 0
   dest = a[0]
-  result = fetchText(m, toPointer(a[1]), most, text)
-  if not result.failed and f in {FnStrcat, FnStrncat}: result = fetchText(m, toPointer(a[0]), high(int), old)
-  let room = if f == FnStrncpy: most else: text.len + 1   # strncpy fills the rest, and may write no zero
+  result = textLength(m, toPointer(a[1]), most, len)
+  if not result.failed and f in {FnStrcat, FnStrncat}: result = textLength(m, toPointer(a[0]), high(int), old)
+  let room = if f == FnStrncpy: most else: len + 1   # strncpy fills the rest, and may write no zero
   if not result.failed and room > 0:
-    result = copyText(m, f, toPointer(a[0]) + old.len, toPointer(a[1]), text.len, min(text.len + 1, most), room)
+    result = copyText(m, f, toPointer(a[0]) + old, toPointer(a[1]), len, min(len + 1, most), room)
 
 proc findChar(m: Machine; f: CFn; a: Regs; dest: var Scalar): Failure =
   ## The first or the last one. The zero at the end counts too.
@@ -163,19 +162,29 @@ proc nextToken(m: Machine; f: CFn; a: Regs; save: Pointer; dest: var Scalar): Fa
   touch m, save, 8, true
 
 proc duplicate(m: Machine; h: var Host; f: CFn; a: Regs; dest: var Scalar): Failure =
-  var text: Buffer = @[]
-  result = fetchText(m, toPointer(a[0]), (if f == FnStrndup: limit(a[1]) else: high(int)), text)
-  if not result.failed: result = blockFor(m, h, text.len + 1, false, dest)
+  var len = 0
+  result = textLength(m, toPointer(a[0]), (if f == FnStrndup: limit(a[1]) else: high(int)), len)
+  if not result.failed: result = blockFor(m, h, len + 1, false, dest)
   if not result.failed and dest.bits != 0'u64:
-    result = copyText(m, f, toPointer(dest), toPointer(a[0]), text.len, text.len, text.len + 1)
+    result = copyText(m, f, toPointer(dest), toPointer(a[0]), len, len, len + 1)
+
+const Spaces = {' ', '\t'..'\r'}
+
+proc binaryPrefix(text: Buffer): int =
+  ## Where the `0b` of a number such as ` -0b101` is, -1 if it has none.
+  result = 0
+  while char(text[result]) in Spaces: inc result
+  if char(text[result]) in {'+', '-'}: inc result
+  if char(text[result]) != '0' or char(text[result + 1]) notin {'b', 'B'} or char(text[result + 2]) notin {'0', '1'}:
+    result = -1
 
 proc numberCall(m: Machine; h: var Host; f: CFn; a: Regs; dest: var Scalar): Failure =
   ## The host gets all that may belong to a number. A byte that cannot be read is an error only if the host got there.
-  const Spaces = {' ', '\t'..'\r'}
   const Chars = {'0'..'9', 'a'..'z', 'A'..'Z', '+', '-', '.', '_', '(', ')'}
   let p = toPointer(a[0])
   let hasStop = f >= FnStrtol
-  let base = if f in {FnStrtol, FnStrtoll, FnStrtoul, FnStrtoull}: int32Of(a[2]) else: 10'i32
+  var base = 10'i32
+  if f in {FnStrtol, FnStrtoll, FnStrtoul, FnStrtoull} or f >= FnStrtol23: base = int32Of(a[2])
   var text: Buffer = @[]
   var c = ord(' ')
   var begun = false
@@ -188,16 +197,25 @@ proc numberCall(m: Machine; h: var Host; f: CFn; a: Regs; dest: var Scalar): Fai
     text.add(if result.failed: 0'u8 else: uint8(c))
   let whole = text.len - 1
   text.add 0'u8
+  var hidden = 0
+  let prefix = if base == 0'i32 or base == 2'i32: binaryPrefix(text) else: -1
+  if prefix >= 0:
+    if f >= FnStrtol23:
+      for i in prefix ..< text.len - 2: text[i] = text[i + 2]
+      base = 2'i32
+      hidden = 2
+    elif m.prog.cBodies.hasKey(mainProc(m.prog)):
+      text[prefix + 1] = 0'u8      # C17 has no such prefix. Code of Nimony is compiled with `_GNU_SOURCE`, as lengi is
   let start = data(text)
   var stop = start
   let place = cast[pointer](addr stop)
   case f
-  of FnStrtoul, FnStrtoull:
+  of FnStrtoul, FnStrtoull, FnStrtoul23, FnStrtoull23:
     dest = Scalar(bits: uint64(hostStrtoul(start, place, base)), prov: NoAlloc, init: true)
   of FnAtof, FnStrtod: dest = ofF64(hostStrtod(start, place))
   of FnStrtof: dest = ofF32(hostStrtof(start, place))
   else: dest = number(hostStrtol(start, place, base))
-  let used = cast[int](stop) - cast[int](start)
+  let used = cast[int](stop) - cast[int](start) + hidden
   touch m, p, used + 1, false
   if result.failed and used == whole: return
   result = ok()
@@ -218,9 +236,9 @@ proc textCall(m: Machine; h: var Host; f: CFn; a: Regs; dest: var Scalar): Failu
   of FnStrstr: result = findText(m, a, dest)
   of FnStrspn, FnStrcspn, FnStrpbrk: result = spanCall(m, f, a, dest)
   of FnStrnlen:
-    var text: Buffer = @[]
-    result = fetchText(m, toPointer(a[0]), limit(a[1]), text)
-    dest = number(text.len)
+    var len = 0
+    result = textLength(m, toPointer(a[0]), limit(a[1]), len)
+    dest = number(len)
   of FnStrtok: result = nextToken(m, f, a, ownPlace(m, h, $f, 8), dest)
   of FnStrtokR: result = nextToken(m, f, a, toPointer(a[2]), dest)
   of FnStrdup, FnStrndup: result = duplicate(m, h, f, a, dest)

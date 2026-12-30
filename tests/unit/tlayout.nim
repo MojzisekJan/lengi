@@ -279,7 +279,7 @@ proc compareModule(l: var Layout; dir, dest, module, body, expected: string) {.r
       ".check.c") != 0:
     fail "gcc rejects " & base & ".check.c"
     return
-  if execShellCmd("timeout 10 " & base & ".check > " & base & ".actual") != 0: fail base & ".check failed"
+  if execShellCmd("ulimit -t 10; " & base & ".check > " & base & ".actual") != 0: fail base & ".check failed"
   if execShellCmd("diff " & base & ".expected " & base & ".actual") != 0: fail "layout differs: " & base
 
 proc checkProgram(dir, dest: string) {.raises.} =

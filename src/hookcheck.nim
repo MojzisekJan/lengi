@@ -30,6 +30,7 @@ type
     closed*: seq[uint64]    ## the file descriptors that the hooks closed
     depth*: int             ## the number of frames around the hooks
     order*, step*: string   ## all calls, and the one that runs
+    value*: Pointer         ## `x`
     blamed*: int32          ## the hook with the mistake if no instruction failed, its number
 
 const
@@ -149,15 +150,8 @@ proc wantsTest*(t: var HookedType): bool =
     t.next = 2 * t.seen
     inc t.tests
 
-proc hostMmap(address: nil pointer; size: uint; prot, flags, fd: int32; offset: int): nil pointer {.
-  importc: "mmap", header: "<sys/mman.h>".}
-
 proc sharedPages*(): unchecked ptr HookAnswer =
-  const
-    ReadWrite = 3'i32
-    SharedAnonymous = int32(MapAnonymous or 1)
-  let p = hostMmap(nil, uint(sizeof(HookAnswer)), ReadWrite, SharedAnonymous, -1'i32, 0)
-  result = if cast[int](p) == -1: nil else: cast[unchecked ptr HookAnswer](p)
+  cast[unchecked ptr HookAnswer](sharedMemory(sizeof(HookAnswer)))
 
 proc isHarmless*(id: int32): bool =
   ## Hooks may call these C functions in a test. All others can change something outside of the process.

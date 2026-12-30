@@ -98,9 +98,7 @@ proc begin*(l: var Loans; i: int) =
   l.list[i].thread = l.thread
   l.list[i].changedAt = 0'i32
   l.list[i].bytes = newSeq[set[ByteState]](l.list[i].size)
-  var others = l.byOwner.getOrDefault(owner, newSeq[int32](0))
-  others.add int32(i)
-  l.byOwner[owner] = others
+  l.byOwner.mgetOrPut(owner, @[]).add int32(i)
 
 proc finish*(l: var Loans; i: int): bool =
   ## True if no other loan of the allocation is active.
@@ -109,12 +107,10 @@ proc finish*(l: var Loans; i: int): bool =
   l.list[i].endedAt = l.clock
   l.list[i].active = false
   l.list[i].bytes = @[]
-  var others: seq[int32] = @[]
-  for k in l.byOwner.getOrDefault(owner, newSeq[int32](0)):
-    if int(k) != i: others.add k
-  result = others.len == 0
+  let others = addr l.byOwner.getOrQuit(owner)
+  others[].delete others[].find(int32(i))
+  result = others[].len == 0
   if result: l.byOwner.del owner
-  else: l.byOwner[owner] = others
   inc l.ended
 
 proc activeOf*(l: Loans; owner: AllocId): seq[int32] = l.byOwner.getOrDefault(int32(owner), newSeq[int32](0))

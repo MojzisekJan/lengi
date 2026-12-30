@@ -3,7 +3,7 @@
 ## file elsewhere, and it writes there before the sandbox starts. So lengi does not use a folder with links.
 
 import std / [strutils, dirs, paths, files, syncio]
-import platform, report
+import platform, report, hostfiles
 
 type
   EntryKind = enum
@@ -17,7 +17,6 @@ const
 
 proc hostLstat(path: cstring; buf: pointer): int32 {.importc: "lstat", header: "<sys/stat.h>".}
 proc hostCreate(path: cstring; flags: int32; mode: uint32): int32 {.importc: "open", header: "<fcntl.h>".}
-proc hostClose(fd: int32): int32 {.importc: "close", header: "<unistd.h>".}
 proc hostGetpid(): int32 {.importc: "getpid", header: "<unistd.h>".}
 
 proc entryAt(name: string): EntryKind =
@@ -84,9 +83,8 @@ proc replaceFile*(file, text: string; mode = 0o644'u32): bool =
   let made = file & "-" & $hostGetpid()
   result = createNew(made, mode)
   if not result: return
-  try:
-    writeFile made, text
-    moveFile path(made), path(file)
-  except:
-    discard tryRemoveFile(path(made))
-    result = false
+  result = store(made, text)
+  if result:
+    try: moveFile path(made), path(file)
+    except: result = false
+  if not result: discard tryRemoveFile(path(made))

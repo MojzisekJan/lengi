@@ -71,13 +71,10 @@ const
   CUnreachable* = "\2"             ## `__builtin_unreachable()`
 
 proc newProgram*(): Program =
-  Program(pool: newPool(), tags: createLengTagPool(), readers: @[], roots: @[], bufs: @[], chunks: @[],
-          decls: @[], lazy: initTable[SymId, LazyProc](),
-          enumBases: initTable[SymId, Cursor](), exports: initTable[string, SymId](), init: @[],
-          main: NoSymId, hasNim: false, emits: @[], emitProblem: "", dir: "", cHeaders: initTable[string, bool](), cVectors: false,
-          answers: initTable[string, Answer](),
-          placed: initTable[int, PlacedObject](), cUnits: @[], cBodies: initTable[SymId, CFunction](), cProblems: @[],
-          files: @[])
+  Program(pool: newPool(), tags: createLengTagPool(), lazy: initTable[SymId, LazyProc](),
+          enumBases: initTable[SymId, Cursor](), exports: initTable[string, SymId](), main: NoSymId,
+          cHeaders: initTable[string, bool](), answers: initTable[string, Answer](),
+          placed: initTable[int, PlacedObject](), cBodies: initTable[SymId, CFunction]())
 
 proc hasDecl*(p: Program; s: SymId): bool =
   let i = int(uint32(s))
@@ -114,8 +111,7 @@ iterator loadedDecls*(p: Program): Cursor =
 proc hookSyms*(p: Program): seq[SymId] =
   ## The procs whose name starts with `=`.
   result = @[]
-  let procs = p.lazy
-  for s in keys(procs):
+  for s in keys(uncheckedBorrow(p.lazy)):
     if p.pool.symString(s).startsWith("="): result.add s
   for i in 0 ..< p.decls.len:
     if not cursorIsNil(p.decls[i]) and p.decls[i].stmtKind == ProcS:
@@ -352,7 +348,8 @@ proc endOfTree(text: StringView; start: int; isExported: var bool): int =
   var i = start
   while i < text.len:
     let c = text[i]
-    if c == '(':
+    if c > ')': discard      # most characters. All that matter are at most `)`
+    elif c == '(':
       inc depth
       if isAt(text, i + 1, "exportc"): isExported = true
     elif c == ')':

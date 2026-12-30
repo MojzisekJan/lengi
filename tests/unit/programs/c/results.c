@@ -12,6 +12,10 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#ifdef __linux__
+#include <sys/epoll.h>
+#include <sys/timerfd.h>
+#endif
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -24,7 +28,8 @@ static struct pair { int key, number; } pairs[300];
 static void libraries(void) {
   void *none = dlopen("libthatnobodyhas.so", RTLD_NOW);
   char *text = dlerror();
-  printf("%d %d %d\n", none == 0, text && strstr(text, "libthatnobodyhas.so") != 0, dlerror() == 0);
+  int isNamed = text && strstr(text, "libthatnobodyhas.so") != 0;
+  printf("%d %d %d\n", none == 0, isNamed, dlerror() == 0);
 }
 
 static void *useSecond(void *p) {
@@ -144,6 +149,20 @@ static void mistakes(void) {
 #endif
 }
 
+static void limits(void) {
+#ifdef __linux__
+  static struct epoll_event events[1000001];
+  errno = 0;
+  int result = timerfd_create(99, 0);
+  printf("%d %d ", result, errno == EINVAL);
+  errno = 0;
+  result = posix_fallocate(1, 0, 0);
+  printf("%d %d ", result == EINVAL, errno);
+  result = epoll_wait(epoll_create1(0), events, 1000001, 0);
+  printf("%d %d\n", result, errno);
+#endif
+}
+
 static int byKey(const void *a, const void *b) { return ((const struct pair *)a)->key - ((const struct pair *)b)->key; }
 
 /* Allocates until malloc gives nil: only for lengi with --max-heap. */
@@ -171,6 +190,7 @@ int main(int argc, char **argv) {
   case 'i': ignored(); break;
   case 'p': mappings(); break;
   case 'w': mistakes(); break;
+  case 'e': limits(); break;
   case 's': sortWithoutMemory(); break;
   }
   return 0;

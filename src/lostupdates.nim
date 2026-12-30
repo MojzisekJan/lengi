@@ -34,6 +34,7 @@ type
     writings: Table[uint64, Writing]         ## the last one
     places: seq[Table[int, uint64]]          ## by thread and instruction: what it has read last
     stamp: int                               ## the number of accesses
+    limit: int                               ## of `writings`, then the ones to freed memory are dropped
 
   Lost* = object
     code*: int             ## of the instruction that has read
@@ -47,8 +48,29 @@ type
     p*: ProcPtr
     pc*, base*: int
 
+const Most = 100_000
+
 proc initLostUpdates*(): LostUpdates =
-  LostUpdates(readings: @[], writings: initTable[uint64, Writing](), places: @[], stamp: 0)
+  LostUpdates(readings: @[], writings: initTable[uint64, Writing](), places: @[], stamp: 0, limit: Most)
+
+proc isThere(m: Memory; id: AllocId; address: uint64): bool =
+  var base, size = 0'u64
+  bounds m, id, base, size
+  address - base < size
+
+proc dropFreed*(u: var LostUpdates; m: Memory) =
+  ## Now and then: what is known about memory that is gone.
+  if u.writings.len < u.limit: return
+  var writings = initTable[uint64, Writing]()
+  for address, w in pairs(u.writings):
+    if isThere(m, w.prov, address): writings[address] = w
+  u.writings = ensureMove(writings)
+  for i in 0 ..< u.readings.len:
+    var readings = initTable[uint64, Reading]()
+    for address, r in pairs(u.readings[i]):
+      if isThere(m, r.prov, address): readings[address] = r
+    u.readings[i] = ensureMove(readings)
+  u.limit = max(Most, 2 * u.writings.len)
 
 proc hasRead*(u: var LostUpdates; me: int; p: Pointer; size: int; held: seq[HeldLock]; code: int; site: Site) =
   while u.readings.len <= me:

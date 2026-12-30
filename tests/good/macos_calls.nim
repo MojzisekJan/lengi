@@ -68,6 +68,8 @@ proc main =
   size = 2
   echo sysctl(key.toCString, addr count, addr size, nil, 0), " ", errnoPlace()[], " ", size
   echo sysctl(key.toCString, nil, addr size, nil, 0), " ", size
+  var needed {.noinit.}: csize_t
+  echo sysctl(key.toCString, nil, addr needed, nil, 0), " ", needed
 
   let long = cast[Bytes](alloc(4096))
   var room = 4096'u32

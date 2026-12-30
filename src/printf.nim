@@ -77,6 +77,10 @@ proc narrow(bits: uint64; size: int; signed: bool): int64 =
   if signed: cast[int64](bits shl shift) shr cast[int64](shift)
   else: cast[int64]((bits shl shift) shr shift)
 
+proc formatted(buf: pointer; size: int; format: var string; isFloat: bool; s: Scalar; v: int64): int =
+  int(if isFloat: formatFloat(buf, size, format.toCString, cast[float](s.bits))
+      else: formatInt(buf, size, format.toCString, v))
+
 proc addNumber(dest: var Buffer; spec: Spec; s: Scalar) =
   let isFloat = spec.letter in {'a', 'A', 'e', 'E', 'f', 'F', 'g', 'G'}
   let v = if spec.letter == 'p': cast[int64](s.bits) else: narrow(s.bits, spec.bits, spec.letter in {'d', 'i'})
@@ -85,25 +89,25 @@ proc addNumber(dest: var Buffer; spec: Spec; s: Scalar) =
   if spec.precision >= 0: format.add "." & $spec.precision
   if not isFloat and spec.letter notin {'c', 'p'}: format.add "ll"
   format.add spec.letter
-  var part = newSeq[uint8](64)
-  while true:
-    let buf = cast[pointer](addr part[0])
-    let n = int(if isFloat: formatFloat(buf, part.len, format.toCString, cast[float](s.bits))
-                else: formatInt(buf, part.len, format.toCString, v))
-    if n < part.len:
-      for i in 0 ..< n: dest.add part[i]
-      return
-    part = newSeq[uint8](n + 1)   # it was too short
+  var short {.noinit.}: array[64, uint8]
+  let n = formatted(cast[pointer](addr short[0]), short.len, format, isFloat, s, v)
+  if n < short.len:
+    for i in 0 ..< n: dest.add short[i]
+    return
+  let start = dest.len
+  dest.setLen start + n + 1      # one more for the zero
+  discard formatted(cast[pointer](addr dest[start]), n + 1, format, isFloat, s, v)
+  dest.shrink start + n
 
-proc padded(text: Buffer; spec: Spec): Buffer =
+proc addPadding(dest: var Buffer; n: int) =
+  for i in 0 ..< n: dest.add uint8(' ')
+
+proc addText(dest: var Buffer; text: Buffer; spec: Spec) =
   ## `%s` with a width.
   let left = spec.flags.contains('-')
-  result = @[]
-  if not left:
-    for i in text.len ..< spec.width: result.add uint8(' ')
-  for c in text: result.add c
-  if left:
-    for i in text.len ..< spec.width: result.add uint8(' ')
+  if not left: addPadding dest, spec.width - text.len
+  for c in text: dest.add c
+  if left: addPadding dest, spec.width - text.len
 
 proc isWide(spec: Spec): bool {.inline.} =
   ## `%ls` and `%lc`
@@ -162,7 +166,7 @@ proc format*(m: Machine; format: Pointer; a: Regs; first, count: int; dest: var 
         result = if isWide(spec): fetchWideText(m, toPointer(s), most, text) else: fetchText(m, toPointer(s), most, text)
         if result.failed: return
         texts.add Span(place: toPointer(s), size: min(text.len + 1, most) * (if isWide(spec): 4 else: 1))
-        for ch in padded(text, spec): dest.add ch
+        addText dest, text, spec
       else:
         if isWide(spec):
           var c = 0'u32

@@ -4,11 +4,12 @@
 ## The same holds for the file that tells another process of lengi what a run has found.
 
 import std / strutils
-import platform
+import platform, hostfiles
 
 const
   GetFlags = 1'i32       ## the command of `fcntl` that only works for an open descriptor
   SetFlags = 2'i32
+  Interrupted = 4'i32    ## EINTR
 
 {.feature: "assumeSync".}      # lengi has one thread
 
@@ -17,10 +18,8 @@ var resultFile = -1'i32
 var linesFile = -1'i32
 
 proc hostFcntl(fd, command, least: int32): int32 {.importc: "fcntl", header: "<fcntl.h>".}
-proc hostWrite(fd: int32; data: pointer; n: int): int {.importc: "write", header: "<unistd.h>".}
 proc hostPwrite(fd: int32; data: pointer; n, at: int): int {.importc: "pwrite", header: "<unistd.h>".}
-proc hostPread(fd: int32; data: pointer; n, at: int): int {.importc: "pread", header: "<unistd.h>".}
-proc hostClose(fd: int32): int32 {.importc: "close", header: "<unistd.h>".}
+proc hostPoll(files: pointer; n: uint; timeout: int32): int32 {.importc: "poll", header: "<poll.h>".}
 proc hostFstat(fd: int32; buf: pointer): int32 {.importc: "fstat", header: "<sys/stat.h>".}
 proc hostIsatty(fd: int32): int32 {.importc: "isatty", header: "<unistd.h>".}
 
@@ -83,13 +82,7 @@ proc addLines*(text: string): bool =
   result = text.len == 0 or linesFile >= 0'i32 and
     hostWrite(linesFile, cast[pointer](text.toCString), text.len) == text.len
 
-proc keptLines*(): string =
-  result = ""
-  var part = newString(65536)
-  while true:
-    let n = hostPread(linesFile, cast[pointer](part.toCString), part.len, result.len)
-    if n <= 0: return
-    result.add part.substr(0, n - 1)
+proc keptLines*(): string = contents(linesFile)
 
 proc renewStderr*() =
   ## Descriptor 2 is another file now, and lengi has changed it, not the program.
@@ -153,6 +146,11 @@ proc plain*(s: string): string =
       result.add s[i]
       inc i
 
+proc waitForRoom(fd: int32): bool =
+  ## The program may have made its stderr a file that does not wait. False if nobody reads it any more.
+  var file: array[2, int32] = [fd, 4'i32]      # a `struct pollfd` with POLLOUT
+  result = hostPoll(addr file, 1'u, -1'i32) > 0'i32 and (file[1] shr 16'i32) == 4'i32
+
 proc writeMessage*(text: string) =
   var s = text
   let start = cast[int](s.toCString)
@@ -160,5 +158,7 @@ proc writeMessage*(text: string) =
   while done < s.len:
     let n = hostWrite(messageFile, cast[pointer](start + done), s.len - done)
     if n > 0: done += n
+    elif n < 0 and hostErrno()[] == Interrupted: discard
+    elif n < 0 and hostErrno()[] == int32(EAGAIN) and waitForRoom(messageFile): discard
     elif messageFile != 2'i32 and hostFcntl(messageFile, GetFlags, 0'i32) < 0'i32: messageFile = 2'i32
     else: return

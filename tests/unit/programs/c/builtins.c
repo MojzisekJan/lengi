@@ -27,6 +27,11 @@ int main(void) {
     printf("%d%d%d%d%d%d\n", __builtin_isgreater(x, 0.0), __builtin_isgreaterequal(x, 0.0), __builtin_isless(x, 0.0),
            __builtin_islessequal(x, 0.0), __builtin_islessgreater(x, 0.0), __builtin_isunordered(x, 0.0));
   }
+  float small = 1e-40f;
+  double numbers[] = {NAN, INFINITY, -3, 1e-310, -0.0};
+  for (int i = 0; i < 5; i++) printf("%d ", __builtin_fpclassify(1, 2, 3, 4, 5, next(numbers[i])));
+  printf("%d %d %d\n", __builtin_fpclassify(1, 2, 3, 4, 5, small), fpclassify(small) == FP_SUBNORMAL, calls);
+  calls = 0;
   int seen = __builtin_isnan(next(2.0)) || __builtin_isfinite(next(1.0));
   printf("%d %d\n", seen, calls);
   printf("%x %x %llx\n", __builtin_bswap16(0x1234), __builtin_bswap32(0x12345678), (unsigned long long)__builtin_bswap64(0x123456789abcdef0ull));

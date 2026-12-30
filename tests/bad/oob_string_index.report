@@ -1,4 +1,4 @@
-lengi: error: out-of-bounds: 1-byte read at offset 67 of constant strlit of 67 bytes
+lengi: error: out-of-bounds: 1-byte read at offset 67 of constant string literal with header of 67 bytes
   at tests/bad/oob_string_index.nim(9, 8) in main
   called from tests/bad/oob_string_index.nim(13, 1) in the top level of oob_string_index.nim
   allocated at tests/bad/oob_string_index.nim(5, 11)

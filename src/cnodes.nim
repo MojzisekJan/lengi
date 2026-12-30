@@ -643,16 +643,55 @@ proc wideBinary(u: CUnit; op: Word; left, right: NodeId; token: int): NodeId =
            else: u.comma(call, place, token)
   if start != 0'i32: result = u.comma(start, result, token)
 
+proc alignOfPlace(u: CUnit; n: NodeId): int =
+  ## Lower than that of its type inside of a packed struct.
+  let x = u.nodes[int(n)]
+  result = u.alignOf(x.typ)
+  if x.kind == MemberN or x.kind == IndexN: result = min(result, u.alignOfPlace(x.a))
+
 proc wideUpdate(u: CUnit; op: Word; dest, right: NodeId; isPost: bool; token: int): NodeId =
   ## `dest op= right` where one of the two has 128 bits. The value comes first, then the place is read.
   var start = 0'i32
   let r = u.keep(right, token, start)
-  let address = u.keep(u.addressOf(dest, token), token, start)
+  let target = u.pointerTo(u.alignedType(u.typeOf(dest), u.alignOfPlace(dest)))
+  let address = u.keep(u.convert(u.addressOf(dest, token), target, token), token, start)
   let place = u.deref(address, token)
   let old = if isPost: u.keep(place, token, start) else: place
   result = u.assign(place, u.binary(op, old, r, token), token)
   if start != 0'i32: result = u.comma(start, result, token)
   if isPost: result = u.comma(result, old, token)
+
+proc emptyBlock(u: CUnit; token: int; first = 0'i32): NodeId =
+  u.blocks.add Block(parent: u.scope, vars: @[], hoisted: @[])
+  result = u.add(BlockS, NoType, token, first, val = int64(u.blocks.len - 1))
+
+proc swapUpdate(u: CUnit; op: Word; dest, right: NodeId; isPost: bool; token: int): NodeId =
+  ## `dest op= right` for an `_Atomic` variable, when no single operation does it: computes the new value until nobody
+  ## has changed the old one meanwhile.
+  let t = u.plain(u.typeOf(dest))
+  if u.scope < 0'i32 or u.isWide(t) or not u.isScalarType(t):
+    return u.oddNode("this assignment to an _Atomic variable", t, token)
+  # a float is compared by its bits
+  let raw = if u.kindOf(t) != FloatC: t elif u.sizeOf(t) == 4: UintT else: UlongT
+  var start = 0'i32
+  let place = u.keep(u.convert(u.addressOf(dest, token), u.pointerTo(raw), token), token, start)
+  let r = u.keep(right, token, start)
+  let old = u.nameNode(u.hiddenLocal(raw, token), token)
+  let now = u.nameNode(u.hiddenLocal(raw, token), token)
+  let oldPlace = u.addressOf(old, token)
+  let oldValue = u.deref(u.convert(oldPlace, u.pointerTo(t), token), token)
+  let newValue = u.deref(u.convert(u.addressOf(now, token), u.pointerTo(t), token), token)
+  let order = u.orderNode(token)
+  let load = u.assign(old, u.atomicNode(AtomicLoadC, raw, [place, order], token), token)
+  start = if start == 0'i32: load else: u.comma(start, load, token)
+  let compute = u.assign(newValue, u.binary(op, oldValue, r, token), token)
+  let args = [u.newNode(u.nodes[int(place)]), u.newNode(u.nodes[int(oldPlace)]), u.newNode(u.nodes[int(now)]),
+              u.numberNode(0'i64, BoolT, token), u.orderNode(token), u.orderNode(token)]
+  let swap = u.add(CompareSwapN, BoolT, token, b = u.list(args))
+  let again = u.comma(compute, u.unary(Bang, swap, token), token)
+  let loop = u.add(DoS, NoType, token, again, u.emptyBlock(token))
+  start = u.comma(start, u.add(BlockN, VoidT, token, u.emptyBlock(token, loop)), token)
+  result = u.comma(start, u.newNode(u.nodes[int(if isPost: oldValue else: newValue)]), token)
 
 proc update*(u: CUnit; op: Word; dest, right: NodeId; token: int): NodeId =
   ## `dest op= right`. The operation is `a op b` in its common type, its first operand is filled in later: a `NameN`
@@ -662,8 +701,8 @@ proc update*(u: CUnit; op: Word; dest, right: NodeId; token: int): NodeId =
   if u.hasQualifier(t, AtomicQ):
     let place = u.addressOf(dest, token)
     let plain = u.plain(t)
-    if not u.isInteger(plain) or not u.isInteger(u.typeOf(r)):
-      return u.oddNode("this assignment to an _Atomic variable", plain, token)
+    if u.kindOf(plain) != IntC or not u.isInteger(u.typeOf(r)) or op notin {Plus, Minus, Amp, Pipe, Caret}:
+      return u.swapUpdate(op, dest, r, false, token)
     let v = u.convert(r, plain, token)
     let order = u.orderNode(token)
     case op
@@ -671,8 +710,7 @@ proc update*(u: CUnit; op: Word; dest, right: NodeId; token: int): NodeId =
     of Minus: return u.atomicNode(AtomicSubFetchC, plain, [place, v, order], token)
     of Amp: return u.atomicNode(AtomicFetchAndC, plain, [place, v, order], token, op)
     of Pipe: return u.atomicNode(AtomicFetchOrC, plain, [place, v, order], token, op)
-    of Caret: return u.atomicNode(AtomicFetchXorC, plain, [place, v, order], token, op)
-    else: return u.oddNode("this assignment to an _Atomic variable", plain, token)
+    else: return u.atomicNode(AtomicFetchXorC, plain, [place, v, order], token, op)
   if not u.isPlace(dest) and u.nodeKind(dest) != OddN: u.fail "an assignment to a value", token
   if (u.isWide(t) or u.isWide(u.typeOf(r))) and u.nodeKind(dest) != OddN and u.isNumeric(dest):
     return u.wideUpdate(op, dest, r, false, token)
@@ -691,7 +729,8 @@ proc update*(u: CUnit; op: Word; dest, right: NodeId; token: int): NodeId =
 proc step*(u: CUnit; op: Word; dest: NodeId; isPost: bool; token: int): NodeId =
   let one = u.numberNode(1'i64, IntT, token)
   let t = u.typeOf(dest)
-  if u.hasQualifier(t, AtomicQ) and isPost and u.isInteger(t):
+  if u.hasQualifier(t, AtomicQ) and isPost:
+    if u.kindOf(t) != IntC: return u.swapUpdate(op, dest, one, true, token)
     return u.atomicNode((if op == Plus: AtomicFetchAddC else: AtomicFetchSubC), u.plain(t),
                         [u.addressOf(dest, token), u.convert(one, u.plain(t), token), u.orderNode(token)], token)
   if isPost and u.isWide(t): return u.wideUpdate(op, dest, one, true, token)

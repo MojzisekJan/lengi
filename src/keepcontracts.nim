@@ -22,6 +22,7 @@
 
 import std / [syncio, tables, sets, strutils, dirs, paths, files]
 import modules, values, varparams, messages, contracts
+from keephooks import rewriteOrRaise
 
 type
   Tag = enum
@@ -239,8 +240,7 @@ proc findRoutine(k: var Keeper; s: SymId): Cursor =
       let file = folder & "/" & module & ".s.nif"
       if m.routines.len == 0 and folder.len > 0 and fileExists(path(file)): collect k, load(k, file), m.routines
     k.others[module] = m
-  let other = k.others.getOrDefault(module, Module(routines: initTable[SymId, Cursor]()))
-  result = other.routines.getOrDefault(s, default(Cursor))
+  result = k.others.getOrQuit(module).routines.getOrDefault(s, default(Cursor))
 
 # the text of a clause
 
@@ -1189,7 +1189,7 @@ proc addRoutine(k: var Keeper; b: var TokenBuf; n: Cursor) =
       b.openTag TagId(uint32(ord(ProcT) + 1))
     else: b.openTag n.cursorTagId
     b.appendLineInfo rawLineInfo(n)
-    addHeader k, b, n, (if split: derived(symbol, "plain") else: symbol), 
+    addHeader k, b, n, (if split: derived(symbol, "plain") else: symbol),
               (if split: Clauses + {ExportcT, BaseT} elif list.len > 0: Clauses + {InlineT, NoInlineT} else: {}),
               list.len > 0 and not split
     copyCode k, b, r.body
@@ -1287,9 +1287,11 @@ proc keepContracts*(folder, version: string; weak: bool; old: var seq[OldFile]):
       let name = file.substr(0, file.len - ".s.nif".len - 1)
       var list = ""
       let after = withTests(folder, library, file, name.substr(name.rfind('/') + 1), weak, list)
-      writeFile name & ListEnding, version & "\n" & list
+      rewriteOrRaise name & ListEnding, version & "\n" & list
       if list.contains(BrokenName):
-        writeFile file, after
+        rewriteOrRaise file, after
         old.add OldFile(name: file, content: before)
         old.add OldFile(name: name & ListEnding, content: version & "\n")
-  except: result = "cannot change the files of the compiler in " & folder
+  except:
+    discard restore(old)
+    result = "cannot change the files of the compiler in " & folder

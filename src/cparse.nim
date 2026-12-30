@@ -110,8 +110,8 @@ proc isTypeName(u: CUnit; t: Token): bool =
 
 proc startsDeclaration(u: CUnit): bool =
   if u.word in {AutoW, ExternW, InlineW, RegisterW, StaticW, TypedefW, AlignasW, NoreturnW, StaticAssertW,
-                ThreadLocalW, AttributeW}: return true
-  result = u.isTypeName(u.now) or u.text(u.now.word) == "__auto_type"
+                ThreadLocalW, AttributeW, AutoTypeW}: return true
+  result = u.isTypeName(u.now)
   # `T: ...` is a label also if T is a type
   if result and isWord(u.peek(1), Colon) and u.word == NoWord: result = false
 
@@ -452,7 +452,7 @@ proc specifiers(u: CUnit; s: var Specifiers) =
     of ComplexW: inc c.complexes
     else:
       if given: break
-      if u.now.kind == NameToken and u.text(u.now.word) == "__auto_type":
+      if w == AutoTypeW:
         s.isAuto = true
         typ = IntT
       elif u.isTypeName(u.now):

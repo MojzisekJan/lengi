@@ -21,7 +21,7 @@ type
     AlignofW = "_Alignof", AlignasW = "_Alignas", AtomicW = "_Atomic", BoolW = "_Bool", ComplexW = "_Complex",
     GenericW = "_Generic", NoreturnW = "_Noreturn", StaticAssertW = "_Static_assert", ThreadLocalW = "_Thread_local",
     AsmW = "asm", TypeofW = "typeof", AttributeW = "__attribute__", ExtensionW = "__extension__",
-    Int128W = "__int128", LabelW = "__label__", LastWord = " "
+    Int128W = "__int128", LabelW = "__label__", AutoTypeW = "__auto_type", LastWord = " "
 
   TokenKind* = enum
     EndToken, NameToken, NumberToken, CharToken, TextToken, SignToken, PackToken   ## PackToken: `#pragma pack`
@@ -55,7 +55,7 @@ const
                ("typeof_unqual", "typeof"), ("__alignof", "_Alignof"), ("__alignof__", "_Alignof"),
                ("alignof", "_Alignof"), ("alignas", "_Alignas"), ("static_assert", "_Static_assert"),
                ("__attribute", "__attribute__"), ("__thread", "_Thread_local"), ("thread_local", "_Thread_local"),
-               ("__complex__", "_Complex"), ("bool", "bool"), ("__int128_t", "__int128"),
+               ("__complex__", "_Complex"), ("__int128_t", "__int128"),
                ("<%", "{"), ("%>", "}"), ("<:", "["), (":>", "]")]
 
 proc slotOf(w: Words; s: string; start, stop: int): int =
@@ -104,7 +104,8 @@ proc knownWord*(t: Token): Word =
   ## `NoWord` for a literal and for a name of the program.
   if t.kind in {NameToken, SignToken} and t.word < int32(ord(LastWord)): Word(t.word) else: NoWord
 
-proc fileId(w: var Words; name: string): int16 =
+proc fileId(w: var Words; name: string; current = 0'i16): int16 =
+  if int(current) < w.files.len and w.files[int(current)] == name: return current
   for i in 0 ..< w.files.len:
     if w.files[i] == name: return int16(i)
   w.files.add name
@@ -138,7 +139,7 @@ proc directive(w: var Words; x: var Lexer; s: string) =
       if s[i] == '\\' and i + 1 < stop: inc i
       name.add s[i]
       inc i
-    x.file = fileId(w, name)
+    x.file = fileId(w, name, x.file)
     x.line = int32(line - 1)        # the next line has this number
     x.isNim = name.endsWith(".nim")
     if x.isNim: x.line = int32(line)

@@ -3,6 +3,8 @@
 import std / [syncio, envvars, strutils, paths, files]
 import values, messages
 
+{.feature: "assumeSync".}      # lengi has one thread
+
 type
   Place* = object
     ## One line of the call stack.
@@ -57,6 +59,8 @@ type
     hookOrder*: string     ## for `broken-hook`: the calls that show it, or ""
     values*: seq[string]   ## for `broken-contract`: `x is 5`
     valuePos*: SrcPos      ## and where the program destroys `x`
+    valueName*: string     ## of the variable `x` if it is declared on another line, or ""
+    valueDeclared*: SrcPos
     help*: string          ## "" for that of the kind
     threads*: seq[ThreadStack]   ## all of them for a deadlock of several threads, `stack` is empty then
     thread*: int           ## where the error happened, 0 is the main thread
@@ -325,21 +329,36 @@ proc show*(pos: SrcPos): string =
   elif pos.col == 0'i32: shortFile(pos.file) & "(" & $pos.line & ")"
   else: shortFile(pos.file) & "(" & $pos.line & ", " & $pos.col & ")"
 
+type SourceText = object
+  file, text: string
+  starts: seq[int]         ## of the lines
+
+var sourceTexts: seq[SourceText] = @[]     ## the files that were shown, because a table asks for many lines of one
+
+proc sourceText(file: string): int =
+  ## The index in `sourceTexts`, -1 if the file cannot be read.
+  for i in 0 ..< sourceTexts.len:
+    if sourceTexts[i].file == file: return i
+  if not fileExists(path(file)): return -1       # a pipe or a device could have no end
+  var text = ""
+  try: text = readFile(file)
+  except: return -1
+  var starts = @[0]
+  for i in 0 ..< text.len:
+    if text[i] == '\n': starts.add i + 1
+  result = sourceTexts.len
+  sourceTexts.add SourceText(file: file, text: text, starts: starts)
+
 proc sourceLine*(pos: SrcPos; dest: var string): bool =
   ## False when the file cannot be read or has no such line.
   if pos.file.len == 0 or pos.line < 1'i32: return false
-  var text = ""
-  let file = fromStart(pos.file)
-  if not fileExists(path(file)): return false       # a pipe or a device could have no end
-  try: text = readFile(file)
-  except: return false
+  let i = sourceText(fromStart(pos.file))
+  let line = int(pos.line)
+  if i < 0: return false
   dest = ""
-  var line = 1'i32
-  for c in text:
-    if c == '\n':
-      if line == pos.line: break
-      inc line
-    elif line == pos.line: dest.add c
+  if line > sourceTexts[i].starts.len: return false
+  let stop = if line < sourceTexts[i].starts.len: sourceTexts[i].starts[line] - 1 else: sourceTexts[i].text.len
+  dest = sourceTexts[i].text.substr(sourceTexts[i].starts[line - 1], stop - 1)
   result = dest.len > 0
 
 proc paint(p: Paint; code, s: string): string =
@@ -548,7 +567,9 @@ proc text*(r: Report; color: bool): string =
   addCapture result, p, r.capture
   if r.hookOrder.len > 0:
     result.add "  the test ran " & r.hookOrder & "\n"
-    result.add "  x is the value that the program destroys at " & show(r.valuePos) & "\n"
+    result.add "  x is the value "
+    if r.valueName.len > 0: result.add "in " & prettyName(r.valueName, "") & ", declared at " & show(r.valueDeclared) & ", "
+    result.add "that the program destroys at " & show(r.valuePos) & "\n"
     addSnippet result, p, r.valuePos
   for t in r.threads:
     result.add "  " & t.title & "\n"
@@ -694,6 +715,7 @@ proc json*(r: Report): string =
     result.add ",\"order\":"
     addJson result, r.hookOrder
     addPlace result, "value", r.valuePos
+    if r.valueName.len > 0: addPlace result, "declared", r.valueDeclared
   if r.threaded: result.add ",\"thread\":" & $r.thread & ",\"seed\":" & $r.seed
   if r.order.len > 0:
     result.add ",\"order\":"
@@ -745,6 +767,10 @@ proc useColor*(mode: ColorMode): bool =
   of AlwaysColor: true
   of NoColor: false
   of AutoColor: messagesOnTerminal() and getEnv("NO_COLOR").len == 0 and getEnv("TERM") != "dumb"
+
+proc settleColor*(style: var Style) =
+  ## Before the output of a run is kept: later nobody can see that it goes to a terminal.
+  if style.color == AutoColor: style.color = if useColor(AutoColor): AlwaysColor else: NoColor
 
 proc failedCheck*(stack: seq[Place]): int =
   ## The calls when the program ended itself: was that a failed `assert`, or a check that the compiler has added? The

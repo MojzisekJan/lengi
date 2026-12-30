@@ -3,12 +3,22 @@
 ## Pointers are simulated, so buffers are copied into host memory for the call and back.
 
 import std / [strutils, tables, syncio]
-import platform, values, memory, code, cnames, messages, transfer, cmath, arithmetic, printf, faults, wide
+import platform, values, memory, mapped, code, cnames, messages, transfer, cmath, arithmetic, printf, faults, wide
 
 type
+  FileId = object
+    device, inode: uint64
+
+  MappingKind = enum
+    PrivateMapping,      ## only kept if it is longer than its file
+    ReadOnlyMapping,     ## shared
+    WritableMapping      ## shared. The file gets the bytes at `munmap` or at the end
+
   Mapping = object
-    ## A shared writable mapping of a file. The file gets the bytes at `munmap` or at the end.
-    fd: int32
+    ## Of a file.
+    kind: MappingKind
+    fd: int32            ## -1 for a read-only one that is no longer than its file
+    file: FileId
     offset, size: int
     address: Pointer
 
@@ -39,6 +49,7 @@ type
     printed: Buffer            ## by `printf`, not written yet
     buffering*: int32          ## of `printf`, as in `setvbuf`
     printError*: bool          ## what `ferror` says about stdout
+    programName*: string       ## for `getprogname`
     libraryError*: string      ## for `dlerror`, "" for none
     variables: Pointer         ## the list that `environ` got from `setenv`, which has room at its end
     site*: Site                ## of the call, for new heap blocks
@@ -83,7 +94,6 @@ proc hostSetenv(name, value: pointer; overwrite: int32): int32 {.importc: "seten
 proc hostUnsetenv(name: pointer): int32 {.importc: "unsetenv", header: "<stdlib.h>".}
 proc hostRename(a, b: pointer): int32 {.importc: "rename", header: "<stdio.h>".}
 proc hostAccess(path: pointer; mode: int32): int32 {.importc: "access", header: "<unistd.h>".}
-proc hostGetcwd(buf: pointer; n: int): unchecked pointer {.importc: "getcwd", header: "<unistd.h>".}
 proc hostFtruncate(fd: int32; n: int): int32 {.importc: "ftruncate", header: "<unistd.h>".}
 proc hostFsync(fd: int32): int32 {.importc: "fsync", header: "<unistd.h>".}
 proc hostDup2(fd, copy: int32): int32 {.importc: "dup2", header: "<unistd.h>".}
@@ -103,6 +113,9 @@ proc hostMkdtemp(path: pointer): unchecked pointer {.importc: "mkdtemp", header:
 proc hostTruncate(path: pointer; n: int): int32 {.importc: "truncate", header: "<unistd.h>".}
 proc hostRand(): int32 {.importc: "rand", header: "<stdlib.h>".}
 proc hostSrand(seed: uint32) {.importc: "srand", header: "<stdlib.h>".}
+proc hostRandom(): int {.importc: "random", header: "<stdlib.h>".}
+proc hostSrandom(seed: uint32) {.importc: "srandom", header: "<stdlib.h>".}
+proc hostRandR(state: ptr uint32): int32 {.importc: "rand_r", header: "<stdlib.h>".}
 proc hostAbort() {.importc: "abort", header: "<stdlib.h>".}
 proc hostGetpid(): int32 {.importc: "getpid", header: "<unistd.h>".}
 proc hostGetppid(): int32 {.importc: "getppid", header: "<unistd.h>".}
@@ -121,17 +134,8 @@ proc initHost*(): Host =
        realStart: clockNow(0'i32),
        monotonicStart: clockNow(MonotonicClock), mappings: @[],
        files: initTable[int32, Handle](), own: initTable[string, Pointer](), printed: @[],
-       buffering: FullyBuffered, printError: false, libraryError: "", variables: nilPointer(), site: NoSite)
-
-proc cLength(m: Machine; p: Pointer; dest: var Scalar): Failure =
-  var n = 0
-  var s = unset()
-  while true:
-    result = readPart(m, p + n, 1, s)
-    if result.failed: return
-    if s.bits == 0'u64: break
-    inc n
-  dest = number(n)
+       buffering: FullyBuffered, printError: false, programName: "", libraryError: "",
+       variables: nilPointer(), site: NoSite)
 
 proc errnoPlace(m: Machine; h: var Host): Pointer =
   if h.errno.prov == NoAlloc:
@@ -187,13 +191,20 @@ proc currentFolder(): string =
   var s = buffer(4096)
   result = ""
   if hostGetcwd(data(s), 4096'u) == nil: return
-  for c in s:
-    if c == 0'u8: break
-    result.add char(c)
+  result = textOf(s)
 
 proc fileSize(fd: int32): int =
   var s = buffer(StatSize)
   result = if hostFstat(fd, data(s)) == 0'i32: cast[ptr int](addr s[SizeInStat])[] else: 0
+
+proc fileId(fd: int32): FileId =
+  ## The same for all descriptors of a file.
+  var s = buffer(StatSize)
+  result = FileId(device: 0'u64, inode: 0'u64)
+  if hostFstat(fd, data(s)) == 0'i32:
+    let device = cast[ptr uint64](addr s[0])[]
+    result.device = when defined(macosx): device and 0xffffffff'u64 else: device      # the mode comes next there
+    result.inode = cast[ptr uint64](addr s[8])[]
 
 proc fileNumber*(fd: int32): uint64 =
   ## The same for all descriptors of a pipe or a regular file, 0 for anything else. The two ends of a connection have
@@ -265,22 +276,51 @@ proc mapMemory(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure =
   if not isFile and (flags and MapShared) != 0: h.sharesPages = true
   if (a[2].bits and 0xffffffff'u64) != 0'u64: result = fillBytes(m.mem, p, size, 0'u8)   # else nothing can be read
   if not result.failed and got > 0: result = put(m, p, content, got)
-  if (a[2].bits and uint64(ProtWrite)) == 0'u64: freeze(m.mem, p)
-  elif isFile and (flags and MapShared) != 0:
-    # the program may close its descriptor before it unmaps
-    h.mappings.add Mapping(fd: hostDup(fd), offset: offset, size: size, address: p)
+  let isWritable = (a[2].bits and uint64(ProtWrite)) != 0'u64
+  if not isWritable: freeze(m.mem, p)
+  if not isFile: return
+  let kind = if (flags and MapShared) == 0: PrivateMapping elif isWritable: WritableMapping else: ReadOnlyMapping
+  let isLong = usableSize(fd, offset) < size
+  if kind == PrivateMapping and not isLong: return
+  # the program may close its descriptor before it unmaps
+  let own = if isLong or kind == WritableMapping: highFile(hostDup(fd)) else: -1'i32
+  h.mappings.add Mapping(kind: kind, fd: own, file: fileId(fd), offset: offset, size: size, address: p)
+  if isLong and own >= 0'i32: limitMapping m.mem, MappedFile(id: p.prov, fd: own, offset: offset)
+
+proc showWritten(m: Machine; h: Host; fd: int32; at: int; s: Buffer; n: int) =
+  ## The shared mappings of a file get what the program writes to it, at the place `at` or, if that is negative, just before
+  ## the position of the descriptor. The writes of a `FILE` do not come here.
+  const FromHere = 1'i32
+  let file = fileId(fd)
+  var at = at
+  for map in h.mappings:
+    if map.kind == PrivateMapping or map.file.inode != file.inode or map.file.device != file.device: continue
+    if at < 0: at = hostLseek(fd, 0, FromHere) - n
+    let first = max(at, map.offset)
+    let last = min(at + n, map.offset + map.size)
+    if first < last: setContent m.mem, map.address, first - map.offset, s, first - at, last - first
+
+proc showCut(m: Machine; h: Host; fd: int32; size: int) =
+  ## The same for a file that got shorter. It has zeros there when it grows again.
+  for map in h.mappings:
+    let start = max(size, map.offset)
+    let n = map.offset + map.size - start
+    if n > 0: showWritten m, h, fd, start, buffer(n), n
 
 proc writeBack(m: Machine; map: Mapping): Failure =
   ## A mapping can be larger than its file, which keeps its size.
+  result = ok()
+  let size = min(map.size, fileSize(map.fd) - map.offset)
+  if size <= 0: return
   var s: Buffer = @[]
-  result = fetch(m, map.address, map.size, s)
-  if not result.failed:
-    let size = min(map.size, fileSize(map.fd) - map.offset)
-    if size > 0: discard hostPwrite(map.fd, data(s), size, map.offset)
+  result = fetch(m, map.address, size, s)
+  if not result.failed: discard hostPwrite(map.fd, data(s), size, map.offset)
 
 proc finish(m: Machine; map: Mapping): Failure =
-  result = writeBack(m, map)
-  if not result.failed: discard hostClose(map.fd)
+  result = if map.kind == WritableMapping: writeBack(m, map) else: ok()
+  if result.failed: return
+  forgetFile m.mem, map.address.prov
+  if map.fd >= 0'i32: discard hostClose(map.fd)
 
 proc syncMemory(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure =
   ## `msync`. All of a mapping is written, which is always allowed.
@@ -290,12 +330,16 @@ proc syncMemory(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure =
     dest = number(-1)
     return
   for map in h.mappings:
-    if a[0].bits - map.address.address < uint64(map.size): return writeBack(m, map)
+    if a[0].bits - map.address.address < uint64(map.size):
+      return if map.kind == WritableMapping: writeBack(m, map) else: ok()
   if checkRead(m.mem, toPointer(a[0]), 1, 1).failed:
     setErrno m, h, ENOMEM
     dest = number(-1)
 
-proc sharesMemory*(h: Host): bool = h.sharesPages or h.mappings.len > 0
+proc sharesMemory*(h: Host): bool =
+  result = h.sharesPages
+  for map in h.mappings:
+    if map.kind == WritableMapping: result = true
 
 proc writeMappings*(m: Machine; h: var Host): Failure =
   ## At the end of the program.
@@ -562,13 +606,26 @@ proc readCall(m: Machine; fd: int32; f: CFn; a: Regs; dest: var int): Failure =
          else: hostGetdents(fd, data(s), n)
   result = if dest > 0: put(m, toPointer(a[1]), s, dest) else: ok()
 
-proc writeCall(m: Machine; fd: int32; f: CFn; a: Regs; dest: var int): Failure =
+proc appends(fd: int32): bool =
+  ## On Linux `pwrite` writes to the end of a file that was opened with `O_APPEND`, whatever its argument is.
+  when defined(macosx): result = false
+  else:
+    const
+      GetFlags = 3'i32
+      Append = 0x400'i32
+    result = (hostFcntl(fd, GetFlags, 0) and Append) != 0'i32
+
+proc writeCall(m: Machine; h: Host; fd: int32; f: CFn; a: Regs; dest: var int): Failure =
   let n = cast[int](a[2].bits)
   var s: Buffer = @[]
   result = fetch(m, toPointer(a[1]), n, s)
   if not result.failed:
     dest = if f == FnWrite: hostWrite(fd, data(s), n) else: hostPwrite(fd, data(s), n, cast[int](a[3].bits))
-    if dest > 0: noteOutput fd, s[dest - 1]
+    if dest <= 0: return
+    noteOutput fd, s[dest - 1]
+    if h.mappings.len > 0:
+      let at = if f == FnWrite: -1 elif appends(fd): fileSize(fd) - dest else: cast[int](a[3].bits)
+      showWritten m, h, fd, at, s, dest
 
 proc partsCall(m: Machine; h: var Host; fd: int32; f: CFn; a: Regs; dest: var int): Failure =
   ## `readv` and `writev`.
@@ -583,7 +640,9 @@ proc partsCall(m: Machine; h: var Host; fd: int32; f: CFn; a: Regs; dest: var in
   if f == FnWritev:
     result = gather(m, parts, s)
     if not result.failed: dest = hostWrite(fd, data(s), s.len - 1)
-    if dest > 0: noteOutput fd, s[dest - 1]
+    if dest > 0:
+      noteOutput fd, s[dest - 1]
+      if h.mappings.len > 0: showWritten m, h, fd, -1, s, dest
   else:
     for i in 0 ..< parts.len: parts[i].size = roomAt(m, parts[i].place, parts[i].size)
     s = buffer(total(parts))
@@ -605,14 +664,18 @@ proc fileCall(m: Machine; h: var Host; f: CFn; a: Regs; dest: var Scalar): Failu
   result = ok()
   case f
   of FnRead, FnPread, FnGetdents: result = readCall(m, fd, f, a, r)
-  of FnWrite, FnPwrite: result = writeCall(m, fd, f, a, r)
+  of FnWrite, FnPwrite: result = writeCall(m, h, fd, f, a, r)
   of FnReadv, FnWritev: result = partsCall(m, h, fd, f, a, r)
   of FnFstat:
     var none: Buffer = buffer(0)
     result = statCall(m, f, a, none, r)
   of FnIoctl: result = ioctlCall(m, fd, a, r)
   of FnFallocate: r = int(hostFallocate(fd, int32(a[1].bits and 0xff'u64), cast[int](a[2].bits), cast[int](a[3].bits)))
-  of FnFtruncate: r = int(hostFtruncate(fd, cast[int](a[1].bits)))
+  of FnFtruncate:
+    let size = cast[int](a[1].bits)
+    let isShorter = h.mappings.len > 0 and size < fileSize(fd)
+    r = int(hostFtruncate(fd, size))
+    if isShorter and r == 0: showCut m, h, fd, size
   of FnFsync: r = int(hostFsync(fd))
   of FnClose: r = int(hostClose(fd))
   of FnLseek: r = hostLseek(fd, cast[int](a[1].bits), int32(a[2].bits))
@@ -796,7 +859,7 @@ proc currentFolder(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure 
   let anySize = a[0].bits == 0'u64 and a[1].bits == 0'u64
   let size = if anySize: PathMax else: int(min(a[1].bits, uint64(PathMax)))
   var s = buffer(size)
-  let p = hostGetcwd(data(s), size)
+  let p = hostGetcwd(data(s), uint(size))
   keepErrno m, h
   if p == nil: return ok()
   var len = 0
@@ -921,20 +984,30 @@ proc onTerminal(h: var Host): bool =
   if h.terminal < 0'i8: h.terminal = int8(ord(hostIsatty(1'i32) != 0'i32))
   result = h.terminal != 0'i8
 
-proc printText*(h: var Host; text: Buffer; isFlushed = false) =
+proc sendPrinted(m: Machine; h: var Host; ends: bool): bool =
+  ## Gives the buffer to the system if it `ends` there or is full. False if the call has found out that its output, or
+  ## some before it, cannot be written.
   const BufferSize = 4096
-  for c in text: h.printed.add c
-  let ends = h.buffering == Unbuffered or h.buffering == LineBuffered and text.find(uint8('\n')) >= 0
-  if isFlushed or ends or h.printed.len >= BufferSize or onTerminal(h): flushPrinted h
+  result = true
+  if ends or h.printed.len >= BufferSize or onTerminal(h):
+    let old = h.printError
+    h.printError = false
+    flushPrinted h
+    result = not h.printError
+    if not result: keepErrno m, h
+    h.printError = h.printError or old
 
 proc putText*(m: Machine; h: var Host; text: Buffer; isFlushed = false): bool =
-  ## False if the call has found out that its output, or some before it, cannot be written.
-  let old = h.printError
-  h.printError = false
-  printText h, text, isFlushed
-  result = not h.printError
-  if not result: keepErrno m, h
-  h.printError = h.printError or old
+  for c in text: h.printed.add c
+  let ends = h.buffering == Unbuffered or h.buffering == LineBuffered and text.find(uint8('\n')) >= 0
+  result = sendPrinted(m, h, isFlushed or ends)
+
+proc putByte*(m: Machine; h: var Host; value: Scalar; dest: var Scalar) =
+  ## `putchar`, and `fputc` to `stdout`.
+  let c = uint8(value.bits and 0xff'u64)
+  h.printed.add c
+  let ends = h.buffering == Unbuffered or h.buffering == LineBuffered and c == uint8('\n')
+  dest = number(if sendPrinted(m, h, ends): int(c) else: -1)
 
 proc overlaps(p: Pointer; size: int; texts: seq[Span]): bool =
   result = false
@@ -949,15 +1022,12 @@ proc printCall(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Scala
   of FnPuts:
     result = fetchText(m, toPointer(a[0]), high(int), text)
     text.add uint8('\n')
-  of FnPutchar:
-    result = ok()
-    text.add uint8(a[0].bits and 0xff'u64)
   of FnPrintf: result = format(m, toPointer(a[0]), a, 1, n, text)
   of FnDprintf, FnSprintf: result = format(m, toPointer(a[1]), a, 2, n, text, texts)
   of FnSnprintf: result = format(m, toPointer(a[2]), a, 3, n, text, texts)
   else: result = ok()
   if result.failed: return
-  dest = number(if f == FnPutchar: int(text[0]) else: text.len)
+  dest = number(text.len)
   case f
   of FnDprintf:
     let fd = visible(int32Of(a[0]))
@@ -1014,6 +1084,16 @@ proc wideCall(m: Machine; a: Regs; dest: var Scalar): Failure =
   result = storeScalar(m.mem, toPointer(a[6]), 8, 8, low)
   if not result.failed: result = storeScalar(m.mem, toPointer(a[7]), 8, 8, high)
 
+proc randomFrom(m: Machine; state: Pointer; dest: var Scalar): Failure =
+  ## `rand_r`, whose state belongs to the program.
+  var s = unset()
+  result = readPart(m, state, 4, s)
+  if result.failed: return
+  var now = uint32(s.bits and 0xffffffff'u64)
+  dest = number(int(hostRandR(addr now)))
+  result = storeScalar(m.mem, state, 4, 4, Scalar(bits: uint64(now), prov: NoAlloc, init: true))
+  touch m, state, 4, true
+
 proc entropy(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure =
   let size = cast[int](a[1].bits)
   var s = buffer(max(0, min(size, 257)))      # more than 256 is an error of the system
@@ -1038,8 +1118,12 @@ proc callExtern*(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Sca
     result = blockCall(m, f, a, dest)
     countCopy m.mem, h.site, toPointer(a[0]), cast[int](a[2].bits)
   of FnMemset, FnMemcmp, FnMemchr: result = blockCall(m, f, a, dest)
-  of FnStrlen: result = cLength(m, toPointer(a[0]), dest)
-  of FnPrintf, FnDprintf, FnSprintf, FnSnprintf, FnPuts, FnPutchar, FnFflush: result = printCall(m, h, f, a, n, dest)
+  of FnStrlen:
+    var len = 0
+    result = textLength(m, toPointer(a[0]), high(int), len)
+    dest = number(len)
+  of FnPrintf, FnDprintf, FnSprintf, FnSnprintf, FnPuts, FnFflush: result = printCall(m, h, f, a, n, dest)
+  of FnPutchar: putByte m, h, a[0], dest
   of FnPopcount .. FnBswap64: result = bitCall(f, a[0].bits, dest)
   of FnAbs, FnLabs, FnLlabs: result = absCall(f, a[0], dest)
   of FnDiv, FnLdiv, FnLldiv: result = divCall(m, f, a)
@@ -1069,6 +1153,9 @@ proc callExtern*(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Sca
   of FnGetpagesize: dest = number(PageSize)
   of FnRand: dest = number(int(hostRand()))
   of FnSrand: hostSrand uint32(a[0].bits and 0xffffffff'u64)
+  of FnRandom: dest = number(hostRandom())
+  of FnSrandom: hostSrandom uint32(a[0].bits and 0xffffffff'u64)
+  of FnRandR: result = randomFrom(m, toPointer(a[0]), dest)
   of FnErrno: dest = toScalar(errnoPlace(m, h))
   of FnExitNow, FnExit:
     h.atOnce = f == FnExitNow

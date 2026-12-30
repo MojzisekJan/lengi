@@ -103,6 +103,10 @@ proc main() =
                      Folder & "/orders/t.nim && bin/lengi test --sandbox --all-orders" &
                      compiler & Folder & "/orders 2> /dev/null")
   check "lengi test with all orders", $tested.contains("t.nim: error\n"), "true"
+  const InTmp = "/tmp/lengi-tsandbox.nim"
+  let line = shell("printf 'let p = alloc(8)\\ndealloc p\\ndealloc p\\n' > " & InTmp &
+                   " && bin/lengi --sandbox" & compiler & InTmp & "; code=$?; rm " & InTmp & "; exit $code")
+  check "a line of a program in /tmp", $line.contains("3 | dealloc p"), "true"
   check "exit code", shell("bin/lengi --sandbox tests/leng/unreachable 2> /dev/null"), "101\n"
 
 main()

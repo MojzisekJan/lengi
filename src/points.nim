@@ -18,7 +18,7 @@ proc isThreadCall(f: CFn): bool = f >= FnPthreadCreate and f <= FnNanosleep
 
 proc hasHiddenState(f: CFn): bool =
   ## Shared by the threads, but the same in every run.
-  f in {FnExit, FnExitNow, FnAbort, FnRand, FnSrand, FnSetenv, FnUnsetenv, FnGetenv, FnStrtok, FnStrerror, FnLocaltime,
+  f in {FnExit, FnExitNow, FnAbort, FnRand, FnSrand, FnRandom, FnSrandom, FnSetenv, FnUnsetenv, FnGetenv, FnStrtok, FnStrerror, FnLocaltime,
         FnGmtime}
 
 proc effectOf*(o: var Orders; f: CFn; a: Regs): Effect =
@@ -27,8 +27,8 @@ proc effectOf*(o: var Orders; f: CFn; a: Regs): Effect =
   of FnMemcpy .. FnStrlen, FnSprintf, FnSnprintf, FnVsprintf, FnVsnprintf, FnPopcount .. FnMiSize, FnErrno,
      FnWide .. FnAffinity,
      FnMiCollect, FnMiOption, FnMiStatsMerge, FnMiStatsGet, FnClockGetres, FnTzset .. FnGmtimeR, FnMktime .. FnStrftime,
-     FnEnviron, FnExecutablePath, FnMachTimebase, FnSysctl, FnIsatty, FnSyscall, FnGetpagesize, FnMemalign,
-     FnAlignedAlloc, FnStrcmp .. FnStrnlen, FnStrtokR .. FnStrndup, FnAtoi .. FnToupper, FnHtons .. FnInetAddr, FnUname,
+     FnEnviron, FnProgramName, FnExecutablePath, FnMachTimebase, FnSysctl, FnIsatty, FnSyscall, FnGetpagesize, FnRandR,
+     FnMemalign, FnAlignedAlloc, FnStrcmp .. FnStrnlen, FnStrtokR .. FnStrndup, FnAtoi .. FnToupper, FnHtons .. FnInetAddr, FnUname,
      FnSin .. FnFmaf: result = Own
   of FnMmap:
     result = if (a[3].bits and 0x1020'u64) != 0'u64: Own else: Shared

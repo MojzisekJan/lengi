@@ -144,10 +144,7 @@ proc stepCall(s: var Spawns; m: Machine; f: CFn; a: Regs; code: var int): Failur
   else: return misplaced(f)
   if result.failed: return
   if step.fd < 0'i32 or step.other < 0'i32: code = BadDescriptor
-  else:
-    var steps = s.steps.getOrDefault(id, @[])
-    steps.add step
-    s.steps[id] = steps
+  else: s.steps.getOrQuit(id).add step
 
 proc spawnObjectCall*(s: var Spawns; m: Machine; f: CFn; a: Regs; code: var int): Failure =
   if f <= FnSpawnGetDefault: attributeCall(s, m, f, a) else: stepCall(s, m, f, a, code)

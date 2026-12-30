@@ -31,7 +31,8 @@ type
     FnFallocate = "fallocate", FnGetdents = "getdents64", FnGetrandom = "getrandom", FnGetentropy = "getentropy",
     FnReadv = "readv", FnWritev = "writev", FnRealpath = "realpath", FnMkdtemp = "mkdtemp", FnTruncate = "truncate",
     FnSetenv = "setenv", FnUnsetenv = "unsetenv", FnGetenv = "getenv", FnGetpagesize = "getpagesize",
-    FnRand = "rand", FnSrand = "srand", FnMemalign = "posix_memalign", FnAlignedAlloc = "aligned_alloc",
+    FnRand = "rand", FnSrand = "srand", FnRandom = "random", FnSrandom = "srandom", FnRandR = "rand_r",
+    FnMemalign = "posix_memalign", FnAlignedAlloc = "aligned_alloc",
     FnErrno = "__errno_location",
     FnExitNow = "_exit", FnExit = "exit", FnAtexit = "atexit", FnAbort = "abort",
     FnWide = "lengi_wide",      # see wide.nim
@@ -55,7 +56,8 @@ type
     FnGlob = "glob", FnGlobfree = "globfree",
     # the calls of macos.nim
     FnMachTime = "mach_absolute_time", FnMachTimebase = "mach_timebase_info", FnSysctl = "sysctlbyname",
-    FnEnviron = "_NSGetEnviron", FnExecutablePath = "_NSGetExecutablePath",
+    FnEnviron = "_NSGetEnviron", FnProgramName = "getprogname",
+    FnExecutablePath = "_NSGetExecutablePath",
     # the calls of cstrings.nim
     FnStrcmp = "strcmp", FnStrncmp = "strncmp", FnStrcasecmp = "strcasecmp", FnStrncasecmp = "strncasecmp",
     FnStrcpy = "strcpy", FnStrncpy = "strncpy", FnStrcat = "strcat", FnStrncat = "strncat",
@@ -65,6 +67,8 @@ type
     FnStrerror = "strerror",
     FnAtoi = "atoi", FnAtol = "atol", FnAtoll = "atoll", FnAtof = "atof", FnStrtol = "strtol", FnStrtoll = "strtoll",
     FnStrtoul = "strtoul", FnStrtoull = "strtoull", FnStrtod = "strtod", FnStrtof = "strtof",
+    FnStrtol23 = "__isoc23_strtol", FnStrtoll23 = "__isoc23_strtoll",       # they know the prefix `0b`
+    FnStrtoul23 = "__isoc23_strtoul", FnStrtoull23 = "__isoc23_strtoull",
     FnIsalnum = "isalnum", FnIsalpha = "isalpha", FnIsblank = "isblank", FnIscntrl = "iscntrl", FnIsdigit = "isdigit",
     FnIsgraph = "isgraph", FnIslower = "islower", FnIsprint = "isprint", FnIspunct = "ispunct", FnIsspace = "isspace",
     FnIsupper = "isupper", FnIsxdigit = "isxdigit", FnTolower = "tolower", FnToupper = "toupper",
@@ -119,7 +123,7 @@ type
     FnKqueue = "kqueue", FnKevent = "kevent",
     FnTimerCreate = "timerfd_create", FnTimerSet = "timerfd_settime", FnTimerGet = "timerfd_gettime",
     # the calls of processes.nim
-    FnFork = "fork", FnWaitpid = "waitpid", FnWait4 = "wait4", FnExecve = "execve",
+    FnFork = "fork", FnWaitAny = "wait", FnWaitpid = "waitpid", FnWait4 = "wait4", FnExecve = "execve",
     FnExecv = "execv", FnExecvp = "execvp", FnExecvpe = "execvpe", FnExecl = "execl", FnExeclp = "execlp",
     # the ones of spawn.nim
     FnSpawnAttrInit = "posix_spawnattr_init", FnSpawnAttrDestroy = "posix_spawnattr_destroy",
@@ -184,7 +188,8 @@ when defined(macosx):
                    FnEventFd, FnAccept4, FnPipe2, FnTimerCreate, FnTimerSet, FnTimerGet, FnExecvpe]
 else:
   const Missing = [FnMachTime, FnMachTimebase, FnSysctl,
-                   FnEnviron, FnExecutablePath, FnUlockWait, FnUlockWake, FnThreadNumber, FnKqueue, FnKevent]
+                   FnEnviron, FnProgramName, FnExecutablePath, FnUlockWait, FnUlockWake, FnThreadNumber,
+                   FnKqueue, FnKevent]
 
 proc makeNames(): Table[string, int32] =
   result = initTable[string, int32]()
@@ -192,8 +197,12 @@ proc makeNames(): Table[string, int32] =
   for f in Missing: result.del $f       # the system does not have it
   result["getc"] = int32(ord(FnFgetc))
   result["putc"] = int32(ord(FnFputc))
+  result["getc_unlocked"] = int32(ord(FnFgetc))
+  result["putc_unlocked"] = int32(ord(FnFputc))
+  result["putchar_unlocked"] = int32(ord(FnPutchar))
   result["fseeko"] = int32(ord(FnFseek))     # `off_t` is a `long` on both systems
   result["ftello"] = int32(ord(FnFtell))
+  result["_Exit"] = int32(ord(FnExitNow))
   result["ffs"] = int32(ord(FnFfs))
   result["ffsll"] = int32(ord(FnFfsll))
   result["__builtin_parityl"] = int32(ord(FnParityll))
@@ -201,7 +210,10 @@ proc makeNames(): Table[string, int32] =
   for name in ["setjmp", "sigsetjmp", "__sigsetjmp"]: result[name] = int32(ord(FnSetjmp))
   for name in ["_longjmp", "siglongjmp"]: result[name] = int32(ord(FnLongjmp))
   when defined(macosx):
+    result["__fpclassifyd"] = int32(ord(FnClassify))
     result["__error"] = int32(ord(FnErrno))
+    result["__swbuf"] = int32(ord(FnFputc))      # `putc_unlocked` and `getc_unlocked` in the header
+    result["__srget"] = int32(ord(FnFgetc))
     for prefix in ["_OSSwapInt", "__DARWIN_OSSwapInt"]:   # what `htons` and `htonl` stand for
       result[prefix & "16"] = int32(ord(FnHtons))
       result[prefix & "32"] = int32(ord(FnHtonl))

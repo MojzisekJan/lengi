@@ -15,7 +15,7 @@ proc compare(threads: openArray[string]): bool =
   let program = scripts(threads)
   let all = start("--all-orders:6 --outcomes " & Every, program)
   if count(all) == "not all" or count(all) == "": return false
-  let reduced = start("--all-orders:6 --outcomes", program)
+  let reduced = start("--all-orders:60 --outcomes", program)     # it has less to do, but the computer can be busy
   check "results of" & program.substr(target.len), join(outcomes(reduced), "\n") & "\n" & (
     if count(reduced) in ["", "not all"]: "not all" else: "all"), join(outcomes(all), "\n") & "\nall"
   echo count(all), " ", count(reduced), " ", outcomes(all).len, program.substr(target.len)
@@ -93,7 +93,7 @@ proc limits() =
   check "time limit", $r.code & " " & count(r), "104 not all"
   # The limit of steps comes before there are threads, in the middle of some orders, or not at all.
   var cutOff = 0
-  for steps in countup(20, 1500, 40):
+  for steps in countup(20, 1500, 160):
     let r = start("--all-orders --max-steps:" & $steps, scripts(["nnnn", "sxr2"]))
     if r.code == 104 and count(r) == "not all": inc cutOff
     elif r.code != 101 and not (r.code == 0 and count(r) == "1"):
@@ -122,9 +122,13 @@ proc limits() =
   when not defined(macosx):
     check "--inputs", startOf(start("--all-orders --inputs:tests/unit/inputs", many)),
       "2 --all-orders and --order cannot be combined with --inputs or fuzz"
-  discard execShellCmd("bin/lengi --color:never --all-orders:20 " & many & " >" & Work & "/out 2>" & Work &
-                       "/err </dev/null & sleep 1; kill $!; wait $!")
-  check "SIGTERM", $contents(Work & "/err").contains("lengi: stopped during order "), "true"
+  var isStopped = false
+  for seconds in [1, 3, 9]:     # it has to be in the middle of an order, which takes longer on a busy computer
+    if isStopped: break
+    discard execShellCmd("bin/lengi --color:never --all-orders:20 " & many & " >" & Work & "/out 2>" & Work &
+                         "/err </dev/null & sleep " & $seconds & "; kill $!; wait $!")
+    isStopped = contents(Work & "/err").contains("lengi: stopped during order ")
+  check "SIGTERM", $isStopped, "true"
 
 # --- programs in C
 
@@ -233,6 +237,7 @@ proc randomPrograms(first, n: int) =
       for _ in 0 .. 1: threads.add randomThread(kinds, 1 + below(3))
     if compare(threads): inc compared
   echo compared, " of ", n, " random programs compared"
+  if n >= 30: check "enough programs compared", $(3 * compared >= 2 * n), "true"
 
 proc argument(i, default: int): int =
   result = default

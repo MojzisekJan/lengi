@@ -3,14 +3,13 @@
 #include <errno.h>
 #include <linux/futex.h>
 #include <pthread.h>
-#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 
-static int word, turn, data;
+static int word, data;
 static pthread_mutex_t a = PTHREAD_MUTEX_INITIALIZER, b = PTHREAD_MUTEX_INITIALIZER;
 
 static long futex(int *p, int op, int value, struct timespec *t) { return syscall(SYS_futex, p, op, value, t, NULL, -1); }
@@ -26,11 +25,10 @@ static void *waits(void *p) {
   return (void *)r;
 }
 
-/* The kernel orders the calls with a futex, programs rely on that. */
+/* The kernel orders the calls with a futex, programs rely on that. Nothing else orders the two threads here. */
 static void *writes(void *p) {
   data = 5;
   futex(&word, FUTEX_WAKE_PRIVATE, 1, NULL);
-  __atomic_store_n(&turn, 1, __ATOMIC_RELAXED);
   return p;
 }
 
@@ -64,7 +62,7 @@ int main(int argc, char **argv) {
   printf("woken %ld %ld %ld %ld\n", first, rest, (long)x, (long)y);
 
   pthread_create(&t, NULL, writes, NULL);
-  while (!__atomic_load_n(&turn, __ATOMIC_RELAXED)) sched_yield();
+  nap(5);
   futex(&word, FUTEX_WAKE_PRIVATE, 1, NULL);
   printf("data %d\n", data);
   pthread_join(t, NULL);

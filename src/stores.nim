@@ -40,6 +40,7 @@ type
     width: int
     stores: seq[Store]     ## in modification order, the last one has the value in memory
     dropped: StrictSet     ## what `strict` was for the stores that are no longer kept
+    next: nil Variable     ## in the same 8 bytes
 
   Fence = object
     ## With sequential consistency.
@@ -53,7 +54,7 @@ type
     width*: int
 
   Stores* = object
-    groups: Table[uint64, seq[Variable]]   ## by the address of the 8 bytes around them
+    groups: Table[uint64, nil Variable]   ## the first one by the address of the 8 bytes around it
     last: nil Variable     ## the one that was used last
     strict: StrictOrder
     fences: seq[Fence]     ## the last ones
@@ -82,13 +83,13 @@ const
   KeptFences = 32
 
 proc put(c: var Clock; thread: int; count: uint32) =
-  while c.len <= thread: c.add 0'u32
+  if c.len <= thread: c.grow thread + 1, 0'u32
   c[thread] = count
 
 proc noFence(): Fence = Fence(number: 0, thread: -1'i32, count: 0'u32, before: @[])
 
 proc initStores*(): Stores =
-  Stores(groups: initTable[uint64, seq[Variable]](), last: nil, strict: initStrictOrder(), fences: @[],
+  Stores(groups: initTable[uint64, nil Variable](), last: nil, strict: initStrictOrder(), fences: @[],
          oldFence: noFence(),
          atFences: @[], inKernel: @[], strictEvent: -1'i32, places: @[0], isCut: false, dropped: @[], lastFailure: 0)
 
@@ -97,17 +98,19 @@ proc group(address: uint64): uint64 {.inline.} = address and not 7'u64
 proc dropRange(s: var Stores; at, first, behind: uint64; width: int) =
   ## The variables of the group `at` with bytes from `first` up to `behind`. An atomic operation has a `width`, and the
   ## variable that it uses stays. The others go to `s.dropped` if a part of them still has the value of an atomic store.
-  if not s.groups.hasKey(at): return
-  let vars = s.groups.getOrDefault(at, @[])
-  var kept: seq[Variable] = @[]
-  for v in vars:
+  var v = s.groups.getOrDefault(at, nil)
+  var before: nil Variable = nil
+  while v != nil:
+    let next = v.next
     let last = v.address + uint64(v.width)
-    if last <= first or behind <= v.address or v.address == first and v.width == width: kept.add v
-    elif width > 0 or v.address < first or behind < last: s.dropped.add Dropped(address: v.address, width: v.width)
-  if kept.len == vars.len: return
-  s.last = nil
-  if kept.len == 0: s.groups.del at
-  else: s.groups[at] = kept
+    if last <= first or behind <= v.address or v.address == first and v.width == width: before = v
+    else:
+      if width > 0 or v.address < first or behind < last: s.dropped.add Dropped(address: v.address, width: v.width)
+      s.last = nil
+      if before != nil: before.next = next
+      elif next != nil: s.groups[at] = next
+      else: s.groups.del at
+    v = next
 
 proc forgetAll*(s: var Stores) =
   ## Only one thread is left.
@@ -127,9 +130,8 @@ proc forget*(s: var Stores; address: uint64) {.inline.} =
   s.groups.del group(address)
 
 proc find(s: Stores; address: uint64; width: int): nil Variable =
-  result = nil
-  for v in s.groups.getOrDefault(group(address), @[]):
-    if v.address == address and v.width == width: return v
+  result = s.groups.getOrDefault(group(address), nil)
+  while result != nil and (result.address != address or result.width != width): result = result.next
 
 proc lookUp(s: var Stores; address: uint64; width: int): nil Variable =
   ## One operation asks several times.
@@ -145,9 +147,13 @@ proc begin*(s: var Stores; address: uint64; width: int; old: Scalar; message: Cl
   ## sequential consistency matter, because they come before this store.
   let first = Store(value: old, thread: 0'i32, count: 0'u32, message: message, readers: @[], update: false,
                     strict: loadsOf(s.strict, address, width), own: noStrict(), event: -1'i32)
-  var vars = s.groups.getOrDefault(group(address), @[])
-  vars.add Variable(address: address, width: width, stores: @[first], dropped: noStrict())
-  s.groups[group(address)] = vars
+  let added = Variable(address: address, width: width, stores: @[first], dropped: noStrict(), next: nil)
+  var v = s.groups.getOrDefault(group(address), nil)
+  if v == nil: s.groups[group(address)] = added
+  while v != nil:
+    let next = v.next
+    if next == nil: v.next = added
+    v = next
 
 proc dropOverlaps*(s: var Stores; address: uint64; width: int) =
   ## Before each atomic operation, also a load: variables of another width that share bytes with this one lose their

@@ -11,7 +11,8 @@
 ## 2. `*.x.nif`, the lowered module: the hooks become roots, the procs that are kept without a caller. The list of the
 ##    roots is at the start, so the place of the index and that of the first declaration change by its growth.
 
-import std / [syncio, strutils, dirs, paths, algorithm]
+import std / [syncio, strutils, dirs, paths, files, algorithm]
+import hostfiles
 
 const
   Pragma = "(noinline)"
@@ -119,6 +120,18 @@ proc keepHook*(s: string; start, name: int): string =
   let part = withoutSpace(whole, whole.len - (last - first), left)
   result = if left > 0: "" else: s.substr(start, first - 1) & part & s.substr(last, stop - 1)
 
+proc overwrite*(s: var string; at: int; changed: string) =
+  ## With a text of the same length, such as that of `keepHook`. The rest of a large file is not copied.
+  for i in 0 ..< changed.len: s[at + i] = changed[i]
+
+proc rewrite*(file, content: string): bool =
+  ## False if that fails, for example on a full disk. Then the file is gone and not cut off, the compiler makes it again.
+  result = store(file, content)
+  if not result: discard tryRemoveFile(path(file))
+
+proc rewriteOrRaise*(file, content: string) {.raises.} =
+  if not rewrite(file, content): raise IOError
+
 proc noInline(s: var string): bool =
   ## Step 1.
   result = false
@@ -126,12 +139,12 @@ proc noInline(s: var string): bool =
   var at = 0
   while at < s.len:
     if s[at] in {'"', '\''}: at = skipText(s, at)
-    elif s[at] == '(' and s.substr(at, at + Start.len - 1) == Start:
+    elif s[at] == '(' and s.continuesWith(Start, at):
       let name = skipSpace(s, skipAtom(s, at + 1))
       if name + 1 < s.len and s[name] == ':' and isHook(s, name + 1, {'.', '_'}):
         let changed = keepHook(s, at, name)
         if changed.len > 0:
-          s = s.substr(0, at - 1) & changed & s.substr(at + changed.len)
+          overwrite s, at, changed
           result = true
       at += Start.len
     else: inc at
@@ -194,6 +207,6 @@ proc keepHooks*(folders: openArray[string]; ending: string; changed: var bool): 
     for file in files:
       var s = readFile(file)
       if (if ending == ".s.nif": noInline(s) else: makeRoots(s)):
-        writeFile file, s
+        rewriteOrRaise file, s
         changed = true
   except: result = "cannot change the files of the compiler in " & folders[0]

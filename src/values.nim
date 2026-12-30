@@ -116,10 +116,13 @@ proc isMadeByNim*(file: string): bool =
   ## A C file of the compiler of Nim 2.
   nimFolder.len > 0 and file.endsWith(".nim.c")
 
+const LibraryName* = "the C library of lengi"       ## the file of its own functions in C
+
 proc libraryPart*(file: string): int =
   ## Where `std/...` starts in the path of a file of the standard library, -1 for any other file. A few modules of
   ## `std` use one from `src/lib` of Nimony, which counts too: `lib/nifcore.nim`.
   const Tools = "/src/lib/"
+  if file == LibraryName: return 0
   if nimFolder.len > 0:
     if file.startsWith(nimFolder): return nimFolder.len
     if file == Generated: return 0

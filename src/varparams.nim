@@ -126,7 +126,7 @@ proc keepCalls(s: var string; modules: HashSet[string]): bool =
       if name < s.len and s[name] == ':' and not isForeign(s, name, modules) and needsCall(s, name):
         let changed = keepHook(s, at, name)
         if changed.len > 0:
-          s = s.substr(0, at - 1) & changed & s.substr(at + changed.len)
+          overwrite s, at, changed
           result = true
       at = skipAtom(s, at + 1)
     else: inc at
@@ -134,6 +134,12 @@ proc keepCalls(s: var string; modules: HashSet[string]): bool =
 type
   OldFile* = object
     name*, content*: string
+
+proc restore*(files: seq[OldFile]): string =
+  ## Returns "" or the error message.
+  result = ""
+  for f in files:
+    if not rewrite(f.name, f.content): result = "cannot restore the files of the compiler"
 
 proc keepCalls*(folder: string; old: var seq[OldFile]): string =
   ## Changes the files `*.s.nif` so that the calls are not replaced by the code of the routines. Returns "" or the error
@@ -148,13 +154,8 @@ proc keepCalls*(folder: string; old: var seq[OldFile]): string =
       let before = readFile(file)
       var s = before
       if keepCalls(s, modules):
-        writeFile file, s
+        rewriteOrRaise file, s
         old.add OldFile(name: file, content: before)
-  except: result = "cannot change the files of the compiler in " & folder
-
-proc restore*(files: seq[OldFile]): string =
-  ## Returns "" or the error message.
-  result = ""
-  try:
-    for f in files: writeFile f.name, f.content
-  except: result = "cannot restore the files of the compiler"
+  except:
+    discard restore(old)
+    result = "cannot change the files of the compiler in " & folder

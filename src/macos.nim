@@ -5,7 +5,6 @@ import values, memory, code, cnames, transfer, externs
 
 when defined(macosx):
   const
-    ENOENT = 2
     ENOMEM = 12
 
   proc hostTimebase(info: pointer): int32 {.importc: "mach_timebase_info", header: "<mach/mach_time.h>".}
@@ -26,8 +25,7 @@ when defined(macosx):
     var name: Buffer = @[]
     result = fetchCString(m, toPointer(a[0]), name)
     if result.failed: return
-    var text = ""
-    for i in 0 ..< name.len - 1: text.add char(name[i])
+    let text = textOf(name)
     if text notin ["hw.logicalcpu", "hw.ncpu", "hw.activecpu", "hw.physicalcpu"]:
       return failure(Unsupported, "sysctlbyname of " & text)
     if a[3].bits != 0'u64: return failure(Unsupported, "sysctlbyname with a new value")
@@ -35,9 +33,9 @@ when defined(macosx):
     var room = number(0)
     result = loadScalar(m.mem, toPointer(a[2]), 8, 8, room)
     if result.failed: return
-    if not room.init: return failure(UninitUse, "sysctlbyname reads an uninitialised size", a[2].prov)
     var size = 4
-    if a[1].bits != 0'u64:
+    if a[1].bits != 0'u64:     # else the program only asks for the size
+      if not room.init: return failure(UninitUse, "sysctlbyname reads an uninitialised size", a[2].prov)
       if room.bits < 4'u64:
         size = 0
         setErrno m, h, ENOMEM
@@ -68,6 +66,12 @@ when defined(macosx):
       let base = timebase()
       result = storeScalar(m.mem, toPointer(a[0]), 4, 4, number(int(base[0])))
       if not result.failed: result = storeScalar(m.mem, toPointer(a[0]) + 4, 4, 4, number(int(base[1])))
+    of FnProgramName:
+      var name = buffer(h.programName.len)
+      for i in 0 ..< h.programName.len: name[i] = uint8(ord(h.programName[i]))
+      let p = ownPlace(m, h, "getprogname", name.len)
+      dest = toScalar(p)
+      result = put(m, p, name, name.len)
     of FnSysctl: result = systemValue(m, h, a, dest)
     of FnExecutablePath: result = executablePath(m, a, dest)
     else: result = misplaced(f)

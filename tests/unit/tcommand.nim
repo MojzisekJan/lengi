@@ -29,6 +29,12 @@ proc lengi(args: string): string =
 
 const Folder = "tests/unit/programs"
 
+proc withoutLibraryLines(line: string): string =
+  ## `inlined from std/assertions.nim(34, 7)` ends with the name of the file: another version of the library has other lines.
+  let at = line.find(" std/")
+  let open = if at < 0: -1 else: line.find('(', at)
+  result = if open < 0: line else: line.substr(0, open - 1)
+
 proc linesOf(program, options: string; starts: openArray[string]; wanted = -1): string =
   ## The lines on stderr that begin like one of `starts`. A test that expects no line has to name the exit code, or it would
   ## pass when lengi does not run at all.
@@ -451,7 +457,7 @@ proc notes(program: string; options = ""): string =
   try:
     result.add readFile(Out)
     for line in splitLines(readFile(Err)):
-      if line.len > 0 and not line.contains(" | "): result.add line & "\n"
+      if line.len > 0 and not line.contains(" | "): result.add withoutLibraryLines(line) & "\n"
   except: discard
 
 check "failed assert", notes("failed.nim"), """1
@@ -459,7 +465,7 @@ check "failed assert", notes("failed.nim"), """1
 [Assertion Failure] nobody is there
 lengi: a failed check ended the program with exit code 1
   at tests/unit/programs/failed.nim(3, 22)
-    inlined from std/assertions.nim(34, 7)
+    inlined from std/assertions.nim
   called from tests/unit/programs/failed.nim(5, 33) in report
   called from tests/unit/programs/failed.nim(7, 1) in the top level of failed.nim
 """
@@ -494,13 +500,13 @@ proc stopped(how: string; options = ""; input = ""): string =
   try:
     result.add readFile(Out)
     for line in splitLines(readFile(Err)):
-      if line.len > 0 and not line.contains(" | "): result.add line & "\n"
+      if line.len > 0 and not line.contains(" | "): result.add withoutLibraryLines(line) & "\n"
   except: discard
 
 const Spinning = """
 lengi: stopped by SIGTERM
   at tests/unit/programs/stopped.nim(18, 19) in spin
-    inlined from std/system/comparisons.nim(105, 10)
+    inlined from std/system/comparisons.nim
   called from tests/unit/programs/stopped.nim(49, 9) in main
   called from tests/unit/programs/stopped.nim(52, 6) in the top level of stopped.nim
 """
@@ -577,8 +583,8 @@ discard reported("tests/bad/deadlock_order.nim")
 let direct = try: readFile(Err) except: ""
 check "lengi in lengi", linesOf("src/lengi.nim nimcache/lengi/deadlock_order-*/c/*/", "--leaks", [""]).strip, direct.strip
 check "report in it", direct.contains("lengi: error: deadlock"), true
-check "C variable", reported("tests/bad/unsupported_c_variable.nim").startsWith("lengi: error: unsupported: C variable " &
-  "optind: the C compiler gives no constant value for it: "), true
+check "C variable", reported("tests/bad/unsupported_c_variable.nim"),
+  "lengi: error: unsupported: C variable timezone: the C compiler gives no constant value for it"
 const
   Moved = "tests/unit/moved/tmoved.nim"
   MovedReport = "lengi: error: use-after-free: 8-byte write of released heap block of 8 bytes\n"
@@ -751,6 +757,13 @@ check "without --leaks nothing is found", linesOf(Fails, "--fail-allocs", ["leng
   "lengi: 12 allocations at 4 places, 12 runs with a failure: 12 ok, 0 failed, 0 unsupported\n"
 check "an exit code above 128 without memory", linesOf(Folder & "/c/no_memory.c", "--fail-allocs", ["lengi: "]),
   "lengi: 1 allocation at 1 place, 2 runs with a failure: 2 ok, 0 failed, 0 unsupported\n"
+proc slowReader(): string =
+  ## A pipe behind stderr that is full and does not make the program wait.
+  let nimony = quoteShell(getEnv("NIMONY", "compiler/bin/nimony"))
+  discard execShellCmd("(bin/lengi --nimony:" & nimony & " " & Folder & "/c/full_pipe.c 2>&1 >/dev/null) | (sleep 2; cat) | " &
+                       "tr -d x > " & Err)
+  result = try: $readFile(Err).contains("lengi: error: use-after-free") except: "no output"
+check "a report for a slow reader", slowReader(), "true"
 check "each file call fails once",
   linesOf("tests/bad/fail_call_unchecked.nim", "--fail-calls", ["lengi: error", "lengi: call", "lengi: 2"]),
   """lengi: error: null-access: 8-byte read at address 32, probably a field or element of nil

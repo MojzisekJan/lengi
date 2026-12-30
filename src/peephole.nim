@@ -86,21 +86,37 @@ proc usesOperand(i: Instr; r: int32): bool =
      OpSetEq, OpSetNe, OpSetLtS, OpSetLeS, OpSetLtU, OpSetLeU, OpFloat, OpIndex: i.b == r or i.c == r
   else: reads(i, r)
 
-proc isOverwritten(p: Proc; at: int): bool =
-  ## The register of the OpUninit at `at` gets a value before anything reads it.
-  let r = p.code[at].a
-  for k in at + 1 ..< p.code.len:
+proc removeUninits(p: Proc) =
+  ## Drops each OpUninit whose register gets a value before anything reads it. Walks from the end to the start, so
+  ## `writtenAt` tells what comes next for a register: its next value, or 0 if it is read before or a jump may come.
+  var count = 0
+  for i in 0 ..< p.code.len:
+    if p.code[i].op == OpUninit: count = max(count, int(p.code[i].a) + 1)
+  if count == 0: return
+  var writtenAt = newSeq[int](count)
+  var stopAt = p.code.len     # what is written behind it does not count
+  var last = -1               # no register above it is written before `stopAt`
+  for k in countdown(p.code.len - 1, 0):
     let i = p.code[k]
-    if writesOnlyA(i.op):
-      if usesOperand(i, r): return false
-      if i.a == r: return true
+    if i.op == OpUninit:
+      if writtenAt[int(i.a)] > 0 and writtenAt[int(i.a)] < stopAt: p.code[k].op = OpNop
+    let isOneWrite = writesOnlyA(i.op)
+    if isOneWrite or i.op == OpCall:
+      let to = int(if isOneWrite: i.a else: i.c)
+      if to >= 0 and to < count:
+        writtenAt[to] = k
+        last = max(last, to)
+    if isOneWrite or i.op in {OpStore, OpStoreI, OpStoreBits}:
+      for r in [int64(i.a), int64(i.b), int64(i.c), i.imm]:
+        if r >= 0'i64 and r < int64(count):
+          let isUsed = if isOneWrite: usesOperand(i, int32(r)) else: reads(i, int32(r))
+          if isUsed: writtenAt[int(r)] = 0
     elif i.op == OpCall:
-      if reads(i, r): return false
-      if i.c == r: return true
-    elif i.op in {OpStore, OpStoreI, OpStoreBits, OpNop}:
-      if reads(i, r): return false
-    else: return false
-  result = false
+      for r in max(int(i.b), 0) .. last: writtenAt[r] = 0     # all that `reads` tells
+      last = min(last, int(i.b) - 1)
+    elif i.op != OpNop:
+      stopAt = k
+      last = -1
 
 proc removeNops(m: Machine; p: Proc) =
   var newPos = newSeqOfCap[int32](p.code.len + 1)
@@ -169,9 +185,9 @@ proc untrace*(p: Proc) =
 proc improve*(m: Machine; p: Proc) =
   shortenJumps m, p
   invertJumps m, p
+  removeUninits p
   for i in 0 ..< p.code.len:
-    if p.code[i].op == OpUninit and isOverwritten(p, i): p.code[i].op = OpNop
-    elif p.code[i].op == OpJmp and int(p.code[i].a) == i + 1: p.code[i].op = OpNop
+    if p.code[i].op == OpJmp and int(p.code[i].a) == i + 1: p.code[i].op = OpNop
   removeNops m, p
   borrowParams p
   if m.traced: trace p

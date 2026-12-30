@@ -34,11 +34,6 @@ proc hostName(name: pointer; n: uint): int32 {.importc: "gethostname", header: "
 proc hostOpenLibrary(name: nil pointer; flags: int32): unchecked pointer {.importc: "dlopen", header: "<dlfcn.h>".}
 proc hostFindSymbol(library: nil pointer; name: pointer): nil pointer {.importc: "dlsym", header: "<dlfcn.h>".}
 
-proc textSize(s: Buffer): int =
-  ## With the zero.
-  result = 1
-  while s[result - 1] != 0'u8: inc result
-
 proc addressToText(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure =
   const Longest = 64
   let family = int32Of(a[0])
@@ -207,10 +202,6 @@ proc systemNames(m: Machine; h: var Host; a: Regs; dest: var Scalar): Failure =
 
 const CLibraries = ["libc.so.6", "libm.so.6", "libpthread.so.0", "librt.so.1", "libdl.so.2", "libSystem.dylib",
                     "/usr/lib/libSystem.dylib", "/usr/lib/libSystem.B.dylib"]
-
-proc textOf(s: Buffer): string =
-  result = ""
-  for i in 0 ..< textSize(s) - 1: result.add char(s[i])
 
 when defined(macosx):
   proc canOpen(name: cstring): bool {.importc: "dlopen_preflight", header: "<dlfcn.h>".}

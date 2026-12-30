@@ -238,6 +238,7 @@ proc testHooks(vm: var Vm; index: int; value: Scalar): Outcome {.noinline.} =
     of HooksUnknown: vm.m.hookChecks.types[index].skipped = reasonOf(s[])
     of HooksWrong:
       beginTest vm, order
+      vm.test.value = x
       result = runOrder(vm, t, order, x)
       if result == Done: result = Exited      # cannot happen, the child did the same
       vm.test.runs = false
@@ -249,6 +250,14 @@ proc isInHook(vm: Vm; i: int): bool =
   ## Or in the library.
   let p = vm.frames[i].p
   p.name.startsWith("=") or p.spots[positionIndex(vm.m, p, callPc(vm.frames[i]))].userInLib
+
+proc isParam(vm: Vm; p: ProcPtr; declared: SrcPos): bool =
+  ## A small object is copied to the parameter of `=destroy`, whose name says nothing about the program.
+  result = false
+  for list in [p.aggParams, p.borrowed]:
+    for a in list:
+      let pos = sitePos(vm.m.mem, a.site)
+      if pos.line == declared.line and pos.col == declared.col and pos.file == declared.file: return true
 
 proc describeTest(vm: Vm; r: var Report) =
   ## The error happened in a test. The calls around the test stay out of the report.
@@ -267,3 +276,8 @@ proc describeTest(vm: Vm; r: var Report) =
   while i > 0 and isInHook(vm, i): dec i
   let f = vm.frames[max(i, 0)]
   r.valuePos = f.p.positions[positionIndex(vm.m, f.p, callPc(f))].userPos
+  # The compiler gives the end of a scope the position of its start, so the variable tells more.
+  let (name, pos) = variableOf(vm.m.mem, vm.test.value)
+  if not isParam(vm, vm.frames[depth-1].p, pos) and (pos.line != r.valuePos.line or pos.file != r.valuePos.file):
+    r.valueName = name
+    r.valueDeclared = pos

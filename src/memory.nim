@@ -36,11 +36,13 @@
 ## size that the accesses see, so they fail on the fast ways and `accessError` says why. The whole size stays in
 ## `AllocInfo`. `blockSize` gives the room back: the library asks for the size of the buffer before a `seq` grows.
 ##
+## A mapping that is longer than its file has the size of the pages that the file reaches, see `limitMapping`.
+##
 ## With `--array-bounds` a pointer to an array in an object has an id of its own. Its entry has the size 0, so that the fast
 ## ways do not reach it. The slow ones compare the access with the array and go on with the id of the object.
 
 import std / [syncio, sets, tables]
-import "values", addresses, copies, exclusive, parts
+import "values", addresses, copies, exclusive, parts, mapped
 
 const
   PoolCells = 16
@@ -154,6 +156,7 @@ type
     deadVars, deadBlocks: Graveyard
     byAddress: AddressIndex
     hasMappings: bool
+    files: seq[MappedFile]     ## of mappings that are longer than their file
     heapBlocks*: int       ## how many there were. This numbers them, an id can come back.
     notable: int           ## the number of the first block that `noteBlock` has to see
     track: int             ## the number of the tracked block, or 0
@@ -224,7 +227,8 @@ proc initMemory*(seed = 0): Memory =
                   chains: Chains(keys: newSeq[uint64](256), sites: newSeq[Site](256), used: 0),
                   infos: @[], pool: default(Pool), allocs: @[], nextAddr: FirstAddr, oddSeed: (seed and 1) != 0,
                   deadVars: newGraveyard(DeadVars), deadBlocks: newGraveyard(DeadBlocks),
-                  byAddress: initAddressIndex(), hasMappings: false, heapBlocks: 0, notable: high(int), track: 0, trackOffset: -1,
+                  byAddress: initAddressIndex(), hasMappings: false, files: @[],
+                  heapBlocks: 0, notable: high(int), track: 0, trackOffset: -1,
                   trackedVars: @[], trackedSizes: @[], counting: false, marksRefs: false, nextIsRef: false,
                   costs: @[], copies: initCopies(), loans: initLoans(),
                   event: noEvent(), parts: initParts(), hasAliases: false)
@@ -279,7 +283,7 @@ proc title*(m: Memory; id: AllocId): string =
   if i <= 0 or i >= m.allocs.len: return "no allocation"
   case m.allocs[i].class
   of StackVar: result = "variable"
-  of Global: result = "global"
+  of Global: result = if m.infos[i].number == Mapped: "mapping" else: "global"
   of ConstData: result = "constant"
   of HeapBlock: result = "heap block"
   of ProcAddr: result = "proc"
@@ -300,10 +304,17 @@ proc isStale(a: Alloc; address: uint64): bool =
 proc staleMsg(what: string): string =
   what & " a variable or heap block that was released long ago"
 
+proc sizedAccess(size: int; write: bool): string =
+  ## "8-byte read". A size above `high(int)` comes from a negative number that became a `csize_t`.
+  result = (if size < 0: $cast[uint64](size) else: $size) & "-byte" & (if write: " write" else: " read")
+  if size < 0: result.add " (" & $size & " as a signed number)"
+
 proc known(m: Memory; id: AllocId): bool {.inline.} =
   int(id) > 0 and int(id) < m.allocs.len
 
-const UnusedRoom* = ", the rest is unused capacity"    ## the end of the message for an access to it
+const
+  UnusedRoom* = ", the rest is unused capacity"    ## the end of the message for an access to it
+  BehindFile* = ", behind the last page of its file"     ## the same for a mapping
 
 proc isLimited(m: Memory; id: AllocId): bool =
   ## See `limit`.
@@ -317,7 +328,7 @@ proc fitsWhole(m: Memory; p: Pointer; size: int): bool =
 
 proc accessError(m: Memory; p: Pointer; size, align: int; write: bool): Failure {.noinline.} =
   ## Checks in this order: nil, no allocation, freed, bounds, alignment, writing a constant.
-  let what = $size & "-byte" & (if write: " write" else: " read")
+  let what = sizedAccess(size, write)
   if p.address == 0'u64: return fail(NullAccess, NoAlloc, what & " through a nil pointer")
   if size == 0: return ok()
   if not known(m, p.prov):
@@ -333,6 +344,8 @@ proc accessError(m: Memory; p: Pointer; size, align: int; write: bool): Failure 
   let blockSize = m.allocs[id].size
   if size < 0 or off > blockSize or uint64(size) > blockSize - off:
     if isLimited(m, p.prov) and size > 0 and fitsWhole(m, p, size):
+      if m.allocs[id].class == Global:
+        return fail(OutOfBounds, p.prov, what & " at offset " & $off & " of " & name & BehindFile)
       return fail(OutOfBounds, p.prov, what & " at offset " & $off & " of " & name & ". Its seq or string uses " &
         plural(int(blockSize), "byte") & UnusedRoom)
     return fail(OutOfBounds, p.prov, what & " at offset " & $cast[int64](off) & " of " & name)
@@ -493,7 +506,9 @@ proc markRefs*(m: var Memory) =
   m.notable = 1
 
 proc costsAt(m: var Memory; site: Site): var SiteCosts =
-  while m.costs.len <= int(site): m.costs.add SiteCosts(blocks: 0, bytes: 0, copied: 0, unread: 0, needless: 0, unknown: 0, kept: 0, lastKept: 0)
+  if m.costs.len <= int(site):
+    m.costs.grow int(site) + 1, SiteCosts(blocks: 0, bytes: 0, copied: 0, unread: 0, needless: 0, unknown: 0, kept: 0,
+                                          lastKept: 0)
   result = m.costs[int(site)]
 
 proc hide*(m: var Memory; id: AllocId) =
@@ -504,9 +519,40 @@ proc hide*(m: var Memory; id: AllocId) =
     e.frozen = true
     e.size = 0'u64
 
+proc limitMapping*(m: var Memory; file: MappedFile) =
+  ## The mapping can be used as far as the file reaches. An access behind that looks at the file again.
+  let e = entry(m, file.id)
+  let usable = uint64(usableSize(file.fd, file.offset))
+  if usable < e.size and not e.perByte:
+    e.size = usable
+    m.files.add file
+
+proc forgetFile*(m: var Memory; id: AllocId) =
+  ## Before its descriptor is closed.
+  for i in 0 ..< m.files.len:
+    if m.files[i].id == id:
+      m.files.del i
+      return
+
+proc setContent*(m: var Memory; p: Pointer; at: int; data: seq[uint8]; first, n: int)
+
+proc grow(m: var Memory; id: AllocId): bool =
+  ## True if more of the mapping can be used now, because its file is longer.
+  result = false
+  for i in 0 ..< m.files.len:
+    if m.files[i].id == id:
+      let e = entry(m, id)
+      let start = int(e.size)
+      let size = int(min(m.infos[int(id)].size, uint64(usableSize(m.files[i].fd, m.files[i].offset))))
+      if size <= start: return
+      e.size = uint64(size)
+      setContent m, Pointer(address: e.base, prov: id), start, content(m.files[i], start, size - start), 0, size - start
+      return true
+
 proc wake(m: var Memory; id: AllocId): bool {.noinline.} =
-  ## The first read of a block. False if it was read before.
+  ## The first read of a block, or of new pages of a mapping. False if it was read before.
   let e = entry(m, id)
+  if m.files.len > 0 and grow(m, id): return true
   result = e.unread
   if result:
     e.unread = false
@@ -645,6 +691,18 @@ proc allocate*(m: var Memory; size: int; align: int; class: AllocClass; site: Si
   if m.byAddress.active: m.byAddress.add base, realSize, id
   result = Pointer(address: base, prov: id)
 
+proc noRoom(m: Memory; size: int; site: Site) {.noinline.} =
+  let at = sitePos(m, site)
+  let place = if at.file.len > 0: ", declared in " & at.file & "(" & $at.line & ")" else: ""
+  try: stderr.write "lengi: out of memory: no room for " & siteName(m, site) & " of " & $size & " bytes" & place & "\n"
+  except: discard
+  quit 2
+
+proc allocateVariable*(m: var Memory; size, align: int; class: AllocClass; site: Site): Pointer =
+  ## As `allocate`. No program can go on without a variable, so lengi ends if the host has not enough memory.
+  result = allocate(m, size, align, class, site)
+  if result.prov == NoAlloc and size > 0: noRoom m, size, site
+
 proc blockError(m: Memory; p: Pointer; class: AllocClass; what: string; freed: ErrorKind): Failure =
   ## `p` must be the start of a live allocation of that class.
   if p.address == 0'u64: return fail(InvalidFree, NoAlloc, what & " of nil")
@@ -728,6 +786,14 @@ proc costs*(m: var Memory): seq[(SrcPos, SiteCosts)] =
 proc sitePos*(m: Memory; site: Site): SrcPos = m.sites[int(site)].pos
 proc siteName*(m: Memory; site: Site): string = m.sites[int(site)].name
 
+proc variableOf*(m: Memory; p: Pointer): (string, SrcPos) =
+  ## The name of the variable that `p` points into and its declaration, "" for anything else.
+  let i = int(p.prov)
+  if i <= 0 or i >= m.allocs.len or m.allocs[i].class notin {StackVar, Global}: return ("", noPos())
+  let site = m.infos[i].site
+  result = (siteName(m, site), sitePos(m, site))
+  if result[0].len == 0 or result[0][0] == '`' or result[1].file.len == 0: result = ("", noPos())
+
 proc callersOf*(m: Memory; site: Site): seq[SrcPos] =
   result = @[]
   for c in m.sites[int(site)].callers:
@@ -740,7 +806,7 @@ proc findLine(m: var Memory; site: Site): int32 {.noinline.} =
   if result == 0'i32:
     result = int32(m.lineNumbers.len + 1)
     m.lineNumbers[key] = result
-  while m.lines.len < m.sites.len: m.lines.add 0'i32
+  if m.lines.len < m.sites.len: m.lines.grow m.sites.len, 0'i32
   m.lines[int(site)] = result
 
 proc lineOf(m: var Memory; site: Site): int32 {.inline.} =
@@ -1146,7 +1212,7 @@ proc partError(m: var Memory; p: Pointer; size: int; write: bool; kind: PartAcce
   if kind == Value and off == 0'u64 or kind == Whole and isRest(m, p, size): return
   let q = settled(m, p)
   if not entry(m, q.prov).unread and accessError(m, q, size, 1, false).failed: return
-  result = fail(OutOfBounds, q.prov, $size & "-byte" & (if write: " write" else: " read") & " at offset " &
+  result = fail(OutOfBounds, q.prov, sizedAccess(size, write) & " at offset " &
     $cast[int64](off) & " of " & title(m, p.prov) & " in " & title(m, q.prov))
 
 template inPart(m: var Memory; p: Pointer; size: int; write: bool; kind: PartAccess; again: untyped) {.untyped.} =
@@ -1324,8 +1390,24 @@ proc storeScalar*(m: var Memory; p: Pointer; size, align: int; v: Scalar): Failu
     if not m.counting: return storeTracked(m, p, size, align, v)
     noteChanged m, p.prov
     return storeScalar(m, p, size, align, v)
+  if m.files.len > 0 and grow(m, p.prov): return storeScalar(m, p, size, align, v)
   result = accessError(m, p, size, align, true)
   if not result.failed and size > 8: result = fail(Unsupported, p.prov, "scalar of " & $size & " bytes")
+
+proc setContent*(m: var Memory; p: Pointer; at: int; data: seq[uint8]; first, n: int) =
+  ## Puts `n` bytes of `data` into the mapping that begins at `p`, which may be read-only. Leaves out what does not fit.
+  let e = entry(m, p.prov)
+  let isFrozen = e.frozen
+  let size = min(n, int(e.size) - at)
+  e.frozen = false
+  var done = 0
+  while done < size:
+    let part = min(8, size - done)
+    var bits = 0'u64
+    for i in 0 ..< part: bits = bits or (uint64(data[first + done + i]) shl uint64(8 * i))
+    discard tryStore(m, p + (at + done), part, 1, Scalar(bits: bits, prov: NoAlloc, init: true))
+    done += part
+  e.frozen = isFrozen
 
 proc storeParts*(m: var Memory; p: Pointer; size, align: int; v: Scalar; known: uint64): Failure =
   ## The bytes that `known` does not have lose their value.
@@ -1514,7 +1596,8 @@ proc copySlowly(m: var Memory; dest, src: Pointer; size, destAlign, srcAlign: in
     if concernsLoan(m, dest.prov):
       lentStore m, dest, size: result = copyBytes(m, settled(m, dest), src, size, destAlign, srcAlign)
       return
-  if size > 0 and wake(m, src.prov): return copyBytes(m, dest, src, size, destAlign, srcAlign)
+  if size > 0 and (wake(m, src.prov) or m.files.len > 0 and grow(m, dest.prov)):
+    return copyBytes(m, dest, src, size, destAlign, srcAlign)
   if d.unread:
     fillsCopy m, dest.prov, int(dest.address - d.base), size
     unhidden m, dest.prov: result = copyBytes(m, dest, src, size, destAlign, srcAlign)
@@ -1546,7 +1629,7 @@ proc copyBytes*(m: var Memory; dest, src: Pointer; size: int; destAlign = 1; src
 
 proc allocateCopy*(m: var Memory; src: Pointer; size, align: int; site: Site; dest: var Pointer): Failure =
   ## A new variable with the contents of `src`.
-  dest = allocate(m, size, align, StackVar, site)
+  dest = allocateVariable(m, size, align, StackVar, site)
   result = ok()
   if size > 0:
     let s = entry(m, src.prov)
@@ -1573,11 +1656,16 @@ proc fillBytes*(m: var Memory; dest: Pointer; size: int; value: uint8): Failure 
       thawed d: result = fillBytes(m, dest, size, value)
       if not result.failed and hits(m, d, dest, size): m.event = writtenEvent(dest.prov, number(int(value)))
       return
+    if m.files.len > 0 and grow(m, dest.prov): return fillBytes(m, dest, size, value)
     return accessError(m, dest, size, 1, true)
   let c = Chunk(bits: uint64(value) * 0x0101010101010101'u64, prov: NoAlloc, init: 0xff'u8, provMask: 0'u8,
                 mixed: false)
   let off = int(dest.address - d.base)
   var done = 0
+  if (off and 7) == 0 and not d.perByte:
+    let cell = Cell(bits: c.bits, prov: NoAlloc, init: 0xff'u8, provMask: 0'u8)
+    for i in off shr 3 ..< (off + size) shr 3: d.cells[i] = cell
+    done = size and not 7
   while done < size:
     let n = min(size - done, 8 - ((off + done) and 7))
     writePart(m, d[], off + done, n, c)

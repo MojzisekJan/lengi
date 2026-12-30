@@ -308,17 +308,11 @@ proc instr*(op: Op; a, b, c: int32; imm: int64 = 0'i64; k = 0'u8; x = 0'i16): In
   Instr(op: op, k: k, x: x, a: a, b: b, c: c, imm: imm)
 
 proc newMachine*(prog: Program; seed: int): Machine =
-  Machine(prog: prog, layout: initLayout(prog), mem: initMemory(seed), heapRoom: -1, heapRefused: false,
-          faults: noFaults(), procs: @[],
-          procIds: initTable[SymId, int32](), globalIds: @[], environ: nilPointer(), traced: false,
-          clearsAll: false, countsRefs: false, countsCalls: false, hooks: initHookMap(), hookChecks: initHookChecks(), notesLines: false, seen: @[],
-          laws: initLawChecks(), contracts: initContracts(),
-          varParams: initHashSet[string](),
+  Machine(prog: prog, layout: initLayout(prog), mem: initMemory(seed), heapRoom: -1, faults: noFaults(),
+          procIds: initTable[SymId, int32](), environ: nilPointer(), hooks: initHookMap(), hookChecks: initHookChecks(),
+          laws: initLawChecks(), contracts: initContracts(), varParams: initHashSet[string](),
           streams: [nilPointer(), nilPointer(), nilPointer()], streamVars: [nilPointer(), nilPointer(), nilPointer()],
-          notesTouches: false, touches: @[], trackName: "",
-          procOfAlloc: initTable[int32, int32](),
-          globals: initTable[SymId, GlobalVar](), threadVars: @[], strings: initTable[string, Pointer](),
-          consts: @[], vars: @[], arrays: @[], sigs: @[], tables: @[],
-          valid: @[ValidValues(lo: 0'i64, hi: 1'i64, list: @[], start: 2'i32, name: "bool")], validOf: initTable[int, int32](),
-          messages: @[], pending: @[], errv: nilPointer(), fromLib: @[], noAllocs: initHashSet[string](),
-          noAllocRuns: 0)
+          procOfAlloc: initTable[int32, int32](), globals: initTable[SymId, GlobalVar](),
+          strings: initTable[string, Pointer](),
+          valid: @[ValidValues(lo: 0'i64, hi: 1'i64, list: @[], start: 2'i32, name: "bool")],
+          validOf: initTable[int, int32](), errv: nilPointer(), noAllocs: initHashSet[string]())

@@ -17,7 +17,7 @@
 ## - `cfiles.nim` finds the C files of the program. `ctokens.nim`, `cparse.nim`, `cinits.nim` and `cliterals.nim` read them,
 ##   `cunit.nim` has the types and the tree of a file, `cnodes.nim` and `cbuiltins.nim` the rules of C for expressions,
 ##   `crecords.nim` the layout of structs. `ctoleng.nim` writes the functions as Leng, which `lower.nim` takes.
-##   `clibrary.nim` has some functions of the C library in C.
+##   `clibrary.nim` and `cextras.nim` have functions of the C library in C.
 ## - `threads.nim` decides which thread runs, `races.nim` and `stores.nim` what the threads see of each other.
 ##   `switches.nim` writes the choices of a run down and repeats them, `shortest.nim` finds those that an error needs and
 ##   `turns.nim` lists them. `strictorder.nim` keeps the order of the operations with sequential consistency.
@@ -49,7 +49,7 @@ import std / [syncio, algorithm, cmdline, strutils, os, osproc, dirs, files, pat
 import platform, values, modules, cfiles, layout, symbols, eval, messages, capture, orders, report, processes, sandbox
 import signals, inputs, trace, fuzz, keephooks, varparams, keeplaws, keepcontracts, contracts, faults
 import cprogram, cachefiles, sourcefiles, coverage, budget, same
-import shortest
+import shortest, hostfiles
 from switches import Choice, NotesPtr, sharedNotes, parseChoices
 
 const
@@ -285,12 +285,8 @@ proc complain(msg: string): int =
 
 proc refuse(msg: string): Ending = Ending(code: complain(msg), finding: NothingFound)
 
-proc cOpen(path: cstring; flags: int32): int32 {.importc: "open", header: "<fcntl.h>".}
 proc cCreate(path: cstring; flags: int32; mode: uint32): int32 {.importc: "open", header: "<fcntl.h>".}
-proc cDup2(a, b: int32): int32 {.importc: "dup2", header: "<unistd.h>".}
-proc cClose(fd: int32): int32 {.importc: "close", header: "<unistd.h>".}
 
-proc cSeek(fd: int32; offset: int; whence: int32): int {.importc: "lseek", header: "<unistd.h>".}
 proc cIsatty(fd: int32): int32 {.importc: "isatty", header: "<unistd.h>".}
 proc cPoll(files: pointer; n: uint; timeout: int32): int32 {.importc: "poll", header: "<poll.h>".}
 proc cSockName(fd: int32; address, size: pointer): int32 {.importc: "getsockname", header: "<sys/socket.h>".}
@@ -298,9 +294,9 @@ proc cSockName(fd: int32; address, size: pointer): int32 {.importc: "getsockname
 proc openNull(fd, flags: int32): bool =
   ## Leaves no other descriptor open, or the program would get other numbers than in a plain run.
   var path = "/dev/null"
-  let file = cOpen(path.toCString, flags)
-  result = file >= 0'i32 and cDup2(file, fd) == fd
-  if file > 2'i32: discard cClose(file)
+  let file = hostOpen(path.toCString, flags)
+  result = file >= 0'i32 and hostDup2(file, fd) == fd
+  if file > 2'i32: discard hostClose(file)
 
 proc inputArrives(): bool =
   ## Data or the end of the input on stdin within a second.
@@ -321,8 +317,8 @@ proc keepInput(): bool =
     if isSocket(0'i32): return openNull(0'i32, 0'i32)
     stderr.write "lengi: waiting for the end of the input on stdin, use < /dev/null if there is none\n"
   let copy = hostMemoryFile()
-  result = copy >= 0'i32 and copyAll(0'i32, copy) and cDup2(copy, 0'i32) == 0'i32
-  if copy > 2'i32: discard cClose(copy)
+  result = copy >= 0'i32 and copyAll(0'i32, copy) and hostDup2(copy, 0'i32) == 0'i32
+  if copy > 2'i32: discard hostClose(copy)
 
 proc showAll(c: Capture) =
   if not show(c): discard complain("the output of the run could not be shown completely")
@@ -333,14 +329,14 @@ proc runSeeds(p: Program; args: seq[string]; opts: Options; seeds, shortest: int
   if not keepInput(): return refuse("cannot keep the input for several runs")
   parseAll p
   var mine = opts
-  if mine.style.color == AutoColor: mine.style.color = if useColor(AutoColor): AlwaysColor else: NoColor
+  settleColor mine.style
   result = Ending(code: 0, finding: NothingFound)
   mine.seed = 0
   let notes = if shortest >= 0: sharedNotes() else: nil
   mine.notes = notes
   while true:
     if notes != nil: notes.count = 0
-    discard cSeek(0'i32, 0, 0'i32)
+    discard hostSeek(0'i32, 0, 0'i32)
     var c = default(Capture)
     var problem = startCapture(c)
     if problem.len == 0 and c.pid == 0'i32: leaveCapture run(p, args, mine)
@@ -387,14 +383,14 @@ type
     linesElsewhere: bool    ## another process of lengi prints which lines ran
     passed: seq[string]     ## the options for lengi in the sandbox
     inputs: string          ## the folder with inputs, or ""
-    limits: Limits          ## of fuzz, -1 seconds: not set
+    limits: Limits = Limits(seconds: -1, runs: 0)     ## -1 seconds: not set
     fuzzing: bool
     comparing: bool         ## `lengi same`, `fuzzing` is set too
     oldName, newName: string   ## of the two programs in messages, if the targets are folders
     failAllocs, failCalls: bool   ## every allocation, every call of a file or socket function fails in a run of its own
-    answer: int32           ## the file for the input that `fuzz` finds, -1: this is the process that waits for it
+    answer: int32 = -1'i32  ## the file for the input that `fuzz` finds, -1: this is the process that waits for it
     repeat: string          ## the command for a run like this one, but with one input
-    shortest: int           ## the seconds to leave out choices of a run that fails, 0: no limit, -1: do not
+    shortest: int = -1      ## the seconds to leave out choices of a run that fails, 0: no limit, -1: do not
     help, version: bool
 
 proc runOrders(p: Program; args: seq[string]; opts: Options; shortest: int): Ending =
@@ -432,7 +428,7 @@ proc parseTrack(option: string; dest: var Track): bool =
   let place = option.substr("--track:".len)
   let plus = place.find('+')
   let what = if plus < 0: place else: place.substr(0, plus - 1)
-  dest = Track(heapBlock: 0, name: "", offset: -1)
+  dest = Track()
   if what.len == 0: return false
   if what[0] in {'0'..'9'}: result = parseNumber(":" & what, 1, dest.heapBlock)
   else:
@@ -578,10 +574,10 @@ proc enterSandbox(target, dir: string; args: seq[string]; s: Settings): string =
   command.add whole
   for i in 1 ..< args.len: command.add args[i]
   let writable = if s.writable.len > 0: wholePath(s.writable) else: ""
-  var needed = @[whole, parentDir(wholePath(target))]
+  var needed = @[whole, placeOf(wholePath(target))]
   if s.comparing:
     needed.add wholePath(args[1])
-    needed.add parentDir(wholePath(s.newName))
+    needed.add placeOf(wholePath(s.newName))
   if s.inputs.len > 0: needed.add wholePath(s.inputs)
   if s.opts.exclusive or s.opts.contracts: needed.add parentDir(parentDir(whole))
   result = restartInSandbox(command, writable, needed)
@@ -597,7 +593,7 @@ proc startBatch(p: Program; args: seq[string]; opts: Options; b: Batch; traced =
   parseAll p
   var mine = opts
   mine.batch = b
-  if mine.style.color == AutoColor: mine.style.color = if useColor(AutoColor): AlwaysColor else: NoColor
+  settleColor mine.style
   result = run(p, own, mine)
   if result.finding == NothingFound: result = refuse("the program ends before it reads an input")
 
@@ -628,16 +624,16 @@ proc limitRuns(opts: var Options): Repeat =
     opts.maxHeap = HeapLimit
     result.heap = "--max-heap:" & $HeapLimit
 
+proc searchLimits(s: Settings): Limits =
+  result = s.limits
+  if result.seconds < 0: result.seconds = if result.runs > 0: 0 else: 60
+
 proc runFuzzer(p: Program; args: seq[string]; opts: Options; s: Settings): Ending =
   var mine = opts
-  var limits = s.limits
   let repeat = limitRuns(mine)
-  if limits.seconds < 0: limits.seconds = if limits.runs > 0: 0 else: 60
-  var seeds: seq[string] = @[]
-  if s.inputs.len > 0:
-    seeds = filesIn(s.inputs)
-    if seeds.len == 0: return refuse("no files in " & s.inputs)
-  let f = newFuzzer(seeds, opts.seed, limits, s.answer, repeat)
+  let seeds = if s.inputs.len > 0: filesIn(s.inputs) else: @[]
+  if s.inputs.len > 0 and seeds.len == 0: return refuse("no files in " & s.inputs)
+  let f = newFuzzer(seeds, opts.seed, searchLimits(s), s.answer, repeat)
   result = startBatch(p, args, mine, f, traced = true)
 
 proc saveNew(file, text: string): bool =
@@ -650,7 +646,7 @@ proc saveNew(file, text: string): bool =
   var name = file
   let fd = cCreate(name.toCString, WriteOnly or CreateNew, 0o644'u32)
   result = fd >= 0'i32 and writeAll(fd, text)
-  if fd >= 0'i32: discard cClose(fd)
+  if fd >= 0'i32: discard hostClose(fd)
 
 proc endSearch(pid: int32; name: string; s: Settings): Ending =
   ## Waits for the search and saves the input that it has found. The search itself may be in the sandbox.
@@ -670,11 +666,19 @@ proc endSearch(pid: int32; name: string; s: Settings): Ending =
   stderr.write "lengi: input: " & shown(input) & ", saved as " & file & "\n"
   stderr.write "lengi: repeat with: " & commandFor(command, file) & "\n"
 
+proc startSearch(s: var Settings; name: string; ending: var Ending): bool =
+  ## True in a new process, which has to search. The other one waits for it, `ending` is the result.
+  s.answer = hostMemoryFile()
+  let pid = if s.answer < 0'i32: -1'i32 else: cFork()
+  result = pid == 0'i32
+  if pid < 0'i32: ending = refuse("cannot start a process for the search")
+  elif pid > 0'i32: ending = endSearch(pid, name, s)
+
 proc trialRun(p: Program; args: seq[string]; opts: Options; c: var Capture; ending: var Ending; patience: int64;
               late: var bool): string =
   ## One run in a process of its own, stopped after `patience` nanoseconds if that is not 0. Returns "" or the error
   ## message.
-  discard cSeek(0'i32, 0, 0'i32)
+  discard hostSeek(0'i32, 0, 0'i32)
   c = default(Capture)
   result = startCapture(c)
   if result.len == 0 and c.pid == 0'i32: leaveCapture run(p, args, opts)
@@ -735,7 +739,7 @@ proc runFailures(p: Program; args: seq[string]; opts: Options; s: Settings): End
   if not keepInput(): return refuse("cannot keep the input for several runs")
   parseAll p
   var mine = opts
-  if mine.style.color == AutoColor: mine.style.color = if useColor(AutoColor): AlwaysColor else: NoColor
+  settleColor mine.style
   if not sharePlaces(mine.faults): return refuse("cannot share memory with the runs")
   mine.faults.on = true
   var kinds: set[FaultKind] = {}
@@ -819,7 +823,7 @@ proc runChanges(p: Program; args: seq[string]; opts: Options; s: Settings): Endi
   if not keepInput(): return refuse("cannot keep the input for several runs")
   parseAll p
   var mine = opts
-  if mine.style.color == AutoColor: mine.style.color = if useColor(AutoColor): AlwaysColor else: NoColor
+  settleColor mine.style
   if not startTrials(mine.trial): return refuse("cannot share memory with the runs")
   result = Ending(code: 0, finding: NothingFound)
   var patience = 0'i64
@@ -935,12 +939,8 @@ proc runBoth(old, new: string; args: seq[string]; settings: Settings): Ending =
   if s.newName.len == 0: s.newName = new
   if s.repeat.len == 0:
     s.repeat = "lengi same --runs:1" & commandLine(s, @[old, new] & args).substr("lengi".len)
-  if s.answer < 0'i32:
-    s.answer = hostMemoryFile()
-    if s.answer < 0'i32: return refuse("cannot keep the input")
-    let pid = cFork()
-    if pid < 0'i32: return refuse("cannot start a process for the search")
-    if pid > 0'i32: return endSearch(pid, new, s)
+  result = Ending(code: 0, finding: NothingFound)
+  if s.answer < 0'i32 and not startSearch(s, new, result): return
   if s.sandbox: return refuse(enterSandbox(old, dirs[0], @[old, dirs[1]] & args, s))
   var link = default(Link)
   if not newLink(link): return refuse("cannot connect two processes")
@@ -963,14 +963,10 @@ proc runBoth(old, new: string; args: seq[string]; settings: Settings): Ending =
     # What the old program does within the limit may need some more here, that is no difference.
     if repeat.steps.len > 0: opts.maxSteps = 10'i64 * opts.maxSteps
     return startBatch(p, named, opts, newFollower(link))
-  var limits = s.limits
-  if limits.seconds < 0: limits.seconds = if limits.runs > 0: 0 else: 60
-  var seeds: seq[string] = @[]
-  if s.inputs.len > 0:
-    seeds = filesIn(s.inputs)
-    if seeds.len == 0: return refuse("no files in " & s.inputs)
+  let seeds = if s.inputs.len > 0: filesIn(s.inputs) else: @[]
+  if s.inputs.len > 0 and seeds.len == 0: return refuse("no files in " & s.inputs)
   let f = newComparer(link, s.oldName, s.newName)
-  setUp f, seeds, opts.seed, limits, s.answer, Repeat(steps: "", heap: ""), given
+  setUp f, seeds, opts.seed, searchLimits(s), s.answer, Repeat(steps: "", heap: ""), given
   result = startBatch(p, named, opts, f, traced = true)
 
 proc runTarget(target: string; args: seq[string]; settings: Settings): Ending =
@@ -982,12 +978,8 @@ proc runTarget(target: string; args: seq[string]; settings: Settings): Ending =
   if missing.len > 0: return refuse(missing)
   if s.repeat.len == 0 and (s.fuzzing or s.inputs.len > 0 or s.failAllocs or s.failCalls):
     s.repeat = commandLine(s, args)
-  if s.fuzzing and s.answer < 0'i32:
-    s.answer = hostMemoryFile()
-    if s.answer < 0'i32: return refuse("cannot keep the input")
-    let pid = cFork()
-    if pid < 0'i32: return refuse("cannot start a process for the search")
-    if pid > 0'i32: return endSearch(pid, args[0], s)
+  result = Ending(code: 0, finding: NothingFound)
+  if s.fuzzing and s.answer < 0'i32 and not startSearch(s, args[0], result): return
   var named = args
   if s.name.len == 0:
     let start = launcher(target, dir, s.opts.restart.options)
@@ -1002,7 +994,7 @@ proc runTarget(target: string; args: seq[string]; settings: Settings): Ending =
   if opts.orders.mode == Explore:
     if not keepInput(): return refuse("cannot keep the input for several runs")
     if opts.maxSteps == 0'i64: opts.maxSteps = 20_000_000'i64
-    if opts.style.color == AutoColor: opts.style.color = if useColor(AutoColor): AlwaysColor else: NoColor
+    settleColor opts.style
   if s.fuzzing: result = runFuzzer(p, named, opts, s)
   elif s.inputs.len > 0: result = runInputs(p, named, opts, s)
   elif s.seeds > 0: result = runSeeds(p, named, opts, s.seeds, s.shortest)
@@ -1104,14 +1096,14 @@ proc runTests(folder: string; settings: Settings): int =
   let unreadable = testFiles(folder, files)
   if unreadable.len > 0: return complain(unreadable)
   var s = settings
-  if s.opts.style.color == AutoColor: s.opts.style.color = if useColor(AutoColor): AlwaysColor else: NoColor
+  settleColor s.opts.style
   if not openNull(0'i32, 0'i32): return complain("cannot open /dev/null")
   s.linesElsewhere = s.opts.coverage != NoLines
   var costs = default(Costs)
   var madeWith = ""
   s.opts.budget = s.budget != NoBudget
   if s.opts.budget:
-    madeWith = versionOf(s.compiler)
+    madeWith = versionOf(if s.isNim: s.nim else: s.compiler)
     costs = newCosts(folder, madeWith)
     let problem = read(costs)
     if problem.len > 0 and (s.budget == CheckBudget or not problem.startsWith("no file")):
@@ -1182,24 +1174,84 @@ proc isForWholeRun(option: string): bool =
                "--shortest", "--switches:", "--fail-"]:
     if option.startsWith(name): return true
 
+type
+  Use = enum
+    ## What the command line asks for, as far as it does not go together with everything else.
+    TestUse, FuzzUse, InputsUse, SeedsUse, SeedUse, CostsUse, CoverageUse, CostLimitUse, GrowthUse, HooksUse, LawsUse,
+    ContractsUse, WeakUse, ExclusiveUse, OrdersUse, AllOrdersUse, TrackUse, FailuresUse, FailureUse, SwitchesUse,
+    HeapUse
+
+  Conflict = object
+    ## No option of `these` goes together with one of `those`.
+    these, those: set[Use]
+    message: string
+
+const Conflicts = [
+  Conflict(these: {FuzzUse, InputsUse}, those: {TestUse, SeedsUse},
+    message: "--inputs and fuzz cannot be used with test or --many-seeds"),
+  Conflict(these: {CostsUse}, those: {FuzzUse, InputsUse}, message: "--costs cannot be used with --inputs or fuzz"),
+  Conflict(these: {CoverageUse}, those: {FuzzUse, InputsUse, FailuresUse, HooksUse, OrdersUse},
+    message: "--coverage cannot be used with --inputs, --fail-allocs, --fail-calls, --hooks, --all-orders, " &
+      "--order or fuzz"),
+  Conflict(these: {GrowthUse}, those: {TestUse, CostLimitUse, FuzzUse, InputsUse, OrdersUse, HooksUse, LawsUse,
+      ContractsUse, ExclusiveUse, FailuresUse},
+    message: "--growth is for one run, it cannot be used with test, fuzz, --inputs, --all-orders, --order, --hooks, " &
+      "--laws, --contracts, --exclusive, --fail-allocs or --fail-calls"),
+  Conflict(these: {CostLimitUse}, those: {SeedsUse, SeedUse, OrdersUse, HooksUse, LawsUse, ContractsUse, ExclusiveUse,
+      FailuresUse, FailureUse, CostsUse, SwitchesUse, TrackUse},
+    message: "--budget cannot be used with --seed, --many-seeds, --all-orders, --order, --switches, --hooks, --laws, " &
+      "--contracts, --exclusive, --costs, --track or calls that fail"),
+  Conflict(these: {CostsUse}, those: {TrackUse}, message: "--costs and --track cannot be used together"),
+  Conflict(these: {HooksUse}, those: {CostsUse, TrackUse, FuzzUse, InputsUse, OrdersUse},
+    message: "--hooks cannot be used with --costs, --track, --inputs, --all-orders, --order or fuzz"),
+  Conflict(these: {LawsUse}, those: {CostsUse, TrackUse, FuzzUse, InputsUse, OrdersUse, ExclusiveUse},
+    message: "--laws cannot be used with --costs, --track, --inputs, --all-orders, --order, --exclusive or fuzz"),
+  Conflict(these: {ExclusiveUse}, those: {HooksUse, CostsUse, TrackUse, FuzzUse, InputsUse, OrdersUse},
+    message: "--exclusive cannot be used with --hooks, --laws, --costs, --track, --inputs, --all-orders, --order " &
+      "or fuzz"),
+  Conflict(these: {ContractsUse}, those: {HooksUse, LawsUse, ExclusiveUse, CostsUse, TrackUse},
+    message: "--contracts cannot be used with --hooks, --laws, --exclusive, --costs or --track"),
+  Conflict(these: {WeakUse}, those: {TestUse, FuzzUse, InputsUse, SeedsUse, OrdersUse, SwitchesUse, CoverageUse},
+    message: "--weak-contracts cannot be used with test, fuzz, --inputs, --many-seeds, --all-orders, --order, " &
+      "--switches or --coverage"),
+  Conflict(these: {FailuresUse}, those: {SeedsUse, FuzzUse, InputsUse, CostsUse, TrackUse},
+    message: "--fail-allocs and --fail-calls cannot be used with --many-seeds, --inputs, --costs, --track or fuzz"),
+  Conflict(these: {FailuresUse}, those: {FailureUse},
+    message: "--fail-allocs and --fail-calls choose the call that fails, leave out the option for one call"),
+  Conflict(these: {FailuresUse, FailureUse}, those: {HooksUse, LawsUse, ContractsUse, OrdersUse},
+    message: "a call that fails cannot be combined with --hooks, --laws, --contracts, --all-orders or --order"),
+  Conflict(these: {OrdersUse}, those: {SeedsUse, HeapUse},
+    message: "--all-orders and --order cannot be combined with --many-seeds or --max-heap"),
+  Conflict(these: {OrdersUse}, those: {FuzzUse, InputsUse},
+    message: "--all-orders and --order cannot be combined with --inputs or fuzz"),
+  Conflict(these: {AllOrdersUse}, those: {CostsUse},
+    message: "--costs cannot be used with --all-orders, use it with --order for one of them"),
+  Conflict(these: {SwitchesUse}, those: {SeedsUse, FuzzUse, InputsUse, OrdersUse},
+    message: "--switches cannot be used with --many-seeds, --all-orders, --order, --inputs or fuzz")]
+
+proc usesOf(s: Settings; testing: bool): set[Use] =
+  result = {}
+  for (isGiven, use) in [
+      (testing, TestUse), (s.fuzzing, FuzzUse), (s.inputs.len > 0, InputsUse), (s.seeds > 0, SeedsUse),
+      (s.opts.seed != 0, SeedUse), (s.opts.costs, CostsUse), (s.opts.coverage == AllLines, CoverageUse),
+      (s.budget != NoBudget, CostLimitUse), (s.opts.growth, GrowthUse), (s.opts.hooks, HooksUse),
+      (s.opts.laws, LawsUse),
+      (s.opts.contracts, ContractsUse), (s.opts.weak, WeakUse), (s.opts.exclusive, ExclusiveUse),
+      (s.opts.orders.mode != Off, OrdersUse), (s.opts.orders.mode == Explore, AllOrdersUse),
+      (tracks(s.opts.track), TrackUse), (s.failAllocs or s.failCalls, FailuresUse), (s.opts.faults.on, FailureUse),
+      (s.opts.switches.len > 0, SwitchesUse), (s.opts.maxHeap > 0, HeapUse)]:
+    if isGiven: result.incl use
+
+proc conflictIn(uses: set[Use]): string =
+  ## The message about the first two options that exclude each other, or "".
+  for c in Conflicts:
+    if (c.these * uses) != {} and (c.those * uses) != {}: return c.message
+  result = ""
+
 proc main(): int =
   setOomHandler outOfMemory
-  var s = Settings(opts: Options(leaks: false, track: Track(heapBlock: 0, name: "", offset: -1), costs: false,
-                                 growth: false, budget: false, coverage: NoLines,
-                                 hooks: false, laws: false, contracts: false, weak: false,
-                                 trial: noWrongResult(), exclusive: false, arrayBounds: false,
-                                 maxSteps: 0'i64, seed: 0, maxHeap: 0,
-                                 faults: noFaults(), notes: nil, switches: "", tellsTurns: false, lostUpdates: false,
-                                 style: Style(json: false, color: AutoColor),
-                                 restart: Restart(options: @[], dir: "", isAgain: false),
-                                 orders: OrderSettings(mode: Off, seconds: 60, bound: -1, outcomes: false, plan: "", notes: nil)),
-                   budget: NoBudget, seeds: 0, compiler: getEnv("NIMONY", "nimony"), compileOptions: "", cFiles: @[], cOptions: @[],
-                   isNim: false, nim: getEnv("NIM", "nim"),
-                   sandbox: false,
-                   writable: "", name: "", linesElsewhere: false, passed: @[], inputs: "",
-                   limits: Limits(seconds: -1, runs: 0), fuzzing: false, comparing: false, oldName: "", newName: "", failAllocs: false, failCalls: false,
-                   answer: -1'i32, repeat: "",
-                   shortest: -1, help: false, version: false)
+  var s = Settings(compiler: getEnv("NIMONY", "nimony"), nim: getEnv("NIM", "nim"))
+  s.opts.trial = noWrongResult()
   var targets: seq[string] = @[]
   var testing = false
   for i in 1 .. paramCount():
@@ -1225,75 +1277,30 @@ proc main(): int =
     stderr.write Usage & "\n"
     return 2
   when defined(macosx):
-    if s.fuzzing or s.inputs.len > 0: return complain("--inputs and lengi fuzz are not supported on macOS")
-  if testing and (s.fuzzing or s.inputs.len > 0) or s.seeds > 0 and (s.fuzzing or s.inputs.len > 0):
-    return complain("--inputs and fuzz cannot be used with test or --many-seeds")
-  if s.opts.costs and (s.fuzzing or s.inputs.len > 0): return complain("--costs cannot be used with --inputs or fuzz")
-  if s.opts.coverage == AllLines:
-    if s.fuzzing or s.inputs.len > 0 or s.failAllocs or s.failCalls or s.opts.hooks or s.opts.orders.mode != Off:
-      return complain("--coverage cannot be used with --inputs, --fail-allocs, --fail-calls, --hooks, --all-orders, " &
-        "--order or fuzz")
-    if not s.linesElsewhere:
-      let file = hostMemoryFile()
-      if file < 0'i32: return complain("cannot keep the lines that ran")
-      keepLines file
+    if s.fuzzing or s.inputs.len > 0:
+      return complain((if s.comparing: "lengi same is" else: "--inputs and lengi fuzz are") & " not supported on macOS")
+  let conflict = conflictIn(usesOf(s, testing))
+  if conflict.len > 0: return complain(conflict)
   if not (s.fuzzing or s.failAllocs or s.failCalls or s.opts.weak) and (s.limits.seconds >= 0 or s.limits.runs > 0):
     return complain("--time and --runs are for fuzz, --fail-allocs, --fail-calls and --weak-contracts")
-  if s.opts.growth and (testing or s.budget != NoBudget or s.fuzzing or s.inputs.len > 0 or s.opts.orders.mode != Off or
-      s.opts.hooks or s.opts.laws or s.opts.contracts or s.opts.exclusive or s.failAllocs or s.failCalls):
-    return complain("--growth is for one run, it cannot be used with test, fuzz, --inputs, --all-orders, --order, --hooks, " &
-      "--laws, --contracts, --exclusive, --fail-allocs or --fail-calls")
-  if s.budget != NoBudget:
-    if not testing and not hasResultFile(): return complain("--budget needs `lengi test FOLDER`")
-    if s.seeds > 0 or s.opts.seed != 0 or s.opts.orders.mode != Off or s.opts.hooks or s.opts.laws or
-        s.opts.contracts or s.opts.exclusive or s.failAllocs or s.failCalls or s.opts.faults.on or s.opts.costs or
-        s.opts.switches.len > 0 or tracks(s.opts.track):
-      return complain("--budget cannot be used with --seed, --many-seeds, --all-orders, --order, --switches, --hooks, --laws, " &
-        "--contracts, --exclusive, --costs, --track or calls that fail")
-    s.opts.budget = true
-  if s.fuzzing and not s.sandbox and s.answer < 0'i32:
-    s.sandbox = sandboxProblem("").len == 0
-    if not s.sandbox: stderr.write "lengi: there is no sandbox here, the program can change files\n"
-  if s.opts.costs and tracks(s.opts.track):
-    return complain("--costs and --track cannot be used together")
-  if s.opts.hooks and (s.opts.costs or tracks(s.opts.track) or s.fuzzing or s.inputs.len > 0 or s.opts.orders.mode != Off):
-    return complain("--hooks cannot be used with --costs, --track, --inputs, --all-orders, --order or fuzz")
-  if s.opts.laws and (s.opts.costs or tracks(s.opts.track) or s.fuzzing or s.inputs.len > 0 or
-      s.opts.orders.mode != Off or s.opts.exclusive):
-    return complain("--laws cannot be used with --costs, --track, --inputs, --all-orders, --order, --exclusive or fuzz")
-  if s.opts.exclusive and (s.opts.hooks or s.opts.costs or tracks(s.opts.track) or s.fuzzing or s.inputs.len > 0 or
-      s.opts.orders.mode != Off):
-    return complain("--exclusive cannot be used with --hooks, --laws, --costs, --track, --inputs, --all-orders, --order " &
-      "or fuzz")
-  if s.opts.contracts and (s.opts.hooks or s.opts.laws or s.opts.exclusive or s.opts.costs or tracks(s.opts.track)):
-    return complain("--contracts cannot be used with --hooks, --laws, --exclusive, --costs or --track")
-  if s.opts.weak and (testing or s.fuzzing or s.inputs.len > 0 or s.seeds > 0 or s.opts.orders.mode != Off or
-      s.opts.switches.len > 0 or s.opts.coverage != NoLines):
-    return complain("--weak-contracts cannot be used with test, fuzz, --inputs, --many-seeds, --all-orders, " &
-      "--order, --switches or --coverage")
-  if s.sandbox:
-    let problem = sandboxProblem(s.writable)
-    if problem.len > 0: return complain(problem)
+  if s.budget != NoBudget and not testing and not hasResultFile(): return complain("--budget needs `lengi test FOLDER`")
   if s.opts.orders.mode == Off and (s.opts.orders.outcomes or s.opts.orders.bound >= 0):
     return complain("--outcomes and --max-switches need --all-orders")
-  let failing = s.failAllocs or s.failCalls
-  if failing and (s.seeds > 0 or s.fuzzing or s.inputs.len > 0 or s.opts.costs or tracks(s.opts.track)):
-    return complain("--fail-allocs and --fail-calls cannot be used with --many-seeds, --inputs, --costs, --track " &
-                    "or fuzz")
-  if failing and s.opts.faults.on:
-    return complain("--fail-allocs and --fail-calls choose the call that fails, leave out the option for one call")
-  if (failing or s.opts.faults.on) and (s.opts.hooks or s.opts.laws or s.opts.contracts or s.opts.orders.mode != Off):
-    return complain("a call that fails cannot be combined with --hooks, --laws, --contracts, --all-orders or --order")
-  if s.opts.orders.mode != Off and (s.seeds > 0 or s.opts.maxHeap > 0):
-    return complain("--all-orders and --order cannot be combined with --many-seeds or --max-heap")
-  if s.opts.orders.mode != Off and (s.fuzzing or s.inputs.len > 0):
-    return complain("--all-orders and --order cannot be combined with --inputs or fuzz")
-  if s.opts.orders.mode == Explore and s.opts.costs:
-    return complain("--costs cannot be used with --all-orders, use it with --order for one of them")
   if s.shortest >= 0 and (s.seeds == 0 and s.opts.orders.mode != Explore or s.opts.orders.outcomes):
     return complain("--shortest needs --many-seeds or --all-orders, without --outcomes")
-  if s.opts.switches.len > 0 and (s.seeds > 0 or s.fuzzing or s.inputs.len > 0 or s.opts.orders.mode != Off):
-    return complain("--switches cannot be used with --many-seeds, --all-orders, --order, --inputs or fuzz")
+  if s.opts.coverage == AllLines and not s.linesElsewhere:
+    let file = hostMemoryFile()
+    if file < 0'i32: return complain("cannot keep the lines that ran")
+    keepLines file
+  s.opts.budget = s.budget != NoBudget
+  let isAsked = s.sandbox
+  if s.fuzzing and s.answer < 0'i32: s.sandbox = true
+  if s.sandbox:
+    let problem = sandboxProblem(s.writable)
+    if problem.len > 0:
+      if isAsked: return complain(problem)
+      s.sandbox = false
+      stderr.write "lengi: there is no sandbox here, the program can change files\n"
   let target = targets[0]
   if s.name.len > 0: targets[0] = s.name
   let prints = s.opts.coverage == AllLines and not s.linesElsewhere
