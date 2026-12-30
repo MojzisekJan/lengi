@@ -3,7 +3,7 @@
 ##
 ##   let cache = newCache()   # lengi: intended leak, all requests use it
 
-import std / [syncio, strutils, tables]
+import std / [syncio, strutils, tables, files, paths]
 import values, memory
 
 const Mark = "lengi: intended leak"
@@ -66,7 +66,10 @@ proc marksIn*(text: string): seq[int] =
 proc isMarked(m: var Marks; pos: SrcPos): bool =
   if pos.file.len == 0: return false
   if not m.files.hasKey(pos.file):
-    m.files[pos.file] = try: marksIn(readFile(pos.file)) except: newSeq[int](0)
+    m.files[pos.file] = newSeq[int](0)
+    if fileExists(path(pos.file)):       # a pipe or a device could have no end
+      try: m.files[pos.file] = marksIn(readFile(pos.file))
+      except: discard
   result = m.files.getOrDefault(pos.file, newSeq[int](0)).find(int(pos.line)) >= 0
 
 proc isIntended*(m: var Marks; memory: Memory; id: AllocId): bool =

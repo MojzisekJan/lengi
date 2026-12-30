@@ -725,13 +725,11 @@ proc cStrings*(m: Machine; list: seq[string]): Pointer =
   discard storeScalar(m.mem, q, 8, 8, number(0))
 
 proc environment(): seq[string] =
-  ## Without what lengi has put there for itself.
   result = @[]
   let list = hostEnvironment()
   var i = 0
-  while list[i] != nil:
-    let entry = $cast[cstring](list[i])
-    if not entry.startsWith(SharedName & "="): result.add entry
+  while list != nil and list[i] != nil:
+    result.add $cast[cstring](list[i])
     inc i
 
 proc nextVariable(m: Machine; place: var Scalar; name: Buffer; entry: var Scalar): Failure =
@@ -816,12 +814,16 @@ proc dropVariable(m: Machine; name: Buffer): Failure =
       if not result.failed: result = storeScalar(m.mem, p, 8, 8, entry)
       p = p + 8
 
+var ownEntries: seq[Buffer] = @[]     ## what the list of the host points to since `adoptEnvironment`
+var ownList: seq[pointer] = @[]
+
 proc adoptEnvironment*(m: Machine): Failure =
-  ## The host gets the list of the program, which can have set `environ` itself. A new process inherits it, and the search
-  ## for a program uses its `PATH`.
+  ## The host gets the list of the program, which can have set `environ` itself. A new process inherits it as it is, also a
+  ## name that is there twice, and the search for a program uses its `PATH`.
   var list = number(0)
   var entry = number(0)
   var entries: seq[string] = @[]
+  var texts: seq[Buffer] = @[]
   result = loadScalar(m.mem, m.environ, 8, 8, list)
   while not result.failed and list.bits != 0'u64:
     result = loadScalar(m.mem, toPointer(list), 8, 8, entry)
@@ -833,21 +835,17 @@ proc adoptEnvironment*(m: Machine): Failure =
     var s = ""
     for c in text: s.add char(c)
     entries.add s
+    text.add 0'u8
+    texts.add text
     list = toScalar(toPointer(list) + 8)
-  if result.failed: return
-  let old = environment()
-  if entries == old: return
-  for s in old:
-    let at = s.find('=')
-    if at > 0:
-      var name = s.substr(0, at - 1)
-      discard hostUnsetenv(cast[pointer](name.toCString))
-  for s in entries:
-    let at = s.find('=')
-    if at > 0:
-      var name = s.substr(0, at - 1)
-      var value = s.substr(at + 1)
-      discard hostSetenv(cast[pointer](name.toCString), cast[pointer](value.toCString), 0'i32)     # the first one counts
+  if result.failed or entries == environment(): return
+  var pointers: seq[pointer] = @[]
+  for i in 0 ..< texts.len: pointers.add data(texts[i])
+  pointers.add cast[pointer](0)
+  {.cast(assumeSync).}:
+    setHostEnvironment cast[EnvironmentList](addr pointers[0])
+    ownEntries = ensureMove(texts)
+    ownList = ensureMove(pointers)
 
 proc fillEnviron*(m: Machine): Pointer =
   ## The list for the C variable `environ` at the start.

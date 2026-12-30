@@ -40,6 +40,12 @@ proc comparable(line: string): string =
   result = withoutLibraryLines(line.replace(getEnv("PWD", "") & "/" & Work & "/", "").replace(compilerOption, ""))
   let at = result.find(" in ")
   if result.startsWith("lengi: found after ") and at > 0: result = result.substr(0, at - 1)
+  # `first_char-f91044bc.input`: the eight digits come from the paths of the files with the error, also of the library.
+  var parts = result.split(".input")
+  for i in 0 ..< parts.len - 1:
+    let n = parts[i].len
+    if n >= 9 and parts[i][n - 9] == '-': parts[i] = parts[i].substr(0, n - 9) & "KEY"
+  result = parts.join(".input")
 
 proc save(name, text: string) =
   try: writeFile(Work & "/" & name, text)

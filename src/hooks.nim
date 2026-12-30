@@ -1,7 +1,7 @@
 ## Finds the hook that a source line belongs to. Hooks are often inlined, then only the position of an instruction tells
 ## where it comes from.
 
-import std / [syncio, tables, strutils]
+import std / [syncio, tables, strutils, files, paths]
 import values, modules
 
 type
@@ -46,6 +46,7 @@ proc hooksOf(file: string): seq[Hook] =
   ## The first line is 1.
   result = @[NoHook]
   var text = ""
+  if not fileExists(path(file)): return
   try: text = readFile(file)
   except: return
   var hook = NoHook

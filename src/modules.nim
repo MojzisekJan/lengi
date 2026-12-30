@@ -9,7 +9,7 @@
 ## Nine tenths of the text are procs, and most programs run few of those they contain. So a proc is only noted when its
 ## module is loaded and parsed by the first `findDecl`. All other declarations are parsed at once.
 
-import std / [tables, dirs, paths, algorithm, strutils]
+import std / [tables, dirs, paths, files, algorithm, strutils]
 import "../compiler/src/lib" / [nifcoreparse, nifcdecl, nifreader, bif, stringviews]
 import values, cheaders, cunit
 
@@ -69,6 +69,9 @@ const
   # the text of an `emit` that comes from ctoleng.nim
   CProblem* = "\1"                 ## something unsupported, the message follows
   CUnreachable* = "\2"             ## `__builtin_unreachable()`
+  MaxDepth = 3000                  ## levels of one declaration, every level takes a part of the stack in all later steps
+  NoEnd = -1                       ## results of `endOfTree`
+  TooDeep = -2
 
 proc newProgram*(): Program =
   Program(pool: newPool(), tags: createLengTagPool(), lazy: initTable[SymId, LazyProc](),
@@ -341,7 +344,7 @@ proc parseAll*(p: Program) =
   for s in keys(procs): discard parseLazy(p, s)
 
 proc endOfTree(text: StringView; start: int; isExported: var bool): int =
-  ## The place behind the `)` that closes the tree `start` is in, -1 when there is none. NIF escapes quotes and
+  ## The place behind the `)` that closes the tree `start` is in, or `NoEnd` or `TooDeep`. NIF escapes quotes and
   ## parentheses in names and strings, so a string or a comment ends at the next `"` or `#`.
   isExported = false
   var depth = 1
@@ -351,6 +354,7 @@ proc endOfTree(text: StringView; start: int; isExported: var bool): int =
     if c > ')': discard      # most characters. All that matter are at most `)`
     elif c == '(':
       inc depth
+      if depth > MaxDepth: return TooDeep
       if isAt(text, i + 1, "exportc"): isExported = true
     elif c == ')':
       dec depth
@@ -359,7 +363,10 @@ proc endOfTree(text: StringView; start: int; isExported: var bool): int =
       inc i
       while i < text.len and text[i] != c: inc i
     inc i
-  result = -1
+  result = NoEnd
+
+proc treeProblem(stop: int): string =
+  if stop == TooDeep: "a declaration has more than " & $MaxDepth & " nested levels" else: "unexpected end of the file"
 
 proc noteProc(p: Program; r: var Reader; text: StringView; start: int; isExported: var bool): string =
   ## Enters the proc whose `(proc` was just read into the table, and goes on behind it.
@@ -370,7 +377,7 @@ proc noteProc(p: Program; r: var Reader; text: StringView; start: int; isExporte
   let s = symId(p.pool, decodeStr(r, name))
   if hasDecl(p, s): return "declared twice: " & p.pool.symString(s)
   let stop = endOfTree(text, offset(r), isExported)
-  if stop < 0 or stop >= text.len: return "unexpected end of the file"
+  if stop < 0 or stop >= text.len: return treeProblem(stop)
   jumpTo r, stop
   if not isExported: p.lazy[s] = LazyProc(module: int32(p.readers.len), offset: int32(start))
   result = ""
@@ -387,6 +394,10 @@ proc parseDecls(p: Program; r: var Reader; text: StringView; root: NifLineInfo; 
     if t.tk == EofToken: return "unexpected end of the file"
     var isNeeded = true
     if t.tk == ParLe and t.data == "proc": result = noteProc(p, r, text, start, isNeeded)
+    elif t.tk == ParLe:
+      var isExported = false
+      let stop = endOfTree(text, offset(r), isExported)
+      if stop < 0: result = treeProblem(stop)
     if isNeeded and result.len == 0:
       jumpTo r, start
       parse r, b, root
@@ -413,9 +424,16 @@ proc loadModule(p: Program; file: string): string =
   if result.len > 0: result = file & ": " & result
 
 proc parseSource*(p: Program; file: string): Cursor =
-  ## The tree of a checked module, a file `*.s.nif`.
+  ## The tree of a checked module, a file `*.s.nif`. A nil cursor if it cannot be read.
   var r = nifreader.open(file)
+  let text = fileText(r)
   skipDirectives r
+  let start = offset(r)
+  var isExported = false
+  var t = default(ExpandedToken)
+  next r, t
+  if text.len == 0 or t.tk != ParLe or endOfTree(text, offset(r), isExported) < 0: return default(Cursor)
+  jumpTo r, start
   var b = createTokenBuf(1024, p.pool, p.tags)
   parse r, b, default(NifLineInfo)
   result = addChunk(p, ensureMove(b))
@@ -479,7 +497,7 @@ proc loadProgram*(p: Program; dir: string): string =
   result = moduleFiles(dir, files)
   if result.len > 0: return
   for f in files:
-    result = loadModule(p, f)
+    result = if fileExists(path(f)): loadModule(p, f) else: f & " is no plain file"     # a pipe could have no end
     if result.len > 0: return
   collectInit p
   if p.main == NoSymId: result = "no proc with (exportc \"main\") in " & dir

@@ -127,7 +127,7 @@ proc emit*(c: var Lower; i: Instr) =
   if c.nodeIdx < 0'i32:
     c.nodeIdx = int32(c.p.positions.len)
     c.p.positions.add Position(node: c.node, user: c.user, pos: noPos(), userPos: noPos())
-    c.p.spots.add Spot(site: NoSite, inlined: c.inlined, known: false, userInLib: false)
+    c.p.spots.add Spot(site: NoSite, inlined: c.inlined, line: 0'i32, known: false, userInLib: false)
   c.p.code.add i
   c.p.lines.add c.nodeIdx
 

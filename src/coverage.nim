@@ -111,7 +111,7 @@ proc noteSources(m: Machine; folder: string; note: var string) =
   except: discard
   for file in files:
     let root = parseSource(m.prog, file)
-    if root.kind != TagLit or not isOwn(posOf(m.prog, root).file): continue
+    if cursorIsNil(root) or root.kind != TagLit or not isOwn(posOf(m.prog, root).file): continue
     addGranted m, root, posOf(m.prog, root), false, note
     let decls = routines(m, root)
     let known = symbols(m, decls)

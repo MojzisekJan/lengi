@@ -92,7 +92,9 @@ proc sendToSelf*(s: Signals; sig: int32): bool =
   result = target != 0'u64
   if target > 1'u64: arrive sig
 
-proc hasHandler*(s: Signals; sig: int32): bool = s.handlers.getOrDefault(sig, noHandler()).target.bits > 1'u64
+proc handlerOf*(s: Signals; sig: int32): Handler = s.handlers.getOrDefault(sig, noHandler())
+
+proc hasHandler*(s: Signals; sig: int32): bool = handlerOf(s, sig).target.bits > 1'u64
 
 proc blocked(s: Signals): uint64 =
   result = 0'u64

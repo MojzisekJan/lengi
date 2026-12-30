@@ -154,9 +154,17 @@ for (what, args, expected) in [
     ("dlerror", "l", "1 1 1\n"),
     ("flockfile of two files", "f", "100\n"),
     ("the variables of the program", "v", "1 1 2\n1 5 1 Q=1\n[52]\n[25]\n"),
+    ("all variables for the children", "d", "0\nQ=1\nQ=2\nword\n=x\nQ=1\nQ=2\nword\n=x\n"),
     ("a handler for abort", "a", "handler\n1\nback\n"),
     ("mmap and munmap with wrong arguments", "p", "1 1 1 1 -1 1 0\n")]:
   check what, lengi(Results & args), "0\n" & expected
+for (way, printed) in [("n", "in\nin\nin\nout\n"), ("o", "once\n"), ("j", "inside\n"), ("b", "other\nin\nout\n"),
+                       ("t", "first\nleave\nsecond\n")]:
+  check "abort in a handler of its signal, " & way, lengi(Folder & "/c/aborts.c " & way, printed.count('\n')), "134\n" & printed
+check "abort after a handler that jumps away", lengi(Folder & "/c/aborts.c r"), "0\nleave\nleave\nleave\n"
+check "a handler that never stops to call abort", $lengi(Folder & "/c/aborts.c e", 1).contains("error: stack-overflow"), "true"
+check "threads that set environ", lengi(Folder & "/switches/turns.c r", 1),
+  "101\nlengi: error: data-race: write of 8 bytes of global environ of 8 bytes races with the write by the main thread\n"
 check "a signal that was ignored at the start", lengi(Results & "i", before = "trap '' INT; "), "0\n1 1 1\n"
 check "qsort without memory", lengi("--max-heap:1 " & Results & "s", 2), "0\n1\n"
 when defined(linux):      # macOS makes a file of a name without XXXXXX

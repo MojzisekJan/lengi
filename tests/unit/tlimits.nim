@@ -123,6 +123,19 @@ proc testBuildFile() =
   check "a build file without the library of Nim", outcome(lengi & "e"),
     "2\nlengi: the build file of e does not name the library of Nim\n"
 
+proc testPipes() =
+  ## A pipe among the files of a program: nobody writes to it, so a read would wait forever.
+  fresh()
+  const Limit = "perl -e 'alarm 20; exec @ARGV' "       # macOS has no timeout command
+  discard shell("mkdir d && mkfifo d/a.c.nif")
+  check "a pipe among the modules", outcome(Limit & lengi & "d"), "2\nlengi: d/a.c.nif is no plain file\n"
+  save work & "/v.nim", "import std/syncio\nproc f() =\n  var p = alloc(8)\n  echo p != nil\nf()\n"
+  discard shell(lengi & "v.nim && cp -r nimcache/lengi/v-*/c/v* .")
+  discard shell("d=$(ls -d v*/ | head -n 1) && mv $d w && rm -f *.final.build.nif && mkfifo w.final.build.nif w/a.s.nif")
+  check "a pipe as the build file", outcome(Limit & lengi & "w"), "0\ntrue\n"
+  discard shell("rm v.nim && mkfifo v.nim")
+  check "a pipe as the source", $outcome(Limit & lengi & "--leaks w").contains("error: leak"), "true"
+
 proc error(text: string): string = "lengi: error: " & text & "\n"
 
 proc testCalls() =
@@ -165,6 +178,7 @@ proc testLinux() =
 
 testCache()
 testFiles()
+testPipes()
 testBuildFile()
 testCalls()
 when defined(linux): testLinux()

@@ -147,6 +147,7 @@ type
     ## the rest, and that is eight times as large.
     site*: Site                 ## of `userPos`, for `allocate` and `release`
     inlined*: int32             ## the call that was replaced by this code, index in `inlinedCalls`, or -1
+    line*: int32                ## what this place adds to a call stack, see `lineAt` in eval.nim
     known*: bool
     userInLib*: bool
 

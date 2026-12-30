@@ -97,6 +97,10 @@ type
     report: Report
     key: uint64          ## see `foundKey`
 
+  AbortCall = object
+    ## `depth` counts the frames of the thread with the one that called `abort`.
+    thread, depth: int
+
   Vm = object
     m: Machine
     host: Host
@@ -117,7 +121,7 @@ type
     forkedAt: SrcPos     ## the call that made this process, without a file for the first one
     lastMark: int32      ## the newest one in a frame
     divided: bool        ## see `divide`
-    abortDepth: int      ## of the frame that called `abort` while its handler runs, or 0
+    aborts: seq[AbortCall]   ## those whose handler runs, the newest one last
     fixed: int           ## above 0 no other thread may run
     pauseNow: bool     ## before the next atomic operation
     atomicNow: bool
@@ -283,6 +287,20 @@ proc isNimStart(m: Machine; p: ProcPtr): bool =
   ## What Nim 2 calls before the code of the main module.
   m.prog.hasNim and p.name in ["NimMainInner", "NimMain", "main"]
 
+const
+  NoLine = -1'i32          ## in `Spot.line`: all of it is in the library
+  SeveralLines = -2'i32
+
+proc lineAt(m: Machine; p: ProcPtr; at: int): int32 =
+  ## The number of the line of this position and of the calls that were inlined around it.
+  result = if p.spots[at].userInLib: NoLine else: lineOf(m.mem, p.spots[at].site)
+  for k in inlinedAt(p, at):
+    let site = inlinedSite(m, p, k)
+    if site == NoSite: continue
+    let line = lineOf(m.mem, site)
+    if result == NoLine: result = line
+    elif result != line: return SeveralLines
+
 proc heapSite(vm: Vm; pc: int): Site =
   ## The same with two callers. The library and the start of the program do not count, nor does
   ## a caller on the line that was named just before it.
@@ -293,21 +311,28 @@ proc heapSite(vm: Vm; pc: int): Site =
   if i < 0: return
   var callers: Callers = [NoSite, NoSite]
   var n = 0
-  var last = result
+  var last = lineOf(vm.m.mem, result)
   template take(site: Site) {.untyped.} =
     let s = site
-    if s != NoSite and n < callers.len and not onSameLine(vm.m.mem, s, last):
-      callers[n] = s
-      last = s
-      inc n
+    if s != NoSite and n < callers.len:
+      let line = lineOf(vm.m.mem, s)
+      if line != last:
+        callers[n] = s
+        last = line
+        inc n
   let first = max(0, i - Depth)
   while i >= first and n < callers.len:
     let p = vm.frames[i].p
+    let line = p.spots[int(p.lines[frameLine(vm, i, pc)])].line
+    if (line == last or line == NoLine) and vm.frames[i].dest != HandlerDest:
+      dec i            # as most frames of a recursion, it has no other line to take
+      continue
     if isRepeated(vm, i):
       dec i
       continue
     let at = positionIndex(vm.m, p, frameLine(vm, i, pc))
     if i == 0 and p.name == "`main" or isNimStart(vm.m, p): break
+    if line == 0'i32: p.spots[at].line = lineAt(vm.m, p, at)
     if not p.spots[at].userInLib: take p.spots[at].site
     for k in inlinedAt(p, at): take inlinedSite(vm.m, p, k)
     if vm.frames[i].dest == HandlerDest: break   # nothing called it
@@ -1545,6 +1570,11 @@ proc setJump(vm: var Vm; env: Scalar; pc: int; dest: int32): Failure =
     if result.failed: return
   if dest >= 0'i32: offset(vm.regs, vm.frames[depth-1].base)[int(dest)] = number(0)
 
+proc leaveAborts(vm: var Vm; depth: int) =
+  ## `longjmp` goes back to this frame, out of the handlers above it, so their calls of `abort` do not end the program.
+  for i in countdown(vm.aborts.len - 1, 0):
+    if vm.aborts[i].thread == vm.threads.current and vm.aborts[i].depth >= depth: vm.aborts.delete i
+
 proc jumpBack(vm: var Vm; a: Regs; pc: int): Failure =
   ## `longjmp`: the calls since `setjmp` end here.
   result = checkArgs(FnLongjmp, a, 2)
@@ -1562,7 +1592,7 @@ proc jumpBack(vm: var Vm; a: Regs; pc: int): Failure =
   if depth < 1 or depth > vm.frames.len or words[1] == 0 or int(vm.frames[depth-1].mark) != words[1]:
     return failure(BadCall, "longjmp to a function that has returned")
   goOnAt vm, pc + 1
-  if depth <= vm.abortDepth: vm.abortDepth = 0     # out of the handler, so `abort` does not end the program
+  leaveAborts vm, depth
   while vm.frames.len > depth:
     let f = vm.frames[vm.frames.len-1]
     leave vm, f.p, offset(vm.regs, f.base), callPc(f)
@@ -1570,14 +1600,28 @@ proc jumpBack(vm: var Vm; a: Regs; pc: int): Failure =
   goOnAt vm, words[2]
   if words[3] >= 0: offset(vm.regs, vm.frames[depth-1].base)[words[3]] = number(if value == 0: 1 else: value)
 
-proc handlesAbort(vm: var Vm; pc: int): bool {.noinline.} =
-  ## True if the handler of the program runs first. When it returns, `abort` is called again and ends the program.
+proc handleAbort(vm: var Vm; pc: int): AfterCall {.noinline.} =
+  ## Runs the handler of the program if there is one, even while it runs already: `abort` lets the signal through. When it
+  ## returns, `abort` is called again and ends the program.
   const Abort = 6'i32
-  result = vm.abortDepth == 0 and vm.fixed == 0 and hasHandler(vm.signals, Abort)
-  if not result: return
-  vm.abortDepth = vm.frames.len
+  let me = AbortCall(thread: vm.threads.current, depth: vm.frames.len)
+  result = GoOn
+  if vm.fixed > 0 or not hasHandler(vm.signals, Abort): return
+  for i in countdown(vm.aborts.len - 1, 0):       # only the newest one of the thread can be this call
+    if vm.aborts[i].thread == me.thread:
+      if vm.aborts[i].depth == me.depth: return
+      break
+  for i in countdown(vm.signals.running.len - 1, 0):       # what is left of a handler that had the place of the new one
+    if vm.signals.running[i].thread == me.thread:
+      if vm.signals.running[i].depth <= me.depth: break
+      vm.signals.running.delete i
+  vm.aborts.add me
   goOnAt vm, pc
-  discard sendToSelf(vm.signals, Abort)
+  let f = enterHandler(vm, Abort, handlerOf(vm.signals, Abort))
+  result = Entered
+  if f.failed:
+    discard stop(vm, pc, f)
+    result = Fail
 
 proc runC(vm: var Vm; id: int32; r: Regs; base, n, pc: int; dest: int32): AfterCall {.noinline.} =
   ## The arguments are in `n` registers from `base`. `dest` is the register for the result or -1. The next instruction
@@ -1613,7 +1657,9 @@ proc runC(vm: var Vm; id: int32; r: Regs; base, n, pc: int; dest: int32): AfterC
       return Fail
     if not isBack: goOnAt vm, pc + 1
     return (if isBack: Entered else: GoOn)
-  if fn.id == int32(ord(FnAbort)) and handlesAbort(vm, pc): return Switch
+  if fn.id == int32(ord(FnAbort)):
+    let handled = handleAbort(vm, pc)
+    if handled != GoOn: return handled
   var value = unset()
   var act = Go
   let refused = vm.m.faults.on and refuses(vm, fn.id, own, pc, value)
@@ -3577,13 +3623,13 @@ proc endProcess(vm: var Vm; ending: Ending): Ending =
   let found = ending.finding != NothingFound
   if vm.family.isChild:
     if found: noteFinding vm.family, ord(ending.finding)
-    if found and vm.opts.restart.isAgain: noteForStarter ord(ending.finding)
+    if found and vm.opts.restart.isAgain: noteForStarter vm.opts.restart, ord(ending.finding)
     leave ending.code, vm.host.atOnce
   let ofChild = Finding(findingOfChild(vm.family))
   if not found and ofChild != NothingFound:
     writeMessage "lengi: a child process ended with a report\n"
     result = endingWith(ofChild)
-  if vm.opts.restart.isAgain and result.finding != NothingFound: noteForStarter ord(result.finding)
+  if vm.opts.restart.isAgain and result.finding != NothingFound: noteForStarter vm.opts.restart, ord(result.finding)
   finish vm.family
 
 proc failedPlace(vm: Vm; site: Site): string =

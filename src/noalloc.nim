@@ -2,7 +2,7 @@
 ## pragma itself, with `template noAlloc() {.pragma.}`. Leng has no trace of it, so the names come from the files
 ## `*.s.nif`, the checked source of the modules of the program.
 
-import std / [syncio, sets, dirs, paths, strutils]
+import std / [syncio, sets, dirs, paths, files, strutils]
 import keephooks, varparams, hostfiles
 
 const Use = " noAlloc."        ## the pragma as an argument: `(pragma@2 noAlloc.0.module)`
@@ -70,7 +70,7 @@ proc noAllocProcs*(folder: string): HashSet[string] =
   try:
     for kind, file in walkDir(path(folder)):
       let name = $file
-      if kind == pcFile and name.endsWith(Ending):
+      if kind == pcFile and name.endsWith(Ending) and fileExists(file):
         let text = wholeFile(name)
         if usesMark(text):
           addMarked text, name.substr(name.rfind('/') + 1, name.len - Ending.len - 1), result

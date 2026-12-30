@@ -958,6 +958,7 @@ proc runBoth(old, new: string; args: seq[string]; settings: Settings): Ending =
   var opts = s.opts
   opts.restart.dir = wholePath(dirs[k])
   opts.restart.options.add "--program-name:" & named[0]
+  opts.restart.launcher = named[0]
   let repeat = limitRuns(opts)
   if isNew:
     # What the old program does within the limit may need some more here, that is no difference.
@@ -991,6 +992,7 @@ proc runTarget(target: string; args: seq[string]; settings: Settings): Ending =
   var opts = s.opts
   opts.restart.dir = wholePath(dir)
   opts.restart.options.add "--program-name:" & named[0]
+  opts.restart.launcher = named[0]
   if opts.orders.mode == Explore:
     if not keepInput(): return refuse("cannot keep the input for several runs")
     if opts.maxSteps == 0'i64: opts.maxSteps = 20_000_000'i64
@@ -1252,6 +1254,7 @@ proc main(): int =
   setOomHandler outOfMemory
   var s = Settings(compiler: getEnv("NIMONY", "nimony"), nim: getEnv("NIM", "nim"))
   s.opts.trial = noWrongResult()
+  s.opts.restart.starter = takeStarter()
   var targets: seq[string] = @[]
   var testing = false
   for i in 1 .. paramCount():

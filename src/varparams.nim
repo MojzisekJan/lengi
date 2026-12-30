@@ -1,7 +1,7 @@
 ## For `--exclusive`: which parameters are `var` or `out`. In Leng they are pointers like any others, so this comes from
 ## the files `*.s.nif`, the checked source of the modules.
 
-import std / [syncio, sets, dirs, paths, strutils]
+import std / [syncio, sets, dirs, paths, files, strutils]
 import keephooks
 
 const Routines* = ["proc", "func", "method", "converter"]
@@ -79,7 +79,7 @@ proc sources*(folder: string; files: var seq[string]; modules: var HashSet[strin
   const Ending = ".s.nif"
   for kind, file in walkDir(path(folder)):
     let name = $file
-    if kind == pcFile and name.endsWith(Ending):
+    if kind == pcFile and name.endsWith(Ending) and fileExists(file):
       files.add name
       modules.incl name.substr(name.rfind('/') + 1, name.len - Ending.len - 1)
 

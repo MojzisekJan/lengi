@@ -274,6 +274,7 @@ when defined(macosx):
     result = kevent(kq, changes, n, events, most, cast[pointer](addr timeout[0]))
 
   proc hostEnvironment*(): EnvironmentList = cast[ptr EnvironmentList](environPlace())[]
+  proc setHostEnvironment*(list: EnvironmentList) = cast[ptr EnvironmentList](environPlace())[] = list
 
   proc hostMemoryFile*(): int32 =
     ## An open file without a name, -1 if there is none.
@@ -302,6 +303,9 @@ else:
 
   proc hostEnvironment*(): EnvironmentList =
     {.cast(assumeSync).}: result = cast[EnvironmentList](environ)
+
+  proc setHostEnvironment*(list: EnvironmentList) =
+    {.cast(assumeSync).}: environ = cast[pointer](list)
 
   proc hostMemoryFile*(): int32 =
     ## A file without a name that only lives in memory, -1 if there is none.

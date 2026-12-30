@@ -7,6 +7,7 @@
 #include <sched.h>
 #include <setjmp.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -88,6 +89,18 @@ static void variables(void) {
   fflush(stdout);
   if (system("echo \"[$Q$R$A]\"") != 0) puts("no shell");
   execl("/bin/sh", "sh", "-c", "echo \"[$A$R$Q]\"", (char *)0);
+}
+
+/* Every entry of `environ` gets to the children, also a name that is there twice and one without a value. */
+static void entries(void) {
+  char *own[] = {"Q=1", "Q=2", "word", "=x", 0};
+  char *args[] = {"env", 0};
+  pid_t child;
+  environ = own;
+  if (system("/usr/bin/env | grep -c -i lengi") != 256) puts("no shell");
+  if (posix_spawn(&child, "/usr/bin/env", 0, 0, args, own) != 0) puts("no child");
+  waitpid(child, 0, 0);
+  execv("/usr/bin/env", args);
 }
 
 static void onAbort(int sig) { if (write(1, "handler\n", 8) != 8) _exit(1); }
@@ -186,6 +199,7 @@ int main(int argc, char **argv) {
   case 'f': files(); break;
   case 'o': lostOutput(); break;
   case 'v': variables(); break;
+  case 'd': entries(); break;
   case 'a': aborts(); break;
   case 'i': ignored(); break;
   case 'p': mappings(); break;

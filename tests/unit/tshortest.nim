@@ -15,12 +15,17 @@ proc check(what, got, expected: string) =
     inc errors
     stderr.write "tshortest: " & what & ": got\n" & got & "\nexpected\n" & expected & "\n"
 
-proc lengi(args: string): string =
-  ## The exit code, stdout and stderr.
+proc lengi(args: string; before = ""): string =
+  ## The exit code, stdout and stderr. `before` is a command of the shell.
   let options = "--color:never --nimony:" & quoteShell(getEnv("NIMONY", "compiler/bin/nimony")) & " "
-  result = $execShellCmd("bin/lengi " & options & args & " >" & Out & " 2>&1 </dev/null") & "\n"
+  result = $execShellCmd(before & "bin/lengi " & options & args & " >" & Out & " 2>&1 </dev/null") & "\n"
   try: result.add readFile(Out)
   except: result.add "no output"
+
+proc printed(args: string): string =
+  ## The exit code and what the program prints before lengi does. A run that hangs ends after a while.
+  let text = lengi(args, "perl -e 'alarm 20; exec @ARGV' ")      # macOS has no timeout command
+  result = text.substr(0, text.find("lengi: ") - 1)
 
 proc behind(text, mark: string): string =
   ## The rest of the line.
@@ -66,6 +71,19 @@ repeats "weak exchange", "--many-seeds:50", "tests/bad/weak_exchange.nim", 1
 repeats "three switches", "--all-orders", "tests/bad/orders_three_deep.nim", 3
 repeats "few switches", "--all-orders --max-switches:1", Folder & "count.nim", 2
 repeats "a race", "--many-seeds:2", "tests/bad/race_mixed.nim", 0
+
+const Turns = Folder & "turns.c "
+check "atomic operations without a choice", printed("--switches:first " & Turns & "m"), "0\nsecond\nmessage\n"
+check "how long a thread may run", printed("--switches:first " & Turns & "p"), "0\nfirst\nsecond\n"
+check "choices of a child", behind(lengi("--many-seeds:2 --shortest " & Turns & "c"), "the error needs ").split(",")[0],
+  "0 choices of 0"
+var stops = 0
+for place in 1 .. 30:       # jumps and calls, a call is done after the stop
+  let text = printed("--switches:0." & $place & "s1 " & Turns & "m")
+  check "a stop at place " & $place, text, "0\nsecond\nmessage\n"
+  if errors > 0: break
+  if (try: readFile(Out) except: "").contains(" stops before "): inc stops
+check "stops", $(stops > 3), "true"
 
 let easy = lengi("--many-seeds:2 --shortest tests/bad/race_mixed.nim")
 check "no choice", $easy.contains("lengi: the error needs 0 choices of "), "true"

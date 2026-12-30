@@ -3,10 +3,10 @@
 ## process and time passes for both, so waits take real time, see `forked` in `threads.nim`.
 ##
 ## An error in a child is printed by the child. It leaves the kind in memory that all these processes share, so
-## that the first one does not end as if all was well. The memory is a file, whose name is in the environment. So it also
-## works for a program that starts itself again and gets a new lengi.
+## that the first one does not end as if all was well. The memory is a file. A program that starts itself again gets a new
+## lengi, which finds the name of the file in the environment, see `sharedEntry`.
 
-import std / os
+import std / [os, strutils]
 from std / posix / posix import CCharArray
 import platform, messages, values, memory, code, cnames, transfer, externs, threads, signals, spawn
 
@@ -30,6 +30,8 @@ type
     options*: seq[string]
     dir*: string                    ## of the Leng files, as a whole path
     isAgain*: bool                  ## this lengi was started that way
+    launcher*: string               ## the file that starts it, which the program knows as its own
+    starter*: string                ## the file with the memory of the lengi that started this one, or ""
 
 const
   PollTime = 1_000_000'i64          ## nanoseconds until a waiting parent looks again
@@ -61,15 +63,15 @@ proc hostOpen(path: cstring; flags: int32): int32 {.importc: "open", header: "<f
 proc hostClose(fd: int32): int32 {.importc: "close", header: "<unistd.h>".}
 proc hostUnlink(path: cstring): int32 {.importc: "unlink", header: "<unistd.h>".}
 proc hostFtruncate(fd: int32; n: int): int32 {.importc: "ftruncate", header: "<unistd.h>".}
-proc hostSetenv(name, value: cstring; overwrite: int32): int32 {.importc: "setenv", header: "<stdlib.h>".}
-
+proc hostUnsetenv(name: cstring): int32 {.importc: "unsetenv", header: "<stdlib.h>".}
 proc hostGetenv(name: cstring): unchecked cstring {.importc: "getenv", header: "<stdlib.h>".}
 
-proc nameOfShared(): string =
-  ## `getEnv` of the standard library does not see what `setenv` has changed.
+proc takeStarter*(): string =
+  ## For `starter`, before the program runs. It and its children do not see the variable.
   var name = SharedName
   let value = hostGetenv(name.toCString)
   result = if value == nil: "" else: $cast[cstring](value)
+  discard hostUnsetenv(name.toCString)
 
 proc initFamily*(): Family =
   Family(children: @[], shells: @[], childFinding: nil, sharedFile: "", isChild: false, parent: 0'i32,
@@ -79,10 +81,10 @@ proc mapped(fd: int32): nil ptr int32 =
   let p = hostMmap(nil, 4096'u, ReadWrite, SharedFile, fd, 0)
   result = if cast[int](p) == -1: nil else: cast[nil ptr int32](p)
 
-proc memoryOfStarter(): nil ptr int32 =
+proc memoryOfStarter(again: Restart): nil ptr int32 =
   ## What the lengi that started this one shares.
   result = nil
-  var path = nameOfShared()
+  var path = again.starter
   if path.len == 0: return
   let fd = hostOpen(path.toCString, OpenReadWrite)
   if fd < 0'i32: return
@@ -91,7 +93,7 @@ proc memoryOfStarter(): nil ptr int32 =
 
 proc share(family: var Family; again: Restart): bool =
   ## Before another process is started.
-  if family.childFinding == nil and again.isAgain: family.childFinding = memoryOfStarter()
+  if family.childFinding == nil and again.isAgain: family.childFinding = memoryOfStarter(again)
   if family.childFinding == nil:
     var path = "/tmp/lengi-XXXXXX"
     let fd = hostMkstemp(cast[pointer](path.toCString))
@@ -99,10 +101,7 @@ proc share(family: var Family; again: Restart): bool =
       if hostFtruncate(fd, 4096) == 0'i32: family.childFinding = mapped(fd)
       discard hostClose(fd)
       if family.childFinding == nil: discard hostUnlink(path.toCString)
-      else:
-        family.sharedFile = path
-        var name = SharedName
-        discard hostSetenv(name.toCString, path.toCString, 1'i32)
+      else: family.sharedFile = path
   if family.childFinding == nil: family.childFinding = cast[nil ptr int32](sharedMemory(4096))
   result = family.childFinding != nil
 
@@ -111,8 +110,8 @@ proc finish*(family: var Family) =
   if family.sharedFile.len > 0: discard hostUnlink(family.sharedFile.toCString)
   family.sharedFile = ""
 
-proc noteForStarter*(finding: int) =
-  let shared = memoryOfStarter()
+proc noteForStarter*(again: Restart; finding: int) =
+  let shared = memoryOfStarter(again)
   if shared != nil: shared[] = int32(finding)
 
 proc noteFinding*(family: Family; finding: int) =
@@ -194,11 +193,28 @@ proc cString(s: string): Buffer =
   result = buffer(s.len)
   for i in 0 ..< s.len: result[i] = uint8(ord(s[i]))
 
-proc isLengi(path: var Buffer): bool =
+proc isLengi(path: Buffer): bool =
   let own = cString(getAppFilename())
   var i = 0
   while path[i] == own[i] and own[i] != 0'u8: inc i
   result = path[i] == own[i]
+
+proc text(b: Buffer): string =
+  ## Up to the zero at its end.
+  result = ""
+  for c in b:
+    if c != 0'u8: result.add char(c)
+
+proc sharedEntry(family: Family; again: Restart; path: Buffer; given, env: seq[Buffer]; dest: var seq[Buffer]) =
+  ## Adds the variable with the file of the shared memory if the new process may start the program again: it is lengi, or
+  ## something names the file that starts the program. Any other child gets the environment of the program as it is.
+  let file = if family.sharedFile.len > 0: family.sharedFile else: again.starter
+  if file.len == 0 or again.launcher.len == 0: return
+  let name = extractFilename(again.launcher)
+  var isNamed = isLengi(path) or text(path).contains(name)
+  for s in given: isNamed = isNamed or text(s).contains(name)
+  for s in env: isNamed = isNamed or text(s).contains(again.launcher)     # a folder may have the short name
+  if isNamed: dest.add cString(SharedName & "=" & file)
 
 proc withLengi(args: seq[Buffer]; again: Restart): seq[Buffer] =
   ## For the program its own file is lengi. Its arguments come after those that start lengi.
@@ -208,6 +224,15 @@ proc withLengi(args: seq[Buffer]; again: Restart): seq[Buffer] =
   if lines >= 0'i32: result.add cString("--coverage-file:" & $lines)
   result.add cString(again.dir)
   for i in 1 ..< args.len: result.add args[i]
+
+proc inherited(): seq[Buffer] =
+  ## What a new process gets if the program names no other environment.
+  result = @[]
+  let list = hostEnvironment()
+  var i = 0
+  while list != nil and list[i] != nil:
+    result.add cString($cast[cstring](list[i]))
+    inc i
 
 proc pointers(strings: var seq[Buffer]): seq[pointer] =
   result = @[]
@@ -225,7 +250,7 @@ proc fetchList(m: Machine; f: CFn; a: Regs; n: int; dest: var seq[Buffer]): Fail
     dest.add text
   result = failure(BadCall, $f & " needs nil as its last argument")
 
-proc exec(m: Machine; h: Host; f: CFn; a: Regs; n: int; again: Restart; code: var int): Failure =
+proc exec(family: Family; m: Machine; h: Host; f: CFn; a: Regs; n: int; again: Restart; code: var int): Failure =
   ## Comes back only if it fails.
   if sharesMemory(h): return failure(Unsupported, $f & " with memory that is mapped with MAP_SHARED")
   var path: Buffer = @[]
@@ -237,16 +262,21 @@ proc exec(m: Machine; h: Host; f: CFn; a: Regs; n: int; again: Restart; code: va
   if not result.failed and hasEnv and a[2].bits != 0'u64: result = fetchStrings(m, toPointer(a[2]), env)
   if not result.failed: result = adoptEnvironment(m)
   if result.failed: return
+  if not hasEnv: env = inherited()
+  let own = env
+  sharedEntry family, again, path, args, own, env
   if isLengi(path): args = withLengi(args, again)
-  if hasEnv: env.add cString(SharedName & "=" & nameOfShared())
   var argList = pointers(args)
   var envList = pointers(env)
   let argv = cast[CCharArray](addr argList[0])
-  let envp = if hasEnv: cast[CCharArray](addr envList[0]) else: cast[CCharArray](hostEnvironment())
+  let envp = cast[CCharArray](addr envList[0])
+  let old = hostEnvironment()
+  if not hasEnv: setHostEnvironment cast[EnvironmentList](addr envList[0])
   code = int(case f
              of FnExecvp, FnExeclp: hostExecvp(data(path), argv)
              of FnExecvpe: hostExecvpe(data(path), argv, envp)
              else: hostExecve(data(path), argv, envp))
+  setHostEnvironment old
 
 proc spawnProgram(family: var Family; t: var Threads; m: Machine; h: Host; f: CFn; a: Regs; again: Restart;
                   code: var int): Failure =
@@ -260,8 +290,9 @@ proc spawnProgram(family: var Family; t: var Threads; m: Machine; h: Host; f: CF
   if not result.failed: result = adoptEnvironment(m)
   if result.failed: return
   if not share(family, again): return failure(Unsupported, "no memory for " & $f)
+  let own = env
+  sharedEntry family, again, path, args, own, env
   if isLengi(path): args = withLengi(args, again)
-  env.add cString(SharedName & "=" & nameOfShared())
   var argList = pointers(args)
   var envList = pointers(env)
   var pid = 0'i32
@@ -272,13 +303,17 @@ proc spawnProgram(family: var Family; t: var Threads; m: Machine; h: Host; f: CF
   family.children.add pid
   if a[0].bits != 0'u64: result = storeScalar(m.mem, toPointer(a[0]), 4, 4, number(int(pid)))
 
-proc startShell(command: var Buffer): int32 =
+proc startShell(family: Family; command: var Buffer; again: Restart): int32 =
   var path = cString("/bin/sh")
   var args = @[cString("sh"), cString("-c"), command]
+  let own = inherited()
+  var env = own
+  sharedEntry family, again, path, args, own, env
   var argList = pointers(args)
+  var envList = pointers(env)
   result = hostFork()
   if result == 0'i32:
-    discard hostExecve(data(path), cast[CCharArray](addr argList[0]), cast[CCharArray](hostEnvironment()))
+    discard hostExecve(data(path), cast[CCharArray](addr argList[0]), cast[CCharArray](addr envList[0]))
     hostExitNow 127'i32
 
 proc system(family: var Family; t: var Threads; m: Machine; h: Host; a: Regs; now: int64; code: var int;
@@ -297,7 +332,7 @@ proc system(family: var Family; t: var Threads; m: Machine; h: Host; a: Regs; no
     if not result.failed: result = adoptEnvironment(m)
     if result.failed: return
     discard share(family, again)
-    let pid = startShell(command)
+    let pid = startShell(family, command, again)
     code = int(pid)
     if pid < 0'i32: return
     forked t, false
@@ -323,7 +358,7 @@ proc processCall*(family: var Family; t: var Threads; s: Signals; m: Machine; h:
     if a[3].bits != 0'u64: return failure(Unsupported, "wait4 with a place for the used resources")
     result = wait(family, t, m, int32Of(a[0]), a[1], int32Of(a[2]), h.elapsed, code, act)
   of FnSystem: result = system(family, t, m, h, a, h.elapsed, code, act, again)
-  of FnExecve, FnExecv, FnExecvp, FnExecvpe, FnExecl, FnExeclp: result = exec(m, h, f, a, n, again, code)
+  of FnExecve, FnExecv, FnExecvp, FnExecvpe, FnExecl, FnExeclp: result = exec(family, m, h, f, a, n, again, code)
   of FnSpawnAttrInit .. FnSpawnFolderOf: result = spawnObjectCall(family.spawns, m, f, a, code)
   of FnSpawn, FnSpawnp: result = spawnProgram(family, t, m, h, f, a, again, code)
   of FnKill: result = kill(family, s, int32Of(a[0]), int32Of(a[1]), code)

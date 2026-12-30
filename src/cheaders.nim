@@ -48,7 +48,8 @@ proc quotedParts*(s: string): seq[string] =
 
 proc buildFile*(dir: string): string =
   ## The text of the build file next to the folder, or "".
-  try: readFile(dir.strip(leading = false, chars = {'/'}) & ".final.build.nif") except: ""
+  let file = dir.strip(leading = false, chars = {'/'}) & ".final.build.nif"
+  result = if not fileExists(path(file)): "" else: (try: readFile(file) except: "")
 
 proc compilerCommand*(dir: string): string =
   ## The call of the C compiler in the build file next to the folder, with the include paths of the program.

@@ -36,6 +36,18 @@ proc check(cond: bool; msg: string) =
 
 proc show(s: SrcPos): string = s.file & "(" & $s.line & ", " & $s.col & ")"
 
+proc checkDepth(folder: string) {.raises.} =
+  ## Deep trees get a message at once, before a step that needs a part of the stack for each level.
+  const Limit = "a declaration has more than 3000 nested levels"
+  for (levels, expected) in [(2900, ""), (3_000_000, Limit)]:
+    let deep = repeat("(add (i 64) 1 ", levels) & "0" & repeat(")", levels)
+    for (decl, value) in [(deep, "0"), ("0", deep)]:
+      writeFile folder & "/deep.c.nif", "(.nif27)\n(stmts (gvar :g.0. . (i 64) " & decl &
+        ")\n(proc :main.0. (params) (i 64) (pragmas (exportc \"main\")) (stmts (ret " & value & "))))\n"
+      let e = loadProgram(newProgram(), folder)
+      check e.endsWith(expected) and (e.len > 0) == (expected.len > 0), $levels & " nested levels: " & e
+  removeFile path(folder & "/deep.c.nif")
+
 proc checkPos(p: Program; c, dense: Cursor) =
   let info = rawLineInfo(dense)
   let pos = posOf(p, c)
@@ -182,10 +194,12 @@ proc main {.raises.} =
   createDir(path(bad))
   createDir(path(paramStr(1) & "/text"))
   createDir(path(paramStr(1) & "/directive"))
+  createDir(path(paramStr(1) & "/deep"))
   checkSmall small
   checkText paramStr(1) & "/text"
   checkDirective paramStr(1) & "/directive"
   checkErrors bad
+  checkDepth paramStr(1) & "/deep"
   for i in 2 .. paramCount(): checkProgram paramStr(i)
   echo paramCount() - 1, " programs, ", tokens, " positions, ", symbols, " symbols, ", failures, " failures"
 

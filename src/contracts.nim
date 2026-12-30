@@ -104,7 +104,7 @@ proc readContracts*(folder: string): Contracts =
   result.on = true
   try:
     for kind, file in walkDir(path(folder)):
-      if kind == pcFile and ($file).endsWith(ListEnding): addContracts result, readFile($file)
+      if kind == pcFile and ($file).endsWith(ListEnding) and fileExists(file): addContracts result, readFile($file)
   except: discard
 
 proc forgetContracts*(folder, version: string) =

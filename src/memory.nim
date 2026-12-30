@@ -809,7 +809,7 @@ proc findLine(m: var Memory; site: Site): int32 {.noinline.} =
   if m.lines.len < m.sites.len: m.lines.grow m.sites.len, 0'i32
   m.lines[int(site)] = result
 
-proc lineOf(m: var Memory; site: Site): int32 {.inline.} =
+proc lineOf*(m: var Memory; site: Site): int32 {.inline.} =
   ## The same number for all sites on one line. Every heap call compares some, so it must not compare file names.
   let i = int(site)
   result = if i < m.lines.len: m.lines[i] else: 0'i32

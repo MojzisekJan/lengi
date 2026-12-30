@@ -603,6 +603,9 @@ proc testCallers() =
                          m.newSite("", SrcPos(file: "a", line: 12'i32, col: 1'i32))), "another file and line"
   let chain = m.withCallers(sites[5], [sites[6], sites[7]])
   check m.callersOf(chain).len == 2 and m.callersOf(chain)[0].line == 6'i32 and m.callersOf(sites[5]).len == 0, "the calls"
+  let near = m.withCallers(sites[5], [sites[7], sites[7]])
+  let far = m.withCallers(sites[5], [sites[6], Site((1'i32 shl 21) + 7'i32)])
+  check far == sites[5] and not (far == near), "a number that would reach into the next one"
   let p = m.allocate(8, 8, HeapBlock, chain)
   let o = m.origins(p.prov)
   check o.len == 1 and o[0].pos.line == 5'i32 and o[0].callers.len == 2, "a block with callers"
@@ -710,6 +713,12 @@ proc testTrackedPlace() =
   m.event.kind = NoEvent
   fine m.release(a, HeapBlock, pos(1)), "free"
   check m.event.kind == NoEvent, "a free is no write"
+  var other = initMemory()       # without `trackBlock` a variable has the history of a block
+  let w = other.variable(8)
+  fine other.storeScalar(w, 8, 8, num(1'u64)), "store"
+  other.track w
+  fine other.storeScalar(w, 8, 8, num(2'u64)), "store"
+  check other.event.kind == Stored and other.event.old == 1'u64 and other.event.now == 2'u64, "no place was chosen"
 
 proc testLeaks() =
   var m = initMemory()
