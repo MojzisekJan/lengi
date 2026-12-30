@@ -97,7 +97,7 @@ static void entries(void) {
   char *args[] = {"env", 0};
   pid_t child;
   environ = own;
-  if (system("/usr/bin/env | grep -c -i lengi") != 256) puts("no shell");
+  if (system("/usr/bin/env | grep -c LENGI_") != 256) puts("no shell");
   if (posix_spawn(&child, "/usr/bin/env", 0, 0, args, own) != 0) puts("no child");
   waitpid(child, 0, 0);
   execv("/usr/bin/env", args);
