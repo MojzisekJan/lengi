@@ -166,17 +166,23 @@ lengi: block 4 freed at tests/unit/programs/history.nim(3, 11) in main
   called from tests/unit/programs/history.nim(15, 1) in the top level of history.nim
 """
 check "no hint at the history in the history", $history("--track:4").contains("see its history"), "false"
-check "no such block", history("--track:1000"), """
-  see its history with --track:4
-lengi: block 1000 was not allocated, the program allocated 6 blocks
-"""
+# how many blocks `echo` allocates depends on the version of the standard library
+check "no such block", history("--track:1000").startsWith(
+  "  see its history with --track:4\nlengi: block 1000 was not allocated, the program allocated "), true
 check "costs", costs("--costs"), """
          1          800            0        1          0      0  tests/unit/programs/costs.nim(15)  var unused {.used.} = newSeq[int](100)
          3           88           88        2          2      0  tests/unit/programs/costs.nim(17)  var more = items
          2           24           24        0          2      0  tests/unit/programs/costs.nim(10)  let it = items[i]
 """
-check "copies that were not needed", linesOf(Folder & "/copies.nim", "--costs",
-    ["         1           24", "         1           32", "         2           40", "         3           48", "lengi: the"]), """
+proc withoutLine(lines, place: string): string =
+  result = ""
+  for line in splitLines(lines):
+    if line.len > 0 and not line.contains(place): result.add line & "\n"
+
+# The first line of `main` also gets what `echo` copies into its buffer, which depends on the standard library.
+check "copies that were not needed", withoutLine(linesOf(Folder & "/copies.nim", "--costs",
+    ["         1           24", "         1           32", "         2           40", "         3           48", "lengi: the"]),
+    "copies.nim(33)"), """
          3           48           48        1          2      0  tests/unit/programs/copies.nim(30)  let t = s             # needless, with the blocks of both items
          2           40           40        1          1      0  tests/unit/programs/copies.nim(27)  let t = s             # needless, with the block of the item
          1           32           32        0          1      0  tests/unit/programs/copies.nim(24)  let t = s             # needless
@@ -734,10 +740,10 @@ for option in ["--track:4+x", "--track:+4", "--track:", "--track:-a"]:
     "2 lengi: cannot use the option " & option & ", see lengi --help"
 const Fails = Folder & "/fails.nim"
 check "each allocation fails once",
-  linesOf(Fails, "--leaks --fail-allocs", ["lengi: error", "lengi: allocation", "lengi: 12"]),
+  linesOf(Fails, "--leaks --fail-allocs", ["lengi: error", "lengi: allocation", "lengi: 10"]),
   """lengi: error: leak: heap block of 8 bytes is not reachable and was not freed
 lengi: allocation 2 returned nil at tests/unit/programs/fails.nim(7, 41), called from tests/unit/programs/fails.nim(18, 27)
-lengi: 12 allocations at 4 places, 12 runs with a failure: 8 ok, 4 failed, 0 unsupported, 1 different report
+lengi: 10 allocations at 2 places, 8 runs with a failure: 4 ok, 4 failed, 0 unsupported, 1 different report
 """
 check "the command for one failure", linesOf(Fails, "--leaks --fail-allocs", ["lengi: repeat"]).startsWith(
   "lengi: repeat with: lengi --fail-alloc:2 --nimony:"), true
@@ -746,15 +752,15 @@ check "one allocation fails", linesOf(Fails, "--leaks --fail-alloc:2", ["lengi: 
 lengi: allocation 2 returned nil at tests/unit/programs/fails.nim(7, 41), called from tests/unit/programs/fails.nim(18, 27)
 """
 check "all allocations fail from one on", linesOf(Fails, "--leaks --fail-allocs-from:3", ["lengi: "]),
-  "lengi: allocation 3 and the 5 after it returned nil, the first at tests/unit/programs/fails.nim(5, 41), " &
+  "lengi: allocation 3 and the 3 after it returned nil, the first at tests/unit/programs/fails.nim(5, 41), " &
   "called from tests/unit/programs/fails.nim(18, 27)\n"
 check "an allocation that is not reached", linesOf(Fails, "--fail-alloc:99", ["lengi: "]),
-  "lengi: allocation 99 was not reached, the program made 12 allocations\n"
-check "a limit for the runs", linesOf(Fails, "--leaks --fail-allocs --runs:2", ["lengi: 12"]),
-  "lengi: 12 allocations at 4 places, 2 runs with a failure of 12, see --runs: 1 ok, 1 failed, 0 unsupported, " &
+  "lengi: allocation 99 was not reached, the program made 10 allocations\n"
+check "a limit for the runs", linesOf(Fails, "--leaks --fail-allocs --runs:2", ["lengi: 10"]),
+  "lengi: 10 allocations at 2 places, 2 runs with a failure of 8, see --runs: 1 ok, 1 failed, 0 unsupported, " &
   "1 different report\n"
 check "without --leaks nothing is found", linesOf(Fails, "--fail-allocs", ["lengi: "]),
-  "lengi: 12 allocations at 4 places, 12 runs with a failure: 12 ok, 0 failed, 0 unsupported\n"
+  "lengi: 10 allocations at 2 places, 8 runs with a failure: 8 ok, 0 failed, 0 unsupported\n"
 check "an exit code above 128 without memory", linesOf(Folder & "/c/no_memory.c", "--fail-allocs", ["lengi: "]),
   "lengi: 1 allocation at 1 place, 2 runs with a failure: 2 ok, 0 failed, 0 unsupported\n"
 proc slowReader(): string =
@@ -765,11 +771,13 @@ proc slowReader(): string =
   result = try: $readFile(Err).contains("lengi: error: use-after-free") except: "no output"
 check "a report for a slow reader", slowReader(), "true"
 check "each file call fails once",
-  linesOf("tests/bad/fail_call_unchecked.nim", "--fail-calls", ["lengi: error", "lengi: call", "lengi: 2"]),
-  """lengi: error: null-access: 8-byte read at address 32, probably a field or element of nil
-lengi: call 1 failed, open with errno 24 at tests/bad/fail_call_unchecked.nim(8, 11)
+  linesOf("tests/bad/fail_call_unchecked.nim", "--fail-calls", ["lengi: call", "lengi: 2"]),
+  """lengi: call 1 failed, open with errno 24 at tests/bad/fail_call_unchecked.nim(8, 11)
 lengi: 2 calls at 2 places, 4 runs with a failure: 2 ok, 2 failed, 0 unsupported, 1 different report
 """
+# the field of the file object that is read, and so the address, depends on the version of the standard library
+check "the report of a failed file call",
+  linesOf("tests/bad/fail_call_unchecked.nim", "--fail-calls", ["lengi: error"]).startsWith("lengi: error: null-access: "), true
 check "a run with a failure that waits for ever",
   linesOf("tests/good/fork_threads.nim", "--fail-calls", ["lengi: the run did not end"]).endsWith("and was stopped\n"), true
 check "failures and seeds", message("bin/lengi --fail-allocs --many-seeds:2 " & Fails),

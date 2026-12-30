@@ -101,7 +101,10 @@ jobs:
           tests="tmemory treport tcommand tcache tcoverage tcontracts tcprogram torders tshortest tbudget tgrowth tsandbox"
           tests="$tests tlimits tinputs tgen tlayout tmodules"
           if [ "$RUNNER_OS" = Linux ]; then tests="$tests tsame tguide"; fi
-          if [ "$GITHUB_EVENT_NAME" = schedule ]; then tests="$tests tmodel tseeds"; fi
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            tests="$tests tmodel tseeds"
+            export LENGI_OTHER_COMPILER=1   # tguide: the numbers in the guide belong to the pinned compiler
+          fi
           failed=
           for t in $tests; do
             arguments=

@@ -170,6 +170,41 @@ proc loadEmits(p: Program) =
     if unit.w.problem.len > 0: p.emitProblem = " with " & unit.w.problem
     elif unit.lost.len > 0: p.emitProblem = " with " & unit.lost[0].problem
 
+proc leavesEmit(w: Words): string =
+  ## Why the code of an emit in a proc cannot be a function of its own, or "". The reader finds a `break` or a `goto`
+  ## that leads out of it.
+  result = ""
+  var depth = 0
+  var last = w.tokens.len - 1
+  while last >= 0 and w.tokens[last].kind == EndToken: dec last
+  for i in 0 .. last:
+    let word = knownWord(w.tokens[i])
+    if word == LBrace: inc depth
+    elif word == RBrace:
+      dec depth
+      if depth == 0 and i < last: return "braces that close outside of it"
+    elif word == ReturnW: return "a return"
+  if depth != 0: result = "braces that close outside of it"
+
+proc emitFunction*(p: Program; params, body: string; problem: var string): SymId =
+  ## The C code of an emit in a proc, as a function with these parameters. Without one `problem` says why.
+  let name = "lengi_emit_" & $p.cUnits.len
+  let u = newUnit("an emit", p.cUnits.len + 1, p.pool)
+  u.isShared = true
+  readTokens u.w, "# 1 \"an emit\"\nstatic void " & name & "(" & params & ") {" & body & "\n}\n"
+  problem = u.w.problem
+  if problem.len == 0: problem = leavesEmit(u.w)
+  if problem.len == 0:
+    readUnit u
+    if u.failed: problem = u.problem
+    elif u.lost.len > 0: problem = u.lost[0].problem
+  if problem.len > 0: return NoSymId
+  p.cUnits.add u
+  declareUnit p, u
+  addLibrary p
+  result = findExport(p, name)
+  if result == NoSymId: problem = "code that lengi cannot read"
+
 proc headerFunction*(p: Program; name, header: string): SymId =
   ## An inline function of a header, or `NoSymId`. The header is read when the first function of it is missing.
   if not p.cHeaders.hasKey(header):

@@ -744,7 +744,8 @@ proc release*(m: var Memory; p: Pointer; class: AllocClass; site: Site): Failure
   elif class == StackVar: bury(m.infos, m.deadVars, p.prov)
   result = ok()
 
-proc unlimit(m: var Memory; id: AllocId) {.inline.} =
+proc unlimit*(m: var Memory; id: AllocId) {.inline.} =
+  ## The whole block can be used again, see `limit`.
   let e = entry(m, id)
   if not e.unread: e.size = m.infos[int(id)].size
 

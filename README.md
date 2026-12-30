@@ -118,7 +118,7 @@ tests/tparser.nim: ok
 - Programs run much slower, a simple loop about 20 times and code with strings or tables 50 to 90 times. Before each run the
   program is compiled, the first time this takes several seconds.
 - Only common C functions are supported. C files of the project are checked too, with [some exceptions](doc/guide.md#c-files).
-  `emit` inside of a proc is not supported, and neither is `dlopen` of anything but the C library.
+  `dlopen` of anything but the C library is not supported.
 - The program has access to real files, unless `--sandbox` is used, which works only on Linux.
 
 The [guide](doc/guide.md) has all options, an example of every kind of error, and a comparison with valgrind and the sanitizers.

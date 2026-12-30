@@ -922,6 +922,62 @@ proc constructed*(c: var Lower; n: Cursor): Val =
   if result.ty.kind != TAgg: result = unknownType(c, "constructor of an unknown type", result.ty)
   else: build c, result, n
 
+proc cType(t: Ty): string =
+  ## The C type for an operand of an emit, "" for one that C code cannot take.
+  const Names = ["", "char", "short", "", "int", "", "", "", "long long"]
+  let name = if t.size in [1'i64, 2'i64, 4'i64, 8'i64]: Names[int(t.size)] else: ""
+  case t.kind
+  of TInt: (if name.len > 0: "signed " & name else: "")
+  of TUInt: (if name.len > 0: "unsigned " & name else: "")
+  of TBool: (if t.size == 1'i64: "_Bool" else: "")
+  of TFloat: (if t.size == 4'i64: "float" elif t.size == 8'i64: "double" else: "")
+  of TPtr: "void *"
+  else: ""
+
+proc emittedCode(c: var Lower; n: Cursor): Val =
+  ## C code between operands of Leng. It becomes a C function that gets the address of every operand, so the code reads
+  ## and writes them where they are. `survey` has put the variables among them into memory, any other value gets a
+  ## temporary.
+  var params, body = ""
+  var places: seq[Val] = @[]
+  let pos = posOf(c.m.prog, n)
+  var x = sub(n)
+  while x.hasMore:
+    if x.kind == StrLit:      # with its own position, for the reports
+      var at = posOf(c.m.prog, x)
+      if at.file.len == 0: at = pos
+      body.add "\n# " & $max(at.line, 1'i32) & " \"" & at.file & "\"\n" & spaces(max(int(at.col), 0)) &
+               strVal(x, c.m.prog.pool)
+    else:
+      let v = place(c, x)
+      if isBad(v): return v
+      let t = cType(v.ty)
+      if t.len == 0 or v.kind notin {VImm, VReg, VMem}:
+        return unsupported(c, "emit with an operand that is no number and no pointer")
+      if places.len > 0: params.add ", "
+      params.add t & " *lengi_e" & $places.len
+      body.add "(*lengi_e" & $places.len & ")"
+      places.add v
+    skip x
+  if places.len == 0: params = "void"
+  var problem = ""
+  let s = emitFunction(c.m.prog, params, body, problem)
+  if s == NoSymId: return unsupported(c, "emit with " & problem)
+  let id = procId(c.m, s)
+  c.m.procs[id].name = "an emit"     # for the reports
+  let base = reserve(c, places.len + 1)
+  for i in 0 ..< places.len:
+    var v = places[i]
+    if v.kind != VMem:
+      v = tempFor(c, v.ty)
+      store c, v, places[i]
+    discard addressReg(c, v, base + int32(i))
+  at c, n
+  let sig = c.m.procs[id].sig
+  emitCall c, id, -1'i32, sig, base, -1'i32, places.len
+  dropArguments c, base, -1'i32
+  result = none(voidTy())
+
 proc emitted*(c: var Lower; n: Cursor): Val {.discardable.} =
   ## C code in a proc, or a note of `ctoleng.nim`.
   let x = sub(n)
@@ -931,7 +987,7 @@ proc emitted*(c: var Lower; n: Cursor): Val {.discardable.} =
   elif text == CUnreachable:
     c.m.messages.add "the program gets to __builtin_unreachable()"
     emit c, OpNoReturn, 0'i32, 0'i32, 0'i32, int64(c.m.messages.len)
-  else: result = unsupported(c, "emit")
+  else: result = emittedCode(c, n)
 
 proc literal*(c: var Lower; n: Cursor; want: int32): Val =
   case n.kind
@@ -1098,6 +1154,13 @@ proc survey*(c: var Lower; n: Cursor) =
   else:
     if n.stmtKind == OnerrS: c.tempCount += 1'i32 + partsIn(second(n))
     elif n.stmtKind == KeepovfS: c.usesOvf = true
+    elif n.stmtKind == EmitS:     # C code gets the addresses of its operands, see `emittedCode`
+      var a = sub(n)
+      while a.hasMore:
+        if a.kind != StrLit:
+          markRoot c, a
+          inc c.tempCount
+        skip a
   var k = sub(n)
   while k.hasMore:
     survey c, k

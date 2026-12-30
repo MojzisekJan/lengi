@@ -1,6 +1,8 @@
 # Programs of the compiler's own tests, without `.nim`, relative to its folder tests/nimony.
 # Each has an .output file, prints the same with every order of threads, runs less than a second, uses no network and no
 # files, and links only libc and libm. `nimony c -r tests/run.nim --list compiler --native` checks them without lengi.
+# Left out: const/tconstcstring reads an int16 through a pointer to a string literal since Nimony 0f55096. A literal has
+# no alignment, so lengi reports the read as misaligned.
 arc/tconcat_sink
 arc/tcursorfield_constr
 arc/tdestructor_order
@@ -34,7 +36,6 @@ closures/tcounter
 closures/titer_ctor_field_local_collision
 concepts/tconceptlaterequirement
 concepts/tconcepttypedescinst
-const/tconstcstring
 const/tconststmtlistexpr
 const/tconstuwrap
 contracts/tfieldfacts

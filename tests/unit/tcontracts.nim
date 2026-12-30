@@ -38,6 +38,20 @@ proc message(args, expected: string; wanted: int) =
   let got = start(args, code)
   if code != wanted or not got.contains(expected) or (expected.len == 0 and got.len > 0): fail args & ": exit code " & $code, got
 
+proc atLeast(args, before: string; least: int) =
+  ## The number behind `before` in the messages. The program has `least` procs with contracts, and the standard library
+  ## of a newer compiler has more of them.
+  var code = 0
+  let got = start(args, code)
+  let i = got.find(before)
+  var n = 0
+  if i >= 0:
+    var k = i + before.len
+    while k < got.len and got[k] in {'0'..'9'}:
+      n = n * 10 + (ord(got[k]) - ord('0'))
+      inc k
+  if code != 0 or n < least: fail args & ": exit code " & $code, got
+
 check "ensures", @["half breaks its ensures: result * 2 == x", "broken.nim(14, 26) in half", "broken.nim(58, 25) in run",
                    "result is 3", "x is 7", "result * 2 is 6"]
 check "requires", @["the call of second breaks its requires: s.len > 1", "at tests/unit/contracts/broken.nim(59, 23) in run",
@@ -64,7 +78,7 @@ message "--contracts " & Folder & "skipped.nim",
 message "--contracts --format:json " & Folder & "skipped.nim", "{\"note\":\"contracts\",\"procs\":2,\"skipped\":[{\"file\":", 0
 message "--contracts --format:json " & Folder & "broken.nim ensures",
   "\"values\":[\"result is 3\",\"x is 7\",\"result * 2 is 6\"]", 101
-message "--contracts tests/good/contracts.nim", "lengi: tested the contracts of 51 procs", 0
+atLeast "--contracts tests/good/contracts.nim", "lengi: tested the contracts of ", 51
 message "--contracts " & Folder & "names.nim", "the call of upTo breaks its requires: n > 1", 101
 message "--contracts --laws " & Folder & "broken.nim", "--contracts cannot be used with", 2
 message "--contracts tests/unit/programs/lines.c", "are for programs in Nimony", 2

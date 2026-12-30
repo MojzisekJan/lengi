@@ -110,6 +110,23 @@ proc quotedWords(s: string): string =
   result = ""
   for word in s.splitWhitespace: result.add " " & quoteShell(word)
 
+proc optionsOfFile(text: string): string =
+  ## The options of a `nimony.args`. A newer compiler has lines `name value` there, an older one command line options.
+  result = ""
+  for raw in text.splitLines:
+    let line = raw.strip()
+    if line.len == 0 or line[0] == '#': continue
+    if line[0] == '-':
+      result.add quotedWords(line)
+      continue
+    let space = line.find(' ')
+    var option = "--" & (if space < 0: line else: line.substr(0, space - 1))
+    var value = if space < 0: "" else: line.substr(space + 1).strip()
+    if value.len >= 2 and value[0] == '"' and value[value.len - 1] == '"':
+      value = value.substr(1, value.len - 2).replace("\\^", "\"").replace("\\|", "\\")
+    if value.len > 0: option.add ":" & value
+    result.add " " & quoteShell(option)
+
 proc watch(seconds: float; command: string): int =
   ## What `timeout -s KILL` does, which macOS does not have. The result is the exit code.
   const
@@ -303,7 +320,7 @@ proc compilerPrograms(r: Runner; dest: var seq[Program]) {.raises.} =
     last = folder
     var p = newProgram("compiler", name, copy & "/" & name & ".nim")
     let argsFile = copy & "/" & folder & "/nimony.args"
-    if fileExists(argsFile): p.compileArgs = quotedWords(readFile(argsFile))
+    if fileExists(argsFile): p.compileArgs = optionsOfFile(readFile(argsFile))
     dest.add p
 
 proc hash(s: string): string =

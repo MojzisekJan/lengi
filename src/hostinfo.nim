@@ -213,7 +213,8 @@ else:
   proc hasLibrary(name: string): bool =
     ## Whether `dlopen` would find it. A library that is loaded runs code of its own, so lengi only looks for the file.
     if name.contains("/"): return fileExists(path(name))
-    var folders = @["/lib", "/usr/lib", "/lib64", "/usr/lib64"]
+    # The loader of Debian and Ubuntu has the last two built in, they need no /etc/ld.so.cache.
+    var folders = @["/lib", "/usr/lib", "/lib64", "/usr/lib64", "/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu"]
     let others = getEnv("LD_LIBRARY_PATH", "")
     if others.len > 0:
       for folder in others.replace(";", ":").split(':'): folders.add (if folder.len > 0: folder else: ".")

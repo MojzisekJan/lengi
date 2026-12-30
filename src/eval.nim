@@ -2040,18 +2040,17 @@ proc traced(vm: var Vm; p: ProcPtr; i: InstrPtr; r: Regs; pc: int): int32 {.noin
   if not isJump(op): r[int(i.a)] = number(ord(yes))
   elif yes: result = i.a
 
-proc exec(vm: var Vm): Outcome =
-  ## Runs the frame on top until it returns.
+proc execFrame(vm: var Vm; depth, owner: int): Outcome =
+  ## Runs the frame `depth` of the thread `owner` until it returns, beginning with the frame on top.
   ##
   ## Most instructions reach the last line, which goes on to the next one. A jump sets `i` itself and continues. After a
   ## call, a return or a switch of threads another frame is on top. Then the frame has the `pc` where it goes on, and
   ## `reload` takes `p`, `code`, `r` and `i` from it. A switch of threads ends the inner loop.
-  let depth = vm.frames.len - 1
-  let owner = if vm.parked < 0: vm.threads.current else: -1
-  var p = vm.frames[depth].p
+  let top = vm.frames.len - 1
+  var p = vm.frames[top].p
   var code = cast[Code](addr p.code[0])
-  var r = offset(vm.regs, vm.frames[depth].base)
-  var i = instrAt(vm.frames[depth].pc)
+  var r = offset(vm.regs, vm.frames[top].base)
+  var i = instrAt(vm.frames[top].pc)
   while true:
     while true:
       case i.op
@@ -2414,6 +2413,31 @@ proc exec(vm: var Vm): Outcome =
     if vm.threads.list[vm.threads.current].retry:
       vm.threads.list[vm.threads.current].retry = false
       i = after(i, -1)
+
+proc fillsOwnRoom(vm: var Vm): bool {.noinline.} =
+  ## The last failure is a write of the library into the room of a string behind its length. `ensureUniqueLong` copies
+  ## all the old characters when a shared string becomes shorter. The whole block can be used then until the next
+  ## length is stored, and the instruction runs again.
+  result = false
+  let f = vm.failure
+  if f.kind != OutOfBounds or not f.msg.endsWith(UnusedRoom) or vm.frames.len == 0: return
+  var k = vm.frames.len - 1
+  while k >= 0 and not result:
+    let file = posOf(vm.m.prog, vm.frames[k].p.decl).file
+    if file.endsWith("/std/system/stringimpl.nim"): result = true
+    elif not file.endsWith("/std/system/memory.nim"): return
+    dec k
+  if not result: return
+  unlimit vm.m.mem, f.alloc
+  vm.failure = ok()
+  goOnAt vm, vm.frames[vm.frames.len-1].pc - 1
+
+proc exec(vm: var Vm): Outcome =
+  ## Runs the frame on top until it returns.
+  let depth = vm.frames.len - 1
+  let owner = if vm.parked < 0: vm.threads.current else: -1
+  result = execFrame(vm, depth, owner)
+  while result == Failed and fillsOwnRoom(vm): result = execFrame(vm, depth, owner)
 
 proc addInlined(m: Machine; p: ProcPtr; at: int; stack: var seq[Place]) =
   ## The calls in the program that were replaced by the code around this position. The name of the proc goes to the

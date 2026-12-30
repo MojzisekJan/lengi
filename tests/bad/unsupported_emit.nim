@@ -1,9 +1,10 @@
-# expect: unsupported 6
+# expect: unsupported 7
 import std/syncio
 
 proc main =
   var x = 1
-  {.emit: [x, " = 2;"].}
+  while x < 5:
+    {.emit: [x, " = 2; break;"].}
   echo x
 
 main()

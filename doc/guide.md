@@ -1272,17 +1272,18 @@ lengi: repeat with: lengi --sandbox first_char.nim < first_char-f91044bc.input
 ```nim
 import std/syncio
 proc work(x: int) =
-  {.emit: ["(void)", x, ";"].}
+  {.emit: "return;".}
+  echo x
 work 1
 ```
 
 ```
 $ lengi unsupported.nim
-lengi: error: unsupported: emit
+lengi: error: unsupported: emit with a return
   at unsupported.nim(3, 11) in work
-    3 |   {.emit: ["(void)", x, ";"].}
+    3 |   {.emit: "return;".}
       |           ^
-  called from unsupported.nim(4, 1) in the top level of unsupported.nim
+  called from unsupported.nim(5, 1) in the top level of unsupported.nim
 ```
 
 When lengi compiles a program, the name `lengi` is defined. A part that lengi cannot run can have a second version for it:
@@ -1311,7 +1312,7 @@ parent object, nested anonymous objects or bit fields in the declaration.
 ## C files
 
 lengi also runs the C code of the program itself: files that it adds with `{.compile: "helper.c".}`, `emit` with plain text outside
-of the procs, and inline functions of a header that a proc imports with `header`. The code is checked like Nim code, and a report
+of the procs, `emit` inside of a proc, and inline functions of a header that a proc imports with `header`. The code is checked like Nim code, and a report
 shows the line in the C file:
 
 ```c
@@ -1378,7 +1379,10 @@ What is different in C code:
   numbers, vector types with other sizes than 16 bytes in calls of `immintrin.h`, inline assembly except for `cpuid`,
   functions in functions, functions with the attributes `weak`, `alias` and `cleanup`, structs with an array
   of variable length inside, arithmetic with bit fields of more than 32 bits, `sizeof` and `_Generic` of a value from a
-  narrow bit field, and `emit` inside of a proc or with Nim symbols. Assembly outside of functions is ignored.
+  narrow bit field, and `emit` outside of the procs with Nim symbols. Assembly outside of functions is ignored.
+- An `emit` inside of a proc runs as a C function of its own that gets the addresses of the Nim values in it. So its code
+  cannot `return` from the proc, jump to a label of another `emit`, or open a brace that another `emit` closes. It is
+  not preprocessed: macros, `#include` and comments are not supported there. Each of these is reported as `unsupported`.
 - `mmap` with `MAP_FIXED` is reported as `unsupported`, because it would replace memory that exists.
 - A few rules differ between C compilers. lengi follows GCC: the values of `s.bits++` and `({ s.bits; })` with a narrow bit field `bits` are of
   type `int`. With Clang they keep the type of the field.
@@ -2966,8 +2970,8 @@ reports use the names and lines of the Nim source, and a run with threads can be
 - Only code that runs is checked, see [Lines that did not run](#lines-that-did-not-run).
 - Programs run much slower. A loop with 20 million multiplications takes 0.46 seconds in lengi and 0.02 seconds as a
   compiled program.
-- `emit` inside of a proc, assembler, and `dlopen` of anything but the C library are not supported. [C files](#c-files) of the program are, with the exceptions named
-  there.
+- Assembler and `dlopen` of anything but the C library are not supported. [C files](#c-files) of the program and `emit` are, with the exceptions
+  named there.
 - Only the C functions that the standard library commonly uses and the small ones of `string.h`, `stdlib.h`, `ctype.h`,
   `time.h`, `dirent.h` and the network headers are supported, also `scanf`, `getline`, `getopt_long`, `asprintf`, `popen` and
   `mbstowcs`. A call to any other function, such as `wordexp`, is reported as `unsupported`.

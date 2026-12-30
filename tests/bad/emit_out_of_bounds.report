@@ -1,0 +1,7 @@
+lengi: error: out-of-bounds: 1-byte write at offset 4 of variable bytes of 4 bytes
+  at tests/bad/emit_out_of_bounds.nim(7, 9) in an emit
+  called from tests/bad/emit_out_of_bounds.nim(5, 11) in fill
+  called from tests/bad/emit_out_of_bounds.nim(11, 3) in main
+  called from tests/bad/emit_out_of_bounds.nim(14, 1) in the top level of emit_out_of_bounds.nim
+  allocated at tests/bad/emit_out_of_bounds.nim(10, 7)
+  help: check the index and the size that was allocated. Raw pointers and slices of them have no bounds checks.
