@@ -38,6 +38,7 @@ type
     meant: seq[int32]     ## for another spelling the word itself, else the same index
     slots: seq[int32]     ## a hash table of `names`, 0 or the index plus 1. Its length is a power of 2
     files*: seq[string]
+    inSystem*: seq[bool]  ## of `files`: a header of the system
     tokens*: seq[Token]
     problem*: string      ## "" or what the lexer did not understand
 
@@ -91,7 +92,7 @@ proc wordAt(w: var Words; s: string; start, stop: int): int32 =
 proc wordId*(w: var Words; name: string): int32 = wordAt(w, name, 0, name.len)
 
 proc initWords*(): Words =
-  result = Words(names: @[], meant: @[], slots: @[], files: @[], tokens: @[], problem: "")
+  result = Words(names: @[], meant: @[], slots: @[], files: @[], inSystem: @[], tokens: @[], problem: "")
   for i in 0 .. ord(LastWord): discard wordId(result, $Word(i))
   for (name, same) in items(Spellings):
     let word = wordId(result, same)
@@ -109,6 +110,7 @@ proc fileId(w: var Words; name: string; current = 0'i16): int16 =
   for i in 0 ..< w.files.len:
     if w.files[i] == name: return int16(i)
   w.files.add name
+  w.inSystem.add false
   result = int16(w.files.len - 1)
 
 type
@@ -140,6 +142,8 @@ proc directive(w: var Words; x: var Lexer; s: string) =
       name.add s[i]
       inc i
     x.file = fileId(w, name, x.file)
+    let flags = s.substr(i + 1, stop - 1) & " "
+    if flags.contains(" 3 "): w.inSystem[int(x.file)] = true
     x.line = int32(line - 1)        # the next line has this number
     x.isNim = name.endsWith(".nim")
     if x.isNim: x.line = int32(line)

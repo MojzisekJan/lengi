@@ -297,9 +297,11 @@ proc loadEmits(p: Program) =
     elif procs.len > 0:
       let found = procProblem(p, unit, procs, token)
       p.emitProblem = found
-    if p.emitProblem.len == 0 and unit.lost.len > 0:
-      p.emitProblem = " with " & unit.lost[0].problem
-      token = unit.lost[0].token
+    for i in 0 ..< unit.lost.len:
+      # what a header of the system declares is no problem until the code uses it
+      if p.emitProblem.len == 0 and not unit.w.inSystem[int(unit.w.tokens[unit.lost[i].first].file)]:
+        p.emitProblem = " with " & unit.lost[i].problem
+        token = unit.lost[i].token
     p.emitProblemAt = emitWith(p, unit, token)
 
 proc leavesEmit(w: Words): string =
