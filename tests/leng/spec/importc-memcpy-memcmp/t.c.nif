@@ -1,0 +1,14 @@
+(.nif27)
+(stmts@,1,t.nim
+ (type :A.0. . (array (i 32) 4))
+ (proc :memcpy.0. (params (param :d.0 . (ptr (void))) (param :s.0 . (ptr (void))) (param :n.0 . (u 64))) (ptr (void)) (pragmas (importc "memcpy") (header "<string.h>")) .)
+ (proc :memcmp.0. (params (param :d.0 . (ptr (void))) (param :s.0 . (ptr (void))) (param :n.0 . (u 64))) (i 32) (pragmas (importc "memcmp") (header "<string.h>")) .)
+ (proc@,1 :main.0. (params) (i 32) (pragmas (exportc "main"))
+  (stmts
+   (var :a.0 . A.0. (aconstr A.0. 1 2 3 4))
+   (var :b.0 . A.0. (aconstr A.0.))
+   (discard (call memcpy.0. (cast (ptr (void)) (addr b.0)) (cast (ptr (void)) (addr a.0)) 16u))
+   (if@,1 (elif (not (eq (at b.0 3) 4)) (stmts (ret 11))))
+   (if@,2 (elif (not (eq (call memcmp.0. (cast (ptr (void)) (addr b.0)) (cast (ptr (void)) (addr a.0)) 16u) 0)) (stmts (ret 12))))
+   (var :zz.0 . (i 32) 0)
+   (ret@,3 (div (i 32) 1 zz.0)))))

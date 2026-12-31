@@ -1,0 +1,15 @@
+(.nif27)
+(stmts@,1,t.nim
+ (type :Node.0. . (object . (fld :v.0 . (i 32)) (fld :next.0 . (ptr Node.0.))))
+ (proc@,1 :main.0. (params) (i 32) (pragmas (exportc "main"))
+  (stmts
+   (var :a.0 . Node.0. .)
+   (var :b.0 . Node.0. .)
+   (asgn (dot a.0 v.0 0) 1)
+   (asgn (dot b.0 v.0 0) 2)
+   (asgn (dot a.0 next.0 0) (addr b.0))
+   (asgn (dot b.0 next.0 0) (nil))
+   (if@,1 (elif (not (eq (dot (deref (dot a.0 next.0 0)) v.0 0) 2)) (stmts (ret 11))))
+   (if@,2 (elif (not (eq (dot (deref (dot a.0 next.0 0)) next.0 0) (nil))) (stmts (ret 12))))
+   (var :zz.0 . (i 32) 0)
+   (ret@,3 (div (i 32) 1 zz.0)))))

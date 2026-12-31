@@ -1,0 +1,4 @@
+lengi: error: bad-call: %ld in the format reads an integer of 8 bytes, but argument 2 of the call is an integer of 4 bytes
+  at tests/bad/printf_long_of_int.nim(8, 11) in main
+  called from tests/bad/printf_long_of_int.nim(10, 1) in the top level of printf_long_of_int.nim
+  help: C does not convert a variable argument to the type that the function reads. Correct the format or the type in va_arg, or cast the argument. A constant needs its suffix, 0L for a long.

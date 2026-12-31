@@ -1,0 +1,13 @@
+(.nif27)
+(stmts@,1,t.nim
+ (proc@,1 :main.0. (params) (i 32) (pragmas (exportc "main"))
+  (stmts
+   (var :x.0 . (bool) (true))
+   (var :r.0 . (i 32) 0)
+   (case x.0 (of (ranges (false)) (stmts (asgn r.0 1))) (of (ranges (true)) (stmts (asgn r.0 2))))
+   (if@,1 (elif (not (eq r.0 2)) (stmts (ret 11))))
+   (asgn x.0 (false))
+   (case x.0 (of (ranges (false)) (stmts (asgn r.0 1))) (of (ranges (true)) (stmts (asgn r.0 2))))
+   (if@,2 (elif (not (eq r.0 1)) (stmts (ret 12))))
+   (var :zz.0 . (i 32) 0)
+   (ret@,3 (div (i 32) 1 zz.0)))))

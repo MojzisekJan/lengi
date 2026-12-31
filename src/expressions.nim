@@ -2,7 +2,7 @@
 
 import std / [tables, sets, strutils]
 import "../compiler/src/lib" / intrinsics
-import platform, values, memory, modules, layout, code, cnames, symbols, emitter, cfiles
+import platform, values, memory, modules, layout, code, cnames, symbols, emitter, cfiles, arglists
 
 proc initializer(m: Machine; g: GlobalVar; name: string; value: Cursor; readOnly: bool)
 
@@ -631,18 +631,34 @@ proc argument*(c: var Lower; n: Cursor; ty: Ty; r: int32) =
 proc varargTy(t: Ty): Ty =
   if t.kind == TFloat: plain(TFloat, 8) else: promote(t)
 
-proc arguments(c: var Lower; args: Cursor; sig: Sig; base: int32) =
+proc argKind(c: Lower; n: Cursor; v: Val): ArgKind =
+  ## Of a variable argument. In C code `(par` marks a struct, see `writeAddress` in ctoleng.nim.
+  let t = varargTy(v.ty)
+  result = AnyArg
+  if c.isC and n.exprKind == ParC: result = StructArg
+  elif t.kind == TFloat: result = FloatArg
+  elif t.kind == TPtr: result = PointerArg
+  elif t.kind in {TInt, TUInt, TBool}:
+    if t.size == 8'i64: result = LongArg
+    elif t.size == 4'i64: result = if v.kind == VImm and v.imm == 0'i64: ZeroArg else: IntArg
+
+proc arguments(c: var Lower; args: Cursor; sig: Sig; base: int32): int16 {.discardable.} =
+  ## The result is the number of the list of kinds, 0 for a call without variable arguments.
   var a = args
   var i = 0
+  var kinds = ""
   while a.hasMore:
     if i < sig.params.len:
       argument c, a, sig.params[i], base + int32(i)
     else:
+      while kinds.len < i: kinds.add char(ord(AnyArg))
       let v = expr(c, a, base + int32(i))
+      kinds.add char(ord(argKind(c, a, v)))
       if v.kind == VMem: unsupported c, "aggregate as a variable argument"
       elif not isBad(v): moveTo c, convert(c, v, varargTy(v.ty)), base + int32(i)
     inc i
     skip a
+  result = if kinds.len > 0: idOf(c.m.args, kinds) else: 0'i16
 
 proc count(n: Cursor): int =
   result = 0
@@ -681,18 +697,20 @@ proc dropArguments(c: var Lower; base, res: int32) =
   ## After a call the registers from `base` are free again, except for the first one if it holds the result.
   c.next = if res == base: base + 1'i32 else: base
 
-proc emitCall(c: var Lower; id, fnReg: int32; sig: Sig; base, res: int32; n: int) =
+proc emitCall(c: var Lower; id, fnReg: int32; sig: Sig; base, res: int32; n: int; kinds = 0'i16) =
   if id < 0'i32:
-    c.m.sigs.add sig
+    var own = sig
+    own.kinds = int32(kinds)
+    c.m.sigs.add own
     emit c, instr(OpCallPtr, fnReg, base, res, int64(c.m.sigs.len - 1), 0'u8, int16(n))
     if res >= 0'i32: wrap c, res, sig.ret      # it may be a C function
   elif c.m.procs[id].kind == InnerHeapProc:
     unsupported c, "the proc " & c.m.procs[id].name & " inside the default allocator, compile the program with -d:useMimalloc"
-  elif c.m.procs[id].kind != ExternProc: emit c, OpCall, id, base, res, int64(n)
+  elif c.m.procs[id].kind != ExternProc: emit c, instr(OpCall, id, base, res, int64(n), 0'u8, kinds)
   elif c.m.procs[id].fn < 0'i32 or (sig.ret.kind == TAgg) != returnsStruct(c.m.procs[id].fn):
     unsupported c, "C function " & c.m.procs[id].name & whyMissing(c.m.prog, c.m.procs[id].name)
   else:
-    emit c, OpExtern, c.m.procs[id].fn, base, res, int64(n)
+    emit c, instr(OpExtern, c.m.procs[id].fn, base, res, int64(n), 0'u8, kinds)
     if res >= 0'i32: wrap c, res, sig.ret
 
 proc call*(c: var Lower; callee: Cursor; dest: Val; want: int32): Val =
@@ -723,11 +741,11 @@ proc call*(c: var Lower; callee: Cursor; dest: Val; want: int32): Val =
   var into = dest
   if sig.ret.kind == TAgg and dest.kind != VMem: into = tempFor(c, sig.ret)
   let base = reserve(c, n + 1)
-  arguments c, args, sig, base
+  let kinds = arguments(c, args, sig, base)
   if sig.ret.kind == TAgg: discard addressReg(c, into, base + int32(n))
   at c, node
   let res = resultReg(sig.ret, want, base)
-  emitCall c, id, fnReg, sig, base, res, n
+  emitCall c, id, fnReg, sig, base, res, n, kinds
   dropArguments c, base, res
   if sig.ret.kind == TAgg:
     result = into
@@ -737,6 +755,7 @@ proc call*(c: var Lower; callee: Cursor; dest: Val; want: int32): Val =
 
 proc intrinsicOf(c: Lower; s: SymId): IntrinsicOp =
   result = NoIntrinsicOp
+  if not hasDecl(c.m.prog, s) or findDecl(c.m.prog, s).symKind == EfldY: return
   let pragmas = pragmasOf(findDecl(c.m.prog, s))
   let p = findPragma(pragmas, IntrinsicP)
   if not cursorIsNil(p): result = intrinsicOpByName(strVal(sub(p), c.m.prog.pool), icPortable)
@@ -934,6 +953,23 @@ proc cType(t: Ty): string =
   of TPtr: "void *"
   else: ""
 
+proc namesInC(c: var Lower): seq[string] =
+  ## The variables of the proc as the compiler names them in its C code: `x.0` is `x_0` there.
+  result = @[]
+  for s in keys(uncheckedBorrow(c.locals)):
+    var name = ""
+    for ch in c.m.prog.pool.symString(s):
+      if ch == '.': name.add '_'
+      elif ch == '_': name.add "Q_"
+      elif ch == 'Q': name.add "QQ"
+      elif ch in {'a'..'z', 'A'..'Z', '0'..'9'}: name.add ch
+      else:
+        name = ""
+        break
+    if name.len > 0: result.add name
+
+const EmitName = "an emit"
+
 proc emittedCode(c: var Lower; n: Cursor): Val =
   ## C code between operands of Leng. It becomes a C function that gets the address of every operand, so the code reads
   ## and writes them where they are. `survey` has put the variables among them into memory, any other value gets a
@@ -961,10 +997,10 @@ proc emittedCode(c: var Lower; n: Cursor): Val =
     skip x
   if places.len == 0: params = "void"
   var problem = ""
-  let s = emitFunction(c.m.prog, params, body, problem)
+  let s = emitFunction(c.m.prog, params, body, namesInC(c), problem)
   if s == NoSymId: return unsupported(c, "emit with " & problem)
   let id = procId(c.m, s)
-  c.m.procs[id].name = "an emit"     # for the reports
+  c.m.procs[id].name = EmitName     # for the reports
   let base = reserve(c, places.len + 1)
   for i in 0 ..< places.len:
     var v = places[i]
@@ -983,7 +1019,9 @@ proc emitted*(c: var Lower; n: Cursor): Val {.discardable.} =
   let x = sub(n)
   let text = if x.hasMore and x.kind == StrLit: strVal(x, c.m.prog.pool) else: ""
   result = none(badTy())
-  if text.startsWith(CProblem): result = unsupported(c, text.substr(CProblem.len))
+  if text.startsWith(CProblem):
+    result = unsupported(c, (if c.p.name == EmitName: "emit with C code that cannot be read: " else: "") &
+                         text.substr(CProblem.len))
   elif text == CUnreachable:
     c.m.messages.add "the program gets to __builtin_unreachable()"
     emit c, OpNoReturn, 0'i32, 0'i32, 0'i32, int64(c.m.messages.len)
@@ -1000,6 +1038,7 @@ proc literal*(c: var Lower; n: Cursor; want: int32): Val =
   of Symbol: result = load(c, symbol(c, n), want)
   else:
     if n.stmtKind == EmitS: result = emitted(c, n)
+    elif n.kind == TagLit: result = unsupported(c, "expression " & tagName(c.m.prog.tags, resolvedTagId(n)))
     else: result = unsupported(c, "expression")
 
 proc isPageMask(n: Cursor): bool =

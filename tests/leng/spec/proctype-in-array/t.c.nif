@@ -1,0 +1,13 @@
+(.nif27)
+(stmts@,1,t.nim
+ (type :Fn.0. . (proctype . (params (param :a.0 . (i 32))) (i 32) .))
+ (proc :inc.0. (params (param :a.0 . (i 32))) (i 32) . (stmts (ret (add (i 32) a.0 1))))
+ (proc :dbl.0. (params (param :a.0 . (i 32))) (i 32) . (stmts (ret (mul (i 32) a.0 2))))
+ (type :Tab.0. . (array Fn.0. 2))
+ (proc@,1 :main.0. (params) (i 32) (pragmas (exportc "main"))
+  (stmts
+   (var :t.0 . Tab.0. (aconstr Tab.0. inc.0. dbl.0.))
+   (if@,1 (elif (not (eq (call (at t.0 0) 5) 6)) (stmts (ret 11))))
+   (if@,2 (elif (not (eq (call (at t.0 1) 5) 10)) (stmts (ret 12))))
+   (var :zz.0 . (i 32) 0)
+   (ret@,3 (div (i 32) 1 zz.0)))))

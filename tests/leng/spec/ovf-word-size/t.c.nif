@@ -1,0 +1,16 @@
+(.nif27)
+(stmts@,1,t.nim
+ (proc@,1 :main.0. (params) (i 32) (pragmas (exportc "main"))
+  (stmts
+   (var :a.0 . (i -1) 9223372036854775807)
+   (var :x.0 . (i -1) 0)
+   (keepovf (add (i -1) a.0 1) x.0)
+   (if@,1 (elif (not (ovf)) (stmts (ret 11))))
+   (keepovf (sub (i -1) a.0 1) x.0)
+   (if@,2 (elif (not (not (ovf))) (stmts (ret 12))))
+   (if@,3 (elif (not (eq x.0 9223372036854775806)) (stmts (ret 13))))
+   (var :u.0 . (u -1) 0u)
+   (keepovf (sub (u -1) u.0 1u) u.0)
+   (if@,4 (elif (not (ovf)) (stmts (ret 14))))
+   (var :zz.0 . (i 32) 0)
+   (ret@,5 (div (i 32) 1 zz.0)))))

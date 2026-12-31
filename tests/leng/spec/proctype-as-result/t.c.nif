@@ -1,0 +1,12 @@
+(.nif27)
+(stmts@,1,t.nim
+ (type :Fn.0. . (proctype . (params (param :a.0 . (i 32))) (i 32) .))
+ (proc :inc.0. (params (param :a.0 . (i 32))) (i 32) . (stmts (ret (add (i 32) a.0 1))))
+ (proc :dbl.0. (params (param :a.0 . (i 32))) (i 32) . (stmts (ret (mul (i 32) a.0 2))))
+ (proc :pick.0. (params (param :first.0 . (bool))) Fn.0. . (stmts (if (elif first.0 (stmts (ret inc.0.)))) (ret dbl.0.)))
+ (proc@,1 :main.0. (params) (i 32) (pragmas (exportc "main"))
+  (stmts
+   (if@,1 (elif (not (eq (call (call pick.0. (true)) 5) 6)) (stmts (ret 11))))
+   (if@,2 (elif (not (eq (call (call pick.0. (false)) 5) 10)) (stmts (ret 12))))
+   (var :zz.0 . (i 32) 0)
+   (ret@,3 (div (i 32) 1 zz.0)))))

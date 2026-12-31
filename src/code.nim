@@ -5,7 +5,7 @@
 ## registers hold the address.
 
 import std / [tables, sets, algorithm]
-import values, memory, modules, layout, hooks, laws, faults, contracts
+import values, memory, modules, layout, hooks, laws, faults, contracts, arglists
 
 type
   TyKind* = enum
@@ -58,10 +58,10 @@ type
     OpCopy,         ## imm bytes from b, aligned to k, to a, aligned to x
     OpZero,         ## imm bytes at a
     OpOvf,          ## a = b op c with overflow flag in register imm; OvfOp in k, type size in x (negative: unsigned)
-    OpCall,         ## procs[a], imm arguments from register b, result to c
+    OpCall,         ## procs[a], imm arguments from register b, result to c, their kinds in x, see arglists.nim
     OpCallReady,    ## the same for a proc whose code is made, its ProcPtr is imm
     OpCallPtr,      ## proc pointer in a, x arguments from b, result to c, signature sigs[imm]
-    OpExtern,       ## C function a, arguments from b, result to c, imm arguments
+    OpExtern,       ## C function a, arguments from b, result to c, imm arguments, their kinds in x
     OpIntrinsic,    ## IntrinsicOp a, arguments from b, result to c, size in x, count in imm
     OpRet,          ## return b, or nothing when b is negative
     OpRetAgg,       ## copy imm bytes from b, aligned to k, to the result
@@ -130,6 +130,7 @@ type
     varargs*: bool
     hasEnv*: bool      ## the last parameter is the environment of a closure in Nim 2. If it is nil, Nim calls the proc without it.
     accepted*: int32   ## in `sigs`: the proc that the last call went to, plus 1, or 0
+    kinds*: int32      ## in `sigs`: of the arguments of the call, see arglists.nim
 
   AggParam* = object
     reg*, align*: int32
@@ -253,6 +254,7 @@ type
     vars*: seq[VarInfo]
     arrays*: seq[ArrayField]
     sigs*: seq[Sig]
+    args*: ArgLists                ## the kinds of variable arguments
     tables*: seq[seq[int32]]
     valid*: seq[ValidValues]       ## bool is the first
     validOf*: Table[int, int32]    ## index in `valid` by `toUniqueId` of the enum
@@ -311,7 +313,7 @@ proc instr*(op: Op; a, b, c: int32; imm: int64 = 0'i64; k = 0'u8; x = 0'i16): In
 proc newMachine*(prog: Program; seed: int): Machine =
   Machine(prog: prog, layout: initLayout(prog), mem: initMemory(seed), heapRoom: -1, faults: noFaults(),
           procIds: initTable[SymId, int32](), environ: nilPointer(), hooks: initHookMap(), hookChecks: initHookChecks(),
-          laws: initLawChecks(), contracts: initContracts(), varParams: initHashSet[string](),
+          args: initArgLists(), laws: initLawChecks(), contracts: initContracts(), varParams: initHashSet[string](),
           streams: [nilPointer(), nilPointer(), nilPointer()], streamVars: [nilPointer(), nilPointer(), nilPointer()],
           procOfAlloc: initTable[int32, int32](), globals: initTable[SymId, GlobalVar](),
           strings: initTable[string, Pointer](),

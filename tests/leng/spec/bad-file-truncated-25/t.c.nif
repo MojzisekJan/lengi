@@ -1,0 +1,8 @@
+(.nif27)
+(stmts@,1,t.nim
+ (type :O.0. . (object . (fld :a.0 . (i 8)) (fld :b.0 . (i 64))))
+ (type :PA.0. . (object . (fld :pa.0 . (i 32))))
+ (type :PB.0. . (object PA.0. (fld :pb.0 . (i 32))))
+ (type :Arr.0. . (array (i 32) 4))
+ (type :E.0. . (enum (u 8) (efld :ea.0. 0) (efld :eb.0. 1)))
+ (type :U

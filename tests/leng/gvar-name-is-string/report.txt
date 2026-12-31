@@ -1,0 +1,1 @@
+lengi: PROGRAM/t.c.nif(3, 8): a new name like `:x.0` is expected here, not `"g"`

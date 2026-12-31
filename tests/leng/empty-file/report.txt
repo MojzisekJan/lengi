@@ -1,0 +1,1 @@
+lengi: PROGRAM/t.c.nif: not a NIF file, it is empty. A Leng file starts with (.nif27)

@@ -1,0 +1,1 @@
+lengi: PROGRAM/t.c.nif(3, 70): the form of a loop is `(loop (stmts STMT* (continue EXPR|.)))`

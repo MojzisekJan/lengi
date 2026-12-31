@@ -1,0 +1,1 @@
+lengi: PROGRAM/t.c.nif(3, 2): `(gvar)` has too few parts, its form is `(gvar :NAME PRAGMAS|. TYPE|. EXPR|.)`

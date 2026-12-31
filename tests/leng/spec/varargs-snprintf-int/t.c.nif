@@ -1,0 +1,15 @@
+(.nif27)
+(stmts@,1,t.nim
+ (proc :snprintf.0. (params (param :buf.0 . (aptr (c 8))) (param :n.0 . (u 64)) (param :fmt.0 . (aptr (c 8))) (param :args.0 . (varargs))) (i 32) (pragmas (importc "snprintf") (header "<stdio.h>")) .)
+ (type :Buf.0. . (array (c 8) 32))
+ (proc@,1 :main.0. (params) (i 32) (pragmas (exportc "main"))
+  (stmts
+   (var :b.0 . Buf.0. .)
+   (var :p.0 . (aptr (c 8)) (cast (aptr (c 8)) (addr b.0)))
+   (if@,1 (elif (not (eq (call snprintf.0. p.0 32u "%d-%d" (conv (i 32) 42) (conv (i 32) -7)) 5)) (stmts (ret 11))))
+   (if@,2 (elif (not (eq (at b.0 0) '4')) (stmts (ret 12))))
+   (if@,3 (elif (not (eq (at b.0 2) '-')) (stmts (ret 13))))
+   (if@,4 (elif (not (eq (at b.0 3) '-')) (stmts (ret 14))))
+   (if@,5 (elif (not (eq (conv (i 32) (at b.0 5)) 0)) (stmts (ret 15))))
+   (var :zz.0 . (i 32) 0)
+   (ret@,6 (div (i 32) 1 zz.0)))))

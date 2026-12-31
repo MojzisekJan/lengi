@@ -147,8 +147,17 @@ const
     "decides only when the parts before it are equal. Equal values need 0, and the difference of two numbers can " &
     "overflow."
 
+  ArgumentHelp* = "C does not convert a variable argument to the type that the function reads. Correct the format " &
+    "or the type in va_arg, or cast the argument. A constant needs its suffix, 0L for a long."
+
   CapacityHelp* = "the seq or string became shorter after the pointer was taken, or the pointer goes beyond its " &
     "length. Only the elements below `len` exist. The room behind them is kept for elements that are added later."
+
+  VariableHelp* = "a variable exists until its block or proc ends, and pointers to it do not change that. Return or store " &
+    "the value itself, or declare the variable where it lives as long as the pointer is used."
+
+  ThreadVarHelp* = "each thread has its own copy of this variable, and the copy is gone when the thread ends. Pass the " &
+    "value to the other thread instead of its address."
 
   CycleHelp* = "reference counting never frees refs that refer to each other. Set one of these fields to nil when " &
     "the objects are no longer needed, or declare it {.cursor.} if another ref keeps its target alive for as long " &
@@ -171,6 +180,26 @@ const
 
   LostRefHelp* = "A ref was overwritten or freed without =destroy, for example by zeroMem, copyMem or dealloc, or " &
     "`GC_unref` was not called after `GC_ref`."
+
+proc cHelp(kind: ErrorKind): string =
+  ## For an error in a C file, "" if the text in `Help` names nothing that only Nimony has.
+  case kind
+  of UseAfterFree: "a pointer does not keep its target alive. realloc may move a block, so use only the pointer that it " &
+    "returned, also in place of copies of the old one."
+  of Misaligned: "a value of this type must start at a multiple of its alignment. Use memcpy to read it from a byte buffer."
+  of UninitUse: "local variables and the memory of malloc start without a value, also the new part after realloc. Set " &
+    "every byte before it is read, or use calloc."
+  of InvalidValue: "the memory does not hold a value of this type. Look for a cast, a memcpy or a union that wrote it, or " &
+    "a pointer cast to the wrong type."
+  of DoubleFree: "the block was already freed at the place shown above. Decide which part of the program owns it, and set " &
+    "pointers to it to NULL after free."
+  of InvalidFree: "only the start of a block from malloc, calloc or realloc can be freed, not a place inside of it, a " &
+    "variable or a literal."
+  of Overlap: "the bytes may be copied in any order, so some can be overwritten before they are read. Use memmove, for C " &
+    "strings with the length plus 1, or copy to another place first."
+  of LockKept: "release the lock on every way out. A thread that waits for this lock later waits forever."
+  of Leak: "the program cannot reach this block any more. Free it on every way out."
+  else: ""
 
 proc threadVarHelp*(name: string; pos: SrcPos): string =
   let ofLibrary = libraryPart(pos.file) >= 0
@@ -531,7 +560,15 @@ proc addCapture(s: var string; p: Paint; c: CaptureNote) =
       (if c.sameBlock: ", which keeps block " & $c.heapBlock & " alive\n" else: "\n")
   addSnippet s, p, c.pos
 
-proc helpOf(r: Report): string = (if r.help.len > 0: r.help else: Help[r.kind])
+proc isInC(r: Report): bool =
+  ## Whether the error is in a C file of the program. A leak has no stack, its block has an origin.
+  let pos = if r.stack.len > 0: r.stack[0].pos elif r.origins.len > 0: r.origins[0].pos else: noPos()
+  result = (pos.file.endsWith(".c") or pos.file.endsWith(".h")) and libraryPart(pos.file) < 0
+
+proc helpOf(r: Report): string =
+  result = r.help
+  if result.len == 0 and isInC(r): result = cHelp(r.kind)
+  if result.len == 0: result = Help[r.kind]
 
 proc isTemporary(name: string): bool = name == "temporary" or name.find('`') >= 0
 

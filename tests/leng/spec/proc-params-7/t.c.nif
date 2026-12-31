@@ -1,0 +1,8 @@
+(.nif27)
+(stmts@,1,t.nim
+ (proc :f.0. (params (param :p0.0 . (i 64)) (param :p1.0 . (i 64)) (param :p2.0 . (i 64)) (param :p3.0 . (i 64)) (param :p4.0 . (i 64)) (param :p5.0 . (i 64)) (param :p6.0 . (i 64))) (i 64) . (stmts (ret (add (i 64) (add (i 64) (add (i 64) (add (i 64) (add (i 64) (add (i 64) (add (i 64) 0 (mul (i 64) p0.0 1)) (mul (i 64) p1.0 2)) (mul (i 64) p2.0 3)) (mul (i 64) p3.0 4)) (mul (i 64) p4.0 5)) (mul (i 64) p5.0 6)) (mul (i 64) p6.0 7)))))
+ (proc@,1 :main.0. (params) (i 32) (pragmas (exportc "main"))
+  (stmts
+   (if@,1 (elif (not (eq (call f.0. 1 2 3 4 5 6 7) 140)) (stmts (ret 11))))
+   (var :zz.0 . (i 32) 0)
+   (ret@,2 (div (i 32) 1 zz.0)))))

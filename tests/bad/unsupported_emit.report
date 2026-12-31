@@ -1,4 +1,4 @@
-lengi: error: unsupported: break outside of a loop
+lengi: error: unsupported: emit with C code that cannot be read: break outside of a loop
   at tests/bad/unsupported_emit.nim(7, 29) in an emit
   called from tests/bad/unsupported_emit.nim(7, 13) in main
   called from tests/bad/unsupported_emit.nim(10, 1) in the top level of unsupported_emit.nim

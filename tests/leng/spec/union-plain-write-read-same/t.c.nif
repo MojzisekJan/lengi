@@ -1,0 +1,12 @@
+(.nif27)
+(stmts@,1,t.nim
+ (type :U.0. . (union (fld :a.0 . (i 8)) (fld :b.0 . (i 64))))
+ (proc@,1 :main.0. (params) (i 32) (pragmas (exportc "main"))
+  (stmts
+   (var :u.0 . U.0. .)
+   (asgn (dot u.0 b.0 0) -5)
+   (if@,1 (elif (not (eq (dot u.0 b.0 0) -5)) (stmts (ret 11))))
+   (asgn (dot u.0 a.0 0) 7)
+   (if@,2 (elif (not (eq (dot u.0 a.0 0) 7)) (stmts (ret 12))))
+   (var :zz.0 . (i 32) 0)
+   (ret@,3 (div (i 32) 1 zz.0)))))

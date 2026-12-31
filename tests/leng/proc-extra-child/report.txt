@@ -1,0 +1,1 @@
+lengi: PROGRAM/t.c.nif(3, 48): `(proc ...)` has a part too many, `99`. Its form is `(proc :NAME (params ...)|. TYPE|. PRAGMAS|. STMTS|.)`

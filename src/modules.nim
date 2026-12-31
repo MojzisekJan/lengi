@@ -9,9 +9,9 @@
 ## Nine tenths of the text are procs, and most programs run few of those they contain. So a proc is only noted when its
 ## module is loaded and parsed by the first `findDecl`. All other declarations are parsed at once.
 
-import std / [tables, dirs, paths, files, algorithm, strutils]
+import std / [syncio, tables, dirs, paths, files, algorithm, strutils]
 import "../compiler/src/lib" / [nifcoreparse, nifcdecl, nifreader, bif, stringviews]
-import values, cheaders, cunit
+import values, cheaders, cunit, textcheck, shape
 
 export nifcoreparse, nifcdecl
 
@@ -40,6 +40,12 @@ type
     pool*: Pool
     tags*: TagPool
     readers: seq[Reader]           ## of the modules, their files stay mapped
+    names: seq[string]             ## the files of the modules
+    texts: seq[StringView]         ## and what is in them
+    checker: Checker
+    toplevel: seq[Cursor]          ## the statements outside of the procs
+    toplevelModule: int            ## the module they are in
+    toplevelProblem: string        ## why they cannot run, or ""
     roots: seq[NifLineInfo]        ## positions of the module nodes, those of the declarations are relative to them
     bufs: seq[TokenBuf]
     chunks: seq[Chunk]             ## by address
@@ -52,6 +58,7 @@ type
     hasNim*: bool                  ## C files made from Nim 2, where only the lines of the positions are right
     emits: seq[Cursor]             ## every `emit` outside of a proc
     emitProblem*: string           ## why the program cannot start with them, or ""
+    emitProblemAt*: int            ## the `emit` with the problem
     dir*: string                   ## the folder with the Leng files
     cHeaders*: Table[string, bool]          ## those that were read for an inline function
     cVectors*: bool      ## a C file uses the functions of cvectors.nim
@@ -69,12 +76,11 @@ const
   # the text of an `emit` that comes from ctoleng.nim
   CProblem* = "\1"                 ## something unsupported, the message follows
   CUnreachable* = "\2"             ## `__builtin_unreachable()`
-  MaxDepth = 3000                  ## levels of one declaration, every level takes a part of the stack in all later steps
-  NoEnd = -1                       ## results of `endOfTree`
-  TooDeep = -2
 
 proc newProgram*(): Program =
-  Program(pool: newPool(), tags: createLengTagPool(), lazy: initTable[SymId, LazyProc](),
+  let pool = newPool()
+  let tags = createLengTagPool()
+  Program(pool: pool, tags: tags, checker: newChecker(pool, tags), lazy: initTable[SymId, LazyProc](),
           enumBases: initTable[SymId, Cursor](), exports: initTable[string, SymId](), main: NoSymId,
           cHeaders: initTable[string, bool](), answers: initTable[string, Answer](),
           placed: initTable[int, PlacedObject](), cBodies: initTable[SymId, CFunction]())
@@ -105,6 +111,9 @@ proc initOrder*(p: Program): seq[SymId] =
   p.init
 
 proc moduleEmits*(p: Program): seq[Cursor] = p.emits
+
+proc moduleStatements*(p: Program): seq[Cursor] = p.toplevel
+proc moduleStatementsProblem*(p: Program): string = p.toplevelProblem
 
 iterator loadedDecls*(p: Program): Cursor =
   ## All declarations except the procs.
@@ -258,31 +267,59 @@ proc registerEnumFields(p: Program; typeDecl: Cursor): string =
         p.enumBases[s] = base
       skip f
 
-proc registerExport(p: Program; s: SymId; decl: Cursor) =
+proc hasBody(decl: Cursor): bool =
+  var n = decl
+  result = decl.stmtKind == ProcS and takeProcDecl(n).body.kind != DotToken
+
+proc registerExport(p: Program; s: SymId; decl: Cursor): string =
+  result = ""
   let e = findPragma(pragmasOf(decl), ExportcP)
   if not cursorIsNil(e):
     let name = externOf(p, s, e)
+    let old = p.exports.getOrDefault(name, NoSymId)
+    if old != NoSymId and old != s and hasBody(decl) and hasBody(findDecl(p, old)):
+      return "two procs have the C name " & shown(name) & ": " & shown(p.pool.symString(old)) & " and " &
+        shown(p.pool.symString(s))
     p.exports[name] = s
     if name == "main" and decl.stmtKind == ProcS: p.main = s
 
-proc registerToplevel(p: Program; list: Cursor): string =
+proc isLiteral(n: Cursor): bool
+
+proc noteStatement(p: Program; n: Cursor; module: int) =
+  ## C runs the statements outside of the procs before `main`, with the globals whose value is computed, in the order
+  ## of the file. Here all globals come first, so a program where that differs does not start.
+  if p.toplevel.len > 0 and p.toplevelModule != module:
+    p.toplevelProblem = "statements outside of the procs in more than one module"
+  p.toplevel.add n
+  p.toplevelModule = module
+
+proc noteGlobal(p: Program; n: Cursor; module: int) =
+  if p.toplevel.len == 0 or p.toplevelModule != module or n.stmtKind notin {GvarS, VarS}: return
+  var one = n
+  if not isLiteral(takeVarDecl(one).value):
+    p.toplevelProblem = "a global with a computed value behind a statement outside of the procs: " &
+      shown(p.pool.symString(symId(sub(n), p.pool)))
+
+proc registerToplevel(p: Program; list: Cursor; module: int): string =
+  ## `shape.nim` has seen that the nodes can stand there.
   result = ""
   var n = sub(list)
   while n.hasMore:
     case n.stmtKind
     of StmtsS:
-      result = registerToplevel(p, n)
+      result = registerToplevel(p, n, module)
     of ProcS, GvarS, TvarS, VarS, ConstS, TypeS:
       let s = symId(sub(n), p.pool)
       result = register(p, s, n)
       if result.len == 0:
         if n.stmtKind == TypeS: result = registerEnumFields(p, n)
-        else: registerExport(p, s, n)
+        else:
+          result = registerExport(p, s, n)
+          noteGlobal p, n, module
     of EmitS:
       p.emits.add n
     else:
-      if n.kind != DotToken:
-        result = "unsupported at module level: " & toString(n, includeLineInfo = false)
+      if n.kind != DotToken: noteStatement p, n, module
     if result.len > 0: return
     skip n
 
@@ -298,15 +335,71 @@ proc addChunk*(p: Program; b: sink TokenBuf): Cursor =
     dec i
   p.bufs.add ensureMove(b)
 
+proc located(p: Program; module, at: int; what: string): string =
+  ## `FILE(LINE, COLUMN): what`, for a place in the Leng file.
+  if at < 0: return p.names[module] & ": " & what
+  var line, col = 1
+  placeOf p.texts[module], at, line, col
+  result = p.names[module] & "(" & $line & ", " & $col & "): " & what
+
+proc offsetOfToken(r: var Reader; text: StringView; start, ordinal: int): int =
+  ## Where the token with this number begins in the tree at `start`. A `)` has no number.
+  splitSymbols r, false
+  jumpTo r, start
+  var t = default(ExpandedToken)
+  var seen = -1
+  result = start
+  while seen < ordinal:
+    result = offset(r)
+    next r, t
+    if t.tk == EofToken or t.tk == UnknownToken: break
+    if t.tk != ParRi: inc seen
+  while result < text.len and text[result] in {' ', '\n', '\t', '\r'}: inc result
+
+proc unknownNode(p: Program; b: TokenBuf; first, known: int): int =
+  ## The first node of the tree whose name the parser did not know before, there is one.
+  result = first
+  while result < b.len - 1:
+    if b[result].kind == TagLit and int(cursorTagId(readonlyCursorAt(b, result))) > known: return
+    inc result
+
+proc shapeProblem(p: Program; b: TokenBuf; first, knownTags: int; r: var Reader; module, start: int): string =
+  ## What is wrong with the form of the tree that was parsed from `start` to `b[first]`, or "". `knownTags` is the
+  ## number of node names before that. No cursor of this proc lives on, a buffer with a cursor is copied when it grows.
+  if first >= b.len: return ""
+  var last = first
+  if p.tags.tags.len > knownTags:
+    last = unknownNode(p, b, first, knownTags)
+    result = "Leng has no node `(" & shown(tagName(p.tags, cursorTagId(readonlyCursorAt(b, last))), 30) & "`"
+  else:
+    var at = default(Cursor)
+    result = problemIn(p.checker, readonlyCursorAt(b, first), at)
+    if result.len == 0: return
+    last = cursorToPosition(b, at)
+  var ordinal = 0
+  for i in first ..< last:
+    if b[i].kind != ExtendedSuffix and b[i].kind != LineInfoLit: inc ordinal
+  result = located(p, module, offsetOfToken(r, p.texts[module], start, ordinal), result)
+
+proc inputError*(msg: string) {.noreturn.} =
+  ## For what is found when a part of the program is needed first, which can be in the middle of a run.
+  try: stderr.write "lengi: " & msg & "\n"
+  except: discard
+  quit 2
+
 proc parseLazy(p: Program; s: SymId): Cursor =
   ## The declaration of a proc that nobody has asked for yet, a nil cursor for any other symbol.
   let at = p.lazy.getOrDefault(s, LazyProc(module: -1'i32, offset: 0'i32))
   if at.module < 0'i32: return default(Cursor)
   p.lazy.del s
   let m = int(at.module)
+  let bad = tokenProblem(p.readers[m], int(at.offset), p.roots[m], p.pool.filenames.len, p.tags)
+  if bad.what.len > 0: inputError located(p, m, bad.at, bad.what)
   var b = createTokenBuf(256, p.pool, p.tags)
-  jumpTo p.readers[m], int(at.offset)
+  let knownTags = p.tags.tags.len
   parse p.readers[m], b, p.roots[m]
+  let problem = shapeProblem(p, b, 0, knownTags, p.readers[m], m, int(at.offset))
+  if problem.len > 0: inputError problem
   result = addChunk(p, ensureMove(b))
   setDecl p, s, result
 
@@ -333,107 +426,121 @@ proc skipDirectives(r: var Reader) =
     next r, t
   jumpTo r, start
 
-proc isAt(text: StringView; i: int; word: string): bool =
-  result = i + word.len <= text.len
-  for k in 0 ..< word.len:
-    if not result or text[i+k] != word[k]: return false
-
 proc parseAll*(p: Program) =
   ## For a program that runs in several processes, so that they do not all parse the same procs.
   let procs = p.lazy
   for s in keys(procs): discard parseLazy(p, s)
 
-proc endOfTree(text: StringView; start: int; isExported: var bool): int =
-  ## The place behind the `)` that closes the tree `start` is in, or `NoEnd` or `TooDeep`. NIF escapes quotes and
-  ## parentheses in names and strings, so a string or a comment ends at the next `"` or `#`.
-  isExported = false
-  var depth = 1
-  var i = start
-  while i < text.len:
-    let c = text[i]
-    if c > ')': discard      # most characters. All that matter are at most `)`
-    elif c == '(':
-      inc depth
-      if depth > MaxDepth: return TooDeep
-      if isAt(text, i + 1, "exportc"): isExported = true
-    elif c == ')':
-      dec depth
-      if depth == 0: return i + 1
-    elif c == '"' or c == '#' or c == '\'':
-      inc i
-      while i < text.len and text[i] != c: inc i
-    inc i
-  result = NoEnd
+proc isTag(text: StringView; i: int; tag: string): bool =
+  ## `(tag` begins at `i`.
+  result = i + tag.len + 1 < text.len and text[i] == '(' and text[i + tag.len + 1] in WordEnds
+  for k in 0 ..< tag.len:
+    if not result or text[i+1+k] != tag[k]: return false
 
-proc treeProblem(stop: int): string =
-  if stop == TooDeep: "a declaration has more than " & $MaxDepth & " nested levels" else: "unexpected end of the file"
+proc piece(text: StringView; i: int): string =
+  result = ""
+  for k in i ..< min(i + 30, text.len): result.add text[k]
+  result = shown(result, 24)
 
-proc noteProc(p: Program; r: var Reader; text: StringView; start: int; isExported: var bool): string =
-  ## Enters the proc whose `(proc` was just read into the table, and goes on behind it.
+proc noteProc(p: Program; r: var Reader; module, start: int; isExported: bool): string =
+  ## Enters the proc whose text begins at `start` into the table, unless it is needed at once.
   splitSymbols r, false
+  jumpTo r, start
   var name = default(ExpandedToken)
   next r, name
-  if name.tk != SymbolDef: return "a proc without a name"
+  next r, name
+  if name.tk != SymbolDef or endsInDot(name.data):
+    return located(p, module, start, "a proc has a name like `:f.0.` as its first part")
   let s = symId(p.pool, decodeStr(r, name))
-  if hasDecl(p, s): return "declared twice: " & p.pool.symString(s)
-  let stop = endOfTree(text, offset(r), isExported)
-  if stop < 0 or stop >= text.len: return treeProblem(stop)
-  jumpTo r, stop
-  if not isExported: p.lazy[s] = LazyProc(module: int32(p.readers.len), offset: int32(start))
+  if hasDecl(p, s): return located(p, module, start, "declared twice: " & shown(p.pool.symString(s)))
+  if not isExported: p.lazy[s] = LazyProc(module: int32(module), offset: int32(start))
   result = ""
 
-proc parseDecls(p: Program; r: var Reader; text: StringView; root: NifLineInfo; b: var TokenBuf): string =
-  ## Reads the children of the module node. `b` gets those that are needed at once: all but the procs, and the exported
-  ## procs, because their pragmas are.
+proc parseDecls(p: Program; r: var Reader; module: int; root: NifLineInfo; b: var TokenBuf; stop: var int): string =
+  ## Reads the children of the module node, the first one begins at `stop`. `b` gets those that are needed at once:
+  ## all but the procs, and the exported procs, because their pragmas are. `stop` is the place behind the module then.
   result = ""
-  var t = default(ExpandedToken)
+  let text = p.texts[module]
+  var i = stop
   while result.len == 0:
-    let start = offset(r)
-    next r, t
-    if t.tk == ParRi: return
-    if t.tk == EofToken: return "unexpected end of the file"
-    var isNeeded = true
-    if t.tk == ParLe and t.data == "proc": result = noteProc(p, r, text, start, isNeeded)
-    elif t.tk == ParLe:
-      var isExported = false
-      let stop = endOfTree(text, offset(r), isExported)
-      if stop < 0: result = treeProblem(stop)
-    if isNeeded and result.len == 0:
-      jumpTo r, start
+    while i < text.len and text[i] in {' ', '\n', '\t', '\r'}: inc i
+    if i >= text.len: return located(p, module, i, "unexpected end of the file, the `)` of the module is missing")
+    if text[i] == ')':
+      stop = i + 1
+      return
+    if text[i] == '.' and i + 1 < text.len and text[i+1] in {' ', '\n', '\t', '\r', '(', ')'}:
+      inc i
+      continue
+    if text[i] != '(':
+      return located(p, module, i, "a declaration is expected here, not " & piece(text, i))
+    var isExported = false
+    var at = 0
+    let after = endOfTree(text, i + 1, isExported, at)
+    if after < 0:
+      let bad = treeProblem(after, at)
+      return located(p, module, bad.at, bad.what)
+    let isProc = isTag(text, i, "proc")
+    if isProc: result = noteProc(p, r, module, i, isExported)
+    if result.len == 0 and (isExported or not isProc):
+      let bad = tokenProblem(r, i, root, p.pool.filenames.len, p.tags)
+      if bad.what.len > 0: return located(p, module, bad.at, bad.what)
+      let first = b.len
+      let knownTags = p.tags.tags.len
       parse r, b, root
+      if offset(r) != after: return located(p, module, i, "a quote or a `#` in this declaration has no partner")
+      result = shapeProblem(p, b, first, knownTags, r, module, i)
+    i = after
 
 proc loadModule(p: Program; file: string): string =
   if isBifFile(file): return "binary NIF is not supported: " & file
+  let head = headProblem(file)
+  if head.len > 0: return file & ": " & head
   var r = nifreader.open(file)
   let text = fileText(r)
-  if text.len == 0: return "not a NIF file: " & file
-  skipDirectives r
+  if text.len == 0: return file & ": not a NIF file"
+  if text.len >= int(high(int32)): return file & ": the file has more than 2 GB"
+  let module = p.names.len
+  p.names.add file
+  p.texts.add text
+  let start = afterDirectives(text)
+  if not isTag(text, start, "stmts"):
+    return located(p, module, start, "the module is expected here, `(stmts` and its declarations")
+  var stop = tagPositionEnd(text, start)
+  if stop < 0: return located(p, module, start, treeProblem(stop, start).what)
+  jumpTo r, start
   let root = peekRootInfo(r, p.pool)
   var t = default(ExpandedToken)
   next r, t
-  if t.tk != ParLe or t.data != "stmts": return "expected (stmts at the start of " & file
+  if t.tk != ParLe or t.data != "stmts" or offset(r) < stop:
+    return located(p, module, start, "the module is expected here, `(stmts` and its declarations")
+  stop = offset(r)
   var b = createTokenBuf(1024, p.pool, p.tags)
   b.openTag p.tags.registerTag("stmts")
   if root.isValid: b.appendLineInfo root
-  result = parseDecls(p, r, text, root, b)
+  result = parseDecls(p, r, module, root, b, stop)
+  if result.len == 0:
+    let rest = restProblem(text, stop)
+    if rest.what.len > 0: result = located(p, module, rest.at, rest.what)
   if result.len == 0:
     b.closeTag()
     p.readers.add ensureMove(r)
     p.roots.add root
-    result = registerToplevel(p, addChunk(p, ensureMove(b)))
-  if result.len > 0: result = file & ": " & result
+    result = registerToplevel(p, addChunk(p, ensureMove(b)), module)
+    if result.len > 0: result = file & ": " & result
 
 proc parseSource*(p: Program; file: string): Cursor =
   ## The tree of a checked module, a file `*.s.nif`. A nil cursor if it cannot be read.
+  if headProblem(file).startsWith("not a NIF file"): return default(Cursor)
   var r = nifreader.open(file)
   let text = fileText(r)
   skipDirectives r
   let start = offset(r)
+  var i = start
+  while i < text.len and text[i] in {' ', '\n', '\t', '\r'}: inc i
   var isExported = false
-  var t = default(ExpandedToken)
-  next r, t
-  if text.len == 0 or t.tk != ParLe or endOfTree(text, offset(r), isExported) < 0: return default(Cursor)
-  jumpTo r, start
+  var at = 0
+  if i >= text.len or text[i] != '(' or endOfTree(text, i + 1, isExported, at) < 0: return default(Cursor)
+  if tokenProblem(r, start, default(NifLineInfo), p.pool.filenames.len, p.tags).what.len > 0: return default(Cursor)
   var b = createTokenBuf(1024, p.pool, p.tags)
   parse r, b, default(NifLineInfo)
   result = addChunk(p, ensureMove(b))
@@ -527,7 +634,7 @@ proc infoBefore(b: TokenBuf; c: Cursor): NifLineInfo =
 proc fileName*(p: Program; f: FileId): string =
   let i = int(f)
   while p.files.len <= i: p.files.add ""
-  if p.files[i].len == 0: p.files[i] = realFile(p.pool.filenames[f])
+  if p.files[i].len == 0: p.files[i] = ownFile(realFile(p.pool.filenames[f]))
   result = p.files[i]
 
 proc hasFile*(p: Program; ending: string): bool =

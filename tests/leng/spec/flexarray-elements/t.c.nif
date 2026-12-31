@@ -1,0 +1,18 @@
+(.nif27)
+(stmts@,1,t.nim
+ (type :F.0. . (object . (fld :n.0 . (i 32)) (fld :data.0 . (flexarray (i 32)))))
+ (proc :malloc.0. (params (param :n.0 . (u 64))) (ptr (void)) (pragmas (importc "malloc") (header "<stdlib.h>")) .)
+ (proc :free.0. (params (param :p.0 . (ptr (void)))) (void) (pragmas (importc "free") (header "<stdlib.h>")) .)
+ (proc@,1 :main.0. (params) (i 32) (pragmas (exportc "main"))
+  (stmts
+   (var :p.0 . (ptr F.0.) (cast (ptr F.0.) (call malloc.0. 24u)))
+   (asgn (dot (deref p.0) n.0 0) 5)
+   (var :i.0 . (i 32) 0)
+   (while (lt i.0 5) (stmts (asgn (pat (dot (deref p.0) data.0 0) i.0) (mul (i 32) i.0 i.0)) (asgn i.0 (add (i 32) i.0 1))))
+   (if@,1 (elif (not (eq (pat (dot (deref p.0) data.0 0) 4) 16)) (stmts (ret 11))))
+   (if@,2 (elif (not (eq (pat (dot (deref p.0) data.0 0) 0) 0)) (stmts (ret 12))))
+   (if@,3 (elif (not (eq (dot (deref p.0) n.0 0) 5)) (stmts (ret 13))))
+   (if@,4 (elif (not (eq (sub (u 64) (cast (u 64) (addr (pat (dot (deref p.0) data.0 0) 2))) (cast (u 64) p.0)) 12u)) (stmts (ret 14))))
+   (call free.0. (cast (ptr (void)) p.0))
+   (var :zz.0 . (i 32) 0)
+   (ret@,5 (div (i 32) 1 zz.0)))))

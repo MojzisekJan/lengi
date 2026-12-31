@@ -3,4 +3,4 @@ lengi: error: use-after-free: 8-byte read of released variable (made by the comp
   called from tests/bad/uaf_scope_ended.nim(12, 1) in the top level of uaf_scope_ended.nim
   allocated at tests/bad/uaf_scope_ended.nim(7, 9)
   freed at tests/bad/uaf_scope_ended.nim(6, 7)
-  help: a raw pointer does not keep its target alive. A seq or string may move to a new block when it grows, so take the address again after that, or keep an index.
+  help: a variable exists until its block or proc ends, and pointers to it do not change that. Return or store the value itself, or declare the variable where it lives as long as the pointer is used.

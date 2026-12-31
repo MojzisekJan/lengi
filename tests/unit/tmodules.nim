@@ -178,7 +178,7 @@ proc checkErrors(dir: string) {.raises.} =
   writeFile(dir & "/modb.c.nif", "(.nif27)\n(stmts (call foo.c))\n")
   check loadProgram(newProgram(), dir) != "", "a statement at module level must be an error"
   writeFile(dir & "/modb.c.nif", ModuleB & ModuleB)
-  check loadProgram(newProgram(), dir).endsWith("in " & dir), "what follows the module is ignored"
+  check loadProgram(newProgram(), dir).contains("behind the end of the module"), "text behind the module is an error"
   let start = "(.nif27)\n(stmts\n (proc :f.0. . (i 64) . (stmts (ret 1)))\n"
   writeFile(dir & "/modb.c.nif", start & " (proc :f.0. . (i 64) . (stmts (ret 2))))\n")
   check loadProgram(newProgram(), dir).contains("declared twice"), "two procs with the same name must be an error"

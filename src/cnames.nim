@@ -36,6 +36,7 @@ type
     FnErrno = "__errno_location",
     FnExitNow = "_exit", FnExit = "exit", FnAtexit = "atexit", FnAbort = "abort",
     FnWide = "lengi_wide",      # see wide.nim
+    FnVaArg = "lengi_va_arg",    # see `nextArgument` in ctoleng.nim
     FnGetuid = "getuid", FnGeteuid = "geteuid", FnGetgid = "getgid", FnGetegid = "getegid",
     FnGetpid = "getpid", FnGetppid = "getppid", FnSysconf = "sysconf", FnAffinity = "sched_getaffinity",
     FnSyscall = "syscall", FnMiCollect = "mi_collect",

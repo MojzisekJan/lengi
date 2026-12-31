@@ -1,0 +1,3 @@
+lengi: error: bad-call: %d in the format reads an integer of 4 bytes, but argument 3 of the call is a double
+  at tests/bad/printf_double_as_int.nim(6, 9) in the top level of printf_double_as_int.nim
+  help: C does not convert a variable argument to the type that the function reads. Correct the format or the type in va_arg, or cast the argument. A constant needs its suffix, 0L for a long.

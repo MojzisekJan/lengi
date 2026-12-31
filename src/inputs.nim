@@ -88,9 +88,9 @@ proc isPrivate*(id: int32): bool =
   ## The C function gives the same result in every run and nobody else notices the call, so it can come before the
   ## `fork`.
   let f = CFn(id)
-  result = f in {FnMemcpy, FnMemmove, FnMemset, FnMemcmp, FnMemchr, FnStrlen, FnSprintf, FnSnprintf, FnErrno, FnSysconf,
-                 FnAffinity, FnClockGettime, FnMiCollect, FnMiOption, FnMiStatsMerge, FnMiStatsGet, FnTime, FnClock,
-                 FnAtexit} or
+  result = f in {FnMemcpy, FnMemmove, FnMemset, FnMemcmp, FnMemchr, FnStrlen, FnSprintf, FnSnprintf, FnErrno,
+                 FnVaArg, FnSysconf, FnAffinity, FnClockGettime, FnMiCollect, FnMiOption, FnMiStatsMerge,
+                 FnMiStatsGet, FnTime, FnClock, FnAtexit} or
     isStringCall(id) or (f >= FnPopcount and f <= FnMiSize) or (f >= FnPthreadCreate and f <= FnNanosleep) or f >= FnSin
 
 proc prepareBatch*(b: Batch; asFile, traced: bool): bool =

@@ -1,0 +1,15 @@
+(.nif27)
+(stmts@,1,t.nim
+ (type :A.0. . (array (i 32) 4))
+ (proc@,1 :main.0. (params) (i 32) (pragmas (exportc "main"))
+  (stmts
+   (var :x.0 . (i 32) 0)
+   (var :p.0 . (ptr (i 32)) (addr x.0))
+   (keepovf (add (i 32) 2 3) (deref p.0))
+   (if@,1 (elif (not (eq x.0 5)) (stmts (ret 11))))
+   (var :a.0 . A.0. (aconstr A.0. 0 0 0 0))
+   (keepovf (sub (i 32) 2 3) (at a.0 2))
+   (if@,2 (elif (not (not (ovf))) (stmts (ret 12))))
+   (if@,3 (elif (not (eq (at a.0 2) -1)) (stmts (ret 13))))
+   (var :zz.0 . (i 32) 0)
+   (ret@,4 (div (i 32) 1 zz.0)))))

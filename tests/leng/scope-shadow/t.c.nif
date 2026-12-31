@@ -1,0 +1,3 @@
+(.nif27)
+(stmts@,1,t.nim
+ (proc@,1 :main.0. (params) (i 32) (pragmas (exportc "main")) (stmts (var :x.0 . (i 32) 1) (scope (stmts (var :x.0 . (i 32) 2) (asgn x.0 3))) (if (elif (neq x.0 1) (stmts (ret 7)))) (ret 0))))

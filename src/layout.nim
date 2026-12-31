@@ -6,7 +6,7 @@
 ## that, called by `expressions.nim` and `lower.nim`.
 
 import std / [tables, strutils]
-import platform, modules, cheaders
+import platform, modules, cheaders, textcheck
 
 type
   TypeClass* = enum
@@ -47,6 +47,7 @@ type
     objects: Table[int, ObjLayout]   ## by `toUniqueId` of the body
     pointers: Table[int, Cursor]     ## `(ptr T)` by `toUniqueId` of T
     keepAlive: seq[Cursor]           ## a key must not be freed, its address would be used again
+    typeDepth: int                   ## of the open calls of `typeOf`
 
 proc parseType(p: Program; s: string): Cursor =
   var b = parseFromBuffer(s, "lengi", 8, p.pool, p.tags)
@@ -138,7 +139,9 @@ proc finish*(p: Placer): int = roundUp(p.bits, p.align * 8) div 8
 
 proc pragmaNumber(pragmas: Cursor; kind: LengPragma): int =
   let p = findPragma(pragmas, kind)
-  if cursorIsNil(p): 0 else: int(intVal(sub(p)))
+  if cursorIsNil(p): return 0
+  let n = sub(p)
+  result = if not n.hasMore: 0 elif n.kind == IntLit: int(intVal(n)) elif n.kind == UIntLit: int(uintVal(n)) else: 0
 
 proc declAlign*(l: var Layout; pragmas, typ: Cursor): int =
   ## The alignment of a variable or constant with these pragmas.
@@ -424,7 +427,10 @@ proc namedInfo(l: var Layout; name: Cursor): TypeInfo =
   if decl.body.kind == Symbol: typeInfo(l, decl.body)
   else: bodyInfo(l, decl.body, decl.pragmas)
 
-const NotAsked = -2      ## `size` of a type that is not in the table yet
+const
+  NotAsked = -2      ## `size` of a type that is not in the table yet
+  Asking = -3        ## and of one whose parts are looked at
+  MaxTypeDepth = 4000    ## more than a declaration has levels
 
 proc notAsked(): TypeInfo = TypeInfo(class: UnknownT, size: NotAsked, align: 1, typ: default(Cursor))
 
@@ -433,7 +439,12 @@ proc typeInfo*(l: var Layout; typ: Cursor): TypeInfo =
   if typ.kind == Symbol or typ.kind == SymbolDef:
     let s = symId(typ, l.prog.pool)
     result = l.named.getOrDefault(s, notAsked())
+    if result.size == Asking:
+      let at = posOf(l.prog, findDecl(l.prog, s))
+      inputError (if at.file.len > 0: at.file & "(" & $at.line & ", " & $at.col & "): " else: "") & "the type " &
+        shown(symName(l.prog, s)) & " contains itself, it can only contain a pointer to itself"
     if result.size != NotAsked: return
+    l.named[s] = TypeInfo(class: UnknownT, size: Asking, align: 1, typ: default(Cursor))
     result = namedInfo(l, typ)
     l.named[s] = result
   else:
@@ -713,13 +724,17 @@ proc nodeType(l: var Layout; e: Cursor; env: LocalTypes): Cursor =
 
 proc typeOf*(l: var Layout; expr: Cursor; env: LocalTypes): Cursor =
   ## The static type of an expression, names not followed. The declaration itself for a proc.
-  ## A nil cursor when it has none or refers to something that is not declared.
-  case expr.kind
-  of Symbol: symbolType(l, symId(expr, l.prog.pool), env)
-  of IntLit: l.base.intType
-  of UIntLit: l.base.uintType
-  of FloatLit: l.base.floatType
-  of CharLit: l.base.charType
-  of StrLit: l.base.cstringType
-  of TagLit: nodeType(l, expr, env)
-  else: default(Cursor)
+  ## A nil cursor when it has none or refers to something that is not declared, or to itself: a variable without a type
+  ## has that of its value, and the value can name the variable.
+  if l.typeDepth > MaxTypeDepth: return default(Cursor)
+  inc l.typeDepth
+  result = case expr.kind
+    of Symbol: symbolType(l, symId(expr, l.prog.pool), env)
+    of IntLit: l.base.intType
+    of UIntLit: l.base.uintType
+    of FloatLit: l.base.floatType
+    of CharLit: l.base.charType
+    of StrLit: l.base.cstringType
+    of TagLit: nodeType(l, expr, env)
+    else: default(Cursor)
+  dec l.typeDepth

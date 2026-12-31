@@ -1,0 +1,1 @@
+lengi: PROGRAM/t.c.nif(3, 46): `(type ...)` has a part too many, `99`. Its form is `(type :NAME PRAGMAS|. TYPE)`

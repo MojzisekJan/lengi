@@ -4,4 +4,4 @@ lengi: error: use-after-free: 4-byte read of released heap block of 16 bytes
   allocated at tests/bad/c/own_c_free.c(4, 20)
   freed at tests/bad/c/own_c_free.c(7, 3)
   see its history with --track:4
-  help: a raw pointer does not keep its target alive. A seq or string may move to a new block when it grows, so take the address again after that, or keep an index.
+  help: a pointer does not keep its target alive. realloc may move a block, so use only the pointer that it returned, also in place of copies of the old one.

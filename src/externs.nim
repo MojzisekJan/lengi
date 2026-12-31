@@ -3,7 +3,7 @@
 ## Pointers are simulated, so buffers are copied into host memory for the call and back.
 
 import std / [strutils, tables, syncio]
-import platform, values, memory, mapped, code, cnames, messages, transfer, cmath, arithmetic, printf, faults, wide
+import platform, arglists, values, memory, mapped, code, cnames, messages, transfer, cmath, arithmetic, printf, faults, wide
 
 type
   FileId = object
@@ -1139,6 +1139,7 @@ proc callExtern*(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Sca
   of FnGetrandom: result = randomBytes(m, h, a, dest)
   of FnGetentropy: result = entropy(m, h, a, dest)
   of FnWide: result = wideCall(m, a, dest)
+  of FnVaArg: result = checkNext(m.args, m.mem, toPointer(a[0]), ArgKind(int32Of(a[1])))
   of FnWrite, FnRead, FnClose, FnLseek, FnPread, FnPwrite, FnIsatty, FnFstat, FnFtruncate, FnFsync,
      FnGetdents, FnFallocate, FnDup, FnDup2, FnFileChmod, FnFlock, FnIoctl, FnReadv, FnWritev:
     result = fileCall(m, h, f, a, dest)

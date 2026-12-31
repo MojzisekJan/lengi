@@ -1,0 +1,1 @@
+lengi: PROGRAM/t.c.nif(3, 91): `(var ...)` has a part too many, `99`. Its form is `(var :NAME PRAGMAS|. TYPE|. EXPR|.)`

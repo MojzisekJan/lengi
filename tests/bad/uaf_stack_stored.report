@@ -4,4 +4,4 @@ lengi: error: use-after-free: 8-byte write of released variable local of 8 bytes
   called from tests/bad/uaf_stack_stored.nim(18, 1) in the top level of uaf_stack_stored.nim
   allocated at tests/bad/uaf_stack_stored.nim(8, 7)
   freed at tests/bad/uaf_stack_stored.nim(7, 1)
-  help: a raw pointer does not keep its target alive. A seq or string may move to a new block when it grows, so take the address again after that, or keep an index.
+  help: a variable exists until its block or proc ends, and pointers to it do not change that. Return or store the value itself, or declare the variable where it lives as long as the pointer is used.

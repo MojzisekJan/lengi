@@ -55,7 +55,7 @@ proc withoutNumbers(line: string): string =
 
 proc comparable(line: string): string =
   ## Without the time and the branches in `found after 18 runs in 0.0 s, 126 branches`, where the library counts too.
-  result = withoutLibraryLines(line.replace(getEnv("PWD", "") & "/" & Work & "/", "").replace(compilerOption, ""))
+  result = withoutLibraryLines(line.replace(compilerOption, ""))
   let at = result.find(" in ")
   if result.startsWith("lengi: found after ") and at > 0: result = result.substr(0, at - 1)
   # `first_char-f91044bc.input`: the eight digits come from the paths of the files with the error, also of the library.

@@ -1,0 +1,15 @@
+(.nif27)
+(stmts@,1,t.nim
+ (proc :risky.0. (params (param :x.0 . (i 32))) (i 32) (pragmas (errs)) (stmts (if (elif (lt x.0 0) (stmts (asgn (errv) (true)) (ret -1)))) (ret (add (i 32) x.0 1))))
+ (proc :fail.0. (params) (void) (pragmas (errs)) (stmts (asgn (errv) (true))))
+ (proc :fine.0. (params) (void) (pragmas (errs)) (stmts))
+ (proc@,1 :main.0. (params) (i 32) (pragmas (exportc "main"))
+  (stmts
+   (onerr . risky.0. -1)
+   (if@,1 (elif (not (errv)) (stmts (ret 11))))
+   (asgn (errv) (false))
+   (var :a.0 . (i 32) (onerr . risky.0. 1))
+   (if@,2 (elif (not (eq a.0 2)) (stmts (ret 12))))
+   (if@,3 (elif (not (not (errv))) (stmts (ret 13))))
+   (var :zz.0 . (i 32) 0)
+   (ret@,4 (div (i 32) 1 zz.0)))))

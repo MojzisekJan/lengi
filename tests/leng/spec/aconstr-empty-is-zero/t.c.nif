@@ -1,0 +1,16 @@
+(.nif27)
+(stmts@,1,t.nim
+ (type :O.0. . (object . (fld :a.0 . (i 8)) (fld :b.0 . (i 64)) (fld :c.0 . (f 64))))
+ (type :A.0. . (array (i 32) 4))
+ (type :Big.0. . (array (i 64) 5000))
+ (proc@,1 :main.0. (params) (i 32) (pragmas (exportc "main"))
+  (stmts
+   (var :a.0 . A.0. (aconstr A.0. 5 6 7 8))
+   (asgn a.0 (aconstr A.0.))
+   (if@,1 (elif (not (eq (at a.0 0) 0)) (stmts (ret 11))))
+   (if@,2 (elif (not (eq (at a.0 3) 0)) (stmts (ret 12))))
+   (var :b.0 . Big.0. (aconstr Big.0.))
+   (if@,3 (elif (not (eq (at b.0 0) 0)) (stmts (ret 13))))
+   (if@,4 (elif (not (eq (at b.0 4999) 0)) (stmts (ret 14))))
+   (var :zz.0 . (i 32) 0)
+   (ret@,5 (div (i 32) 1 zz.0)))))

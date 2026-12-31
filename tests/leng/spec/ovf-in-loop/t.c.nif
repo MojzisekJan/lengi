@@ -1,0 +1,11 @@
+(.nif27)
+(stmts@,1,t.nim
+ (proc@,1 :main.0. (params) (i 32) (pragmas (exportc "main"))
+  (stmts
+   (var :x.0 . (i 8) 1)
+   (var :n.0 . (i 32) 0)
+   (loop (stmts (keepovf (mul (i 8) x.0 2) x.0) (var :o.0 . (bool) (ovf)) (ite o.0 (stmts (jmp out.0)) .) (asgn n.0 (add (i 32) n.0 1)) (continue .)))
+   (lab :out.0)
+   (if@,1 (elif (not (eq n.0 6)) (stmts (ret 11))))
+   (var :zz.0 . (i 32) 0)
+   (ret@,2 (div (i 32) 1 zz.0)))))

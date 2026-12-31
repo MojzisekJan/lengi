@@ -1,0 +1,5 @@
+lengi: error: unsupported: emit with C code that cannot be read: the unknown name result_0, which is a variable of the proc in the C code of the compiler. Put the variable itself into the emit: {.emit: [x, " = 1;"].}
+  at tests/bad/unsupported_emit_c_name.nim(6, 12) in an emit
+  called from tests/bad/unsupported_emit_c_name.nim(6, 11) in bump
+  called from tests/bad/unsupported_emit_c_name.nim(8, 6) in the top level of unsupported_emit_c_name.nim
+  help: this is a limit of lengi and says nothing about your program. Other code for lengi can be chosen with `when defined(lengi)`. See the limits in doc/guide.md.

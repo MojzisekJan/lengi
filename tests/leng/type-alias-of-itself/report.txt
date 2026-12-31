@@ -1,0 +1,1 @@
+lengi: t.nim(1, 1): the type A contains itself, it can only contain a pointer to itself

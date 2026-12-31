@@ -1,0 +1,10 @@
+(.nif27)
+(stmts@,1,t.nim
+ (type :E.0. . (enum (u 8) (efld :a.0. 0) (efld :b.0. 1)))
+ (proc :next.0. (params (param :e.0 . E.0.)) E.0. . (stmts (if (elif (eq e.0 a.0.) (stmts (ret b.0.)))) (ret a.0.)))
+ (proc@,1 :main.0. (params) (i 32) (pragmas (exportc "main"))
+  (stmts
+   (if@,1 (elif (not (eq (call next.0. a.0.) b.0.)) (stmts (ret 11))))
+   (if@,2 (elif (not (eq (call next.0. b.0.) a.0.)) (stmts (ret 12))))
+   (var :zz.0 . (i 32) 0)
+   (ret@,3 (div (i 32) 1 zz.0)))))

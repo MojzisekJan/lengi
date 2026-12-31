@@ -1,0 +1,12 @@
+(.nif27)
+(stmts@,1,t.nim
+ (proc :switch.0. (params) (i 32) . (stmts (ret 9)))
+ (proc@,1 :main.0. (params) (i 32) (pragmas (exportc "main"))
+  (stmts
+   (var :int.0 . (i 32) 1)
+   (var :while.0 . (i 32) 2)
+   (var :return.0 . (i 32) 3)
+   (if@,1 (elif (not (eq (add (i 32) int.0 (add (i 32) while.0 return.0)) 6)) (stmts (ret 11))))
+   (if@,2 (elif (not (eq (call switch.0.) 9)) (stmts (ret 12))))
+   (var :zz.0 . (i 32) 0)
+   (ret@,3 (div (i 32) 1 zz.0)))))

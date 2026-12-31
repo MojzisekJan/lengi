@@ -1,0 +1,10 @@
+(.nif27)
+(stmts@,1,t.nim
+ (type :O.0. . (object . (fld :a.0 . (i 8)) (fld :b.0 . (i 64))))
+ (proc@,1 :main.0. (params) (i 32) (pragmas (exportc "main"))
+  (stmts
+   (var :o.0 . O.0. (oconstr O.0. (kv a.0 7) (kv b.0 0)))
+   (var :p.0 . (aptr (u 8)) (cast (aptr (u 8)) (addr o.0)))
+   (if@,1 (elif (not (eq (pat p.0 0) 7u)) (stmts (ret 11))))
+   (var :zz.0 . (i 32) 0)
+   (ret@,2 (div (i 32) 1 zz.0)))))

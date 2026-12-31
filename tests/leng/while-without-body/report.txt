@@ -1,0 +1,1 @@
+lengi: PROGRAM/t.c.nif(3, 92): `(while ...)` has too few parts, its form is `(while CONDITION STMTS|.)`

@@ -2,7 +2,7 @@
 ## file after `fclose` and a file that is never closed. The buffer and the position are in the C library of the host.
 
 import std / tables
-import platform, values, memory, code, cnames, messages, transfer, printf, externs, folders, macos, cstrings, times, hostinfo
+import platform, arglists, values, memory, code, cnames, messages, transfer, printf, externs, folders, macos, cstrings, times, hostinfo
 
 {.feature: "assumeSync".}      # lengi has one thread
 
@@ -231,6 +231,7 @@ proc callWithList(m: Machine; h: var Host; f: CFn; a: Regs; n: int; dest: var Sc
     result = loadScalar(m.mem, first + 8 * i, 8, 8, v)
     if result.failed: return
     all.add v
+  passesList m.args, m.mem, first, n - 1
   let plainId = externId(($f).substr(1))
   result = callC(m, h, plainId, cast[Regs](addr all[0]), all.len, dest)
 

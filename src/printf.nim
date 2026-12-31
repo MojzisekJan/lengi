@@ -1,7 +1,7 @@
 ## The format strings of `printf`. The C library of the host formats each value, lengi checks the arguments.
 
 import std / strutils
-import values, code, transfer
+import values, code, transfer, arglists
 
 type
   Spec = object
@@ -25,22 +25,27 @@ proc formatInt(buf: pointer; size: int; format: cstring; v: int64): int32 {.impo
 proc formatFloat(buf: pointer; size: int; format: cstring; v: float): int32 {.
   importc: "snprintf", header: "<stdio.h>".}
 
-proc take(a: var Arguments; dest: var Scalar): Failure =
+proc take(m: Machine; a: var Arguments; dest: var Scalar; wanted: ArgKind; f: Buffer; start, last: int): Failure =
+  ## The next argument, for the part of the format from `start` to `last`.
   if a.next >= a.count: return failure(BadCall, "the format string needs more arguments than the call has")
+  if not fitsPassed(m.args, a.next, wanted):
+    var part = ""
+    for i in start .. last: part.add char(f[i])
+    return wrongPassed(m.args, a.next, wanted, part)
   dest = a.regs[a.next]
   inc a.next
   result = ok()
 
 const Largest = 1_000_000   ## width or precision, larger ones are not supported
 
-proc number(f: Buffer; i: var int; a: var Arguments; dest: var int): Failure =
+proc number(m: Machine; f: Buffer; i: var int; a: var Arguments; dest: var int): Failure =
   ## A width or precision: digits or `*`.
   result = ok()
   dest = 0
   if i < f.len and f[i] == uint8('*'):
     inc i
     var s = unset()
-    result = take(a, s)
+    result = take(m, a, s, IntArg, f, i - 1, i - 1)
     dest = int(int32Of(s))
   else:
     while i < f.len and f[i] >= uint8('0') and f[i] <= uint8('9'):
@@ -49,21 +54,21 @@ proc number(f: Buffer; i: var int; a: var Arguments; dest: var int): Failure =
   if not result.failed and abs(dest) > Largest:
     result = failure(Unsupported, "a format string with a width or precision above " & $Largest)
 
-proc parse(f: Buffer; i: var int; a: var Arguments; spec: var Spec): Failure =
+proc parse(m: Machine; f: Buffer; i: var int; a: var Arguments; spec: var Spec): Failure =
   ## `i` is behind the `%`.
   result = ok()
   spec = Spec(flags: "", width: 0, precision: -1, bits: 32, letter: '\0')
   while i < f.len and char(f[i]) in {'-', '+', ' ', '#', '0', '\''}:
     spec.flags.add char(f[i])
     inc i
-  result = number(f, i, a, spec.width)
+  result = number(m, f, i, a, spec.width)
   if result.failed: return
   if spec.width < 0:
     spec.flags.add '-'
     spec.width = -spec.width
   if i < f.len and f[i] == uint8('.'):
     inc i
-    result = number(f, i, a, spec.precision)
+    result = number(m, f, i, a, spec.precision)
     if result.failed: return
   while i < f.len and char(f[i]) in {'h', 'l', 'j', 'z', 't', 'q'}:
     if f[i] == uint8('h'): spec.bits = spec.bits div 2
@@ -113,6 +118,13 @@ proc isWide(spec: Spec): bool {.inline.} =
   ## `%ls` and `%lc`
   spec.bits == 64 and spec.letter in {'s', 'c'}
 
+proc wantedKind(spec: Spec): ArgKind =
+  case spec.letter
+  of 'a', 'A', 'e', 'E', 'f', 'F', 'g', 'G': FloatArg
+  of 'p', 's': PointerArg
+  of 'c': IntArg         # `%lc` too
+  else: (if spec.bits == 64: LongArg else: IntArg)
+
 proc wideChar(s: Scalar; dest: var uint32): Failure =
   ## Without `setlocale`, which lengi does not know, the C library writes only these characters.
   dest = uint32(s.bits and 0xffffffff'u64)
@@ -145,6 +157,7 @@ proc format*(m: Machine; format: Pointer; a: Regs; first, count: int; dest: var 
   var args = Arguments(regs: a, next: first, count: count)
   var i = 0
   while i < f.len:
+    let start = i
     let c = f[i]
     inc i
     if c != uint8('%'): dest.add c
@@ -153,12 +166,12 @@ proc format*(m: Machine; format: Pointer; a: Regs; first, count: int; dest: var 
       inc i
     else:
       var spec = Spec(flags: "", width: 0, precision: -1, bits: 32, letter: '\0')
-      result = parse(f, i, args, spec)
+      result = parse(m, f, i, args, spec)
       if result.failed: return
       if spec.letter notin {'d', 'i', 'u', 'x', 'X', 'o', 'c', 'p', 's', 'a', 'A', 'e', 'E', 'f', 'F', 'g', 'G'}:
         return failure(Unsupported, "a format string with %" & spec.letter)
       var s = unset()
-      result = take(args, s)
+      result = take(m, args, s, wantedKind(spec), f, start, i - 1)
       if result.failed: return
       if spec.letter == 's':
         var text: Buffer = @[]

@@ -1,0 +1,5 @@
+lengi: error: bad-call: %f in the format reads a double, but argument 3 of the call is an integer of 4 bytes
+  at tests/bad/c/own_c_vprintf.c(6, 3) in log_line
+  called from tests/bad/own_c_vprintf.nim(6, 1) in the top level of own_c_vprintf.nim
+  the call with this argument was at tests/bad/own_c_vprintf.nim(6, 1)
+  help: C does not convert a variable argument to the type that the function reads. Correct the format or the type in va_arg, or cast the argument. A constant needs its suffix, 0L for a long.

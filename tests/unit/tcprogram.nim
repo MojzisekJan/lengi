@@ -26,7 +26,7 @@ proc lengi(args: string; lines = 100; before = ""): string =
   try:
     for line in splitLines(readFile(Out)):
       if left == 0 or line.len == 0: break
-      result.add line.replace(getEnv("PWD", "") & "/", "") & "\n"
+      result.add line & "\n"
       dec left
   except: result.add "no output"
 
@@ -448,6 +448,71 @@ const WrongCalls = [
   ("e", "bad-call: the alignment 3 is no power of two"),
   ("f", "bad-call: fclose of a pointer that is no open FILE")]
 for w in WrongCalls: check "a wrong call, " & w[0], lengi(Folder & "/c/wrongcalls.c " & w[0], 1), "101\nlengi: error: " & w[1] & "\n"
+const WrongKinds = [
+  ("a", "%d in the format reads an integer of 4 bytes, but argument 2 of the call is a double"),
+  ("b", "%f in the format reads a double, but argument 3 of the call is an integer of 4 bytes"),
+  ("c", "%ld in the format reads an integer of 8 bytes, but argument 2 of the call is an integer of 4 bytes"),
+  ("d", "%s in the format reads a pointer, but argument 2 of the call is an integer of 4 bytes"),
+  ("e", "%p in the format reads a pointer, but argument 2 of the call is an integer of 4 bytes"),
+  ("f", "%f in the format reads a double, but argument 2 of the call is an integer of 8 bytes"),
+  ("g", "%.1f in the format reads a double, but argument 2 of the call is a pointer"),
+  ("h", "%s in the format reads a pointer, but argument 2 of the call is a double"),
+  ("i", "* in the format reads an integer of 4 bytes, but argument 2 of the call is a double"),
+  ("j", "%zu in the format reads an integer of 8 bytes, but argument 2 of the call is an integer of 4 bytes"),
+  ("k", "%-5.2llx in the format reads an integer of 8 bytes, but argument 2 of the call is an integer of 4 bytes"),
+  ("l", "%d in the format reads an integer of 4 bytes, but argument 2 of the call is a struct"),
+  ("m", "%d in the format reads an integer of 4 bytes, but argument 3 of the call is a double"),
+  ("n", "%d in the format reads an integer of 4 bytes, but argument 4 of the call is a double"),
+  ("o", "%ld in the format reads an integer of 8 bytes, but argument 4 of the call is an integer of 4 bytes"),
+  ("p", "%f in the format reads a double, but argument 3 of the call is an integer of 4 bytes"),
+  ("q", "%d in the format reads an integer of 4 bytes, but argument 2 of the call is a double"),
+  ("r", "%d in the format reads an integer of 4 bytes, but argument 3 of the call is a double"),
+  ("s", "%s in the format reads a pointer, but argument 6 of the call is an integer of 4 bytes"),
+  ("t", "%ld in the format reads an integer of 8 bytes, but argument 5 of the call is an integer of 4 bytes"),
+  ("A", "va_arg reads an integer of 4 bytes, but argument 3 of the call is a double"),
+  ("B", "va_arg reads a double, but argument 2 of the call is an integer of 4 bytes"),
+  ("C", "va_arg reads an integer of 8 bytes, but argument 3 of the call is an integer of 4 bytes"),
+  ("D", "va_arg reads a pointer, but argument 2 of the call is an integer of 4 bytes"),
+  ("E", "va_arg reads an integer of 8 bytes, but argument 2 of the call is an integer of 4 bytes"),
+  ("F", "va_arg reads a double, but argument 2 of the call is a pointer"),
+  ("G", "va_arg reads a pointer, but argument 2 of the call is a double"),
+  ("L", "va_arg reads a struct, but argument 2 of the call is an integer of 4 bytes"),
+  ("M", "va_arg reads an integer of 8 bytes, but argument 2 of the call is a struct"),
+  ("N", "va_arg reads a struct, but argument 2 of the call is a pointer"),
+  ("O", "va_arg reads an integer of 8 bytes, but argument 3 of the call is an integer of 4 bytes"),
+  ("P", "va_arg reads an integer of 8 bytes, but argument 3 of the call is an integer of 4 bytes"),
+  ("Q", "va_arg reads an integer of 8 bytes, but argument 3 of the call is an integer of 4 bytes"),
+  ("R", "va_arg reads a pointer, but argument 4 of the call is an integer of 4 bytes"),
+  ("S", "va_arg reads an integer of 8 bytes, but argument 35 of the call is an integer of 4 bytes"),
+  ("T", "va_arg reads a pointer, but argument 3 of the call is an integer of 4 bytes"),
+  ("H", "va_arg reads an integer of less than 4 bytes, but C passes it as an int"),
+  ("I", "va_arg reads an integer of less than 4 bytes, but C passes it as an int"),
+  ("J", "va_arg reads an integer of less than 4 bytes, but C passes it as an int"),
+  ("K", "va_arg reads a float of 4 bytes, but C passes it as a double")]
+for w in WrongKinds:
+  check "a variable argument of another kind, " & w[0], lengi(Folder & "/c/varargs.c " & w[0], 1),
+    "101\nlengi: error: bad-call: " & w[1] & "\n"
+check "variable arguments of the right kinds", lengi("--leaks " & Folder & "/c/varargs.c"),
+  "0\n" &
+  "x 120 -2 3 1 1.5 1 0\n" &
+  "1099511627776 1099511627776 1 8 1099511627776 ffffffff 7\n" &
+  "5 6 A 2\n" &
+  "1 0 5\n" &
+  "   7|2.00  |te\n" &
+  "text 1.2e+01 3 0x1p+0\n" &
+  "more than the format needs\n" &
+  "8 0\n" &
+  "20 1\n" &
+  "8 9\n" &
+  "2 5\n" &
+  "5005 6\n" &
+  "2 3 0\n" &
+  "3 0.5\n" &
+  "1 two 3.0 4 5\n" &
+  "3.0 four\n" &
+  "1|2|three\n" &
+  "1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34.0 35\n" &
+  "630\n"
 when defined(linux):
   check "functions of Linux", lengi(Folder & "/c/linux.c"), "0\n0 100 32 1 1\n0 1 x 1 0\n0 0 0 0 0 0 0 1\n/\n/usr\n4\n"
   const Limits = [

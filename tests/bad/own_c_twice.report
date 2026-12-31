@@ -4,4 +4,4 @@ lengi: error: double-free: release of released heap block of 16 bytes
   allocated at tests/bad/c/own_c_twice.c(3, 12)
   freed at tests/bad/c/own_c_twice.c(4, 3)
   see its history with --track:4
-  help: the block was already freed at the place shown above. If two objects own it, their type probably has a =destroy hook but no =copy or =wasMoved hook.
+  help: the block was already freed at the place shown above. Decide which part of the program owns it, and set pointers to it to NULL after free.

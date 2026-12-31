@@ -99,7 +99,7 @@ jobs:
         run: |
           export NIMONY="$PWD/nimony/bin/nimony" NIM="$PWD/nim/bin/nim"
           tests="tmemory treport tcommand tcache tcoverage tcontracts tcprogram torders tshortest tbudget tgrowth tsandbox"
-          tests="$tests tlimits tinputs tgen tlayout tmodules"
+          tests="$tests tlimits tinputs tgen tlayout tmodules tarithmetic"
           if [ "$RUNNER_OS" = Linux ]; then tests="$tests tsame tguide"; fi
           if [ "$GITHUB_EVENT_NAME" = schedule ]; then
             tests="$tests tmodel tseeds"

@@ -1255,6 +1255,7 @@ proc main(): int =
   var s = Settings(compiler: getEnv("NIMONY", "nimony"), nim: getEnv("NIM", "nim"))
   s.opts.trial = noWrongResult()
   s.opts.restart.starter = takeStarter()
+  reportFolder = wholePath("")
   var targets: seq[string] = @[]
   var testing = false
   for i in 1 .. paramCount():

@@ -1,0 +1,2434 @@
+aconstr-all-elements t.nim 5 div-by-zero
+aconstr-chars t.nim 5 div-by-zero
+aconstr-empty-is-zero t.nim 7 div-by-zero
+aconstr-nested-arrays t.nim 5 div-by-zero
+aconstr-of-objects t.nim 5 div-by-zero
+aconstr-too-few t.nim 5 div-by-zero
+aconstr-values-evaluated t.nim 5 div-by-zero
+arith-add-f32-0_5-0_25 t.nim 4 div-by-zero
+arith-add-f32-1_5-2_25 t.nim 4 div-by-zero
+arith-add-f64-0_5-0_25 t.nim 4 div-by-zero
+arith-add-f64-1_5-2_25 t.nim 4 div-by-zero
+arith-add-i16-edge-overflow t.nim 4 div-by-zero
+arith-add-i16-low-edge t.nim 5 div-by-zero
+arith-add-i16-neg-neg t.nim 5 div-by-zero
+arith-add-i16-negative t.nim 5 div-by-zero
+arith-add-i16-small t.nim 5 div-by-zero
+arith-add-i32-edge-overflow t.nim 4 div-by-zero
+arith-add-i32-low-edge t.nim 5 div-by-zero
+arith-add-i32-neg-neg t.nim 5 div-by-zero
+arith-add-i32-negative t.nim 5 div-by-zero
+arith-add-i32-small t.nim 5 div-by-zero
+arith-add-i64-edge-overflow t.nim 4 div-by-zero
+arith-add-i64-low-edge t.nim 5 div-by-zero
+arith-add-i64-neg-neg t.nim 5 div-by-zero
+arith-add-i64-negative t.nim 5 div-by-zero
+arith-add-i64-small t.nim 5 div-by-zero
+arith-add-i8-edge-overflow t.nim 4 div-by-zero
+arith-add-i8-low-edge t.nim 5 div-by-zero
+arith-add-i8-neg-neg t.nim 5 div-by-zero
+arith-add-i8-negative t.nim 5 div-by-zero
+arith-add-i8-small t.nim 5 div-by-zero
+arith-add-u16-big-wraps t.nim 4 div-by-zero
+arith-add-u16-edge-wraps t.nim 4 div-by-zero
+arith-add-u16-small t.nim 5 div-by-zero
+arith-add-u16-zero t.nim 5 div-by-zero
+arith-add-u32-big-wraps t.nim 4 div-by-zero
+arith-add-u32-edge-wraps t.nim 4 div-by-zero
+arith-add-u32-small t.nim 5 div-by-zero
+arith-add-u32-zero t.nim 5 div-by-zero
+arith-add-u64-big-wraps t.nim 4 div-by-zero
+arith-add-u64-edge-wraps t.nim 4 div-by-zero
+arith-add-u64-small t.nim 5 div-by-zero
+arith-add-u64-zero t.nim 5 div-by-zero
+arith-add-u8-big-wraps t.nim 4 div-by-zero
+arith-add-u8-edge-wraps t.nim 4 div-by-zero
+arith-add-u8-small t.nim 5 div-by-zero
+arith-add-u8-zero t.nim 5 div-by-zero
+arith-div-f32-1_0-m4_0 t.nim 4 div-by-zero
+arith-div-f32-7_0-2_0 t.nim 4 div-by-zero
+arith-div-f32-by-zero t.nim 6 div-by-zero
+arith-div-f64-1_0-m4_0 t.nim 4 div-by-zero
+arith-div-f64-7_0-2_0 t.nim 4 div-by-zero
+arith-div-f64-by-zero t.nim 6 div-by-zero
+arith-div-i16-edge t.nim 5 div-by-zero
+arith-div-i16-low-edge t.nim 5 div-by-zero
+arith-div-i16-min-by-minus-one t.nim 4 div-by-zero
+arith-div-i16-neg-neg t.nim 5 div-by-zero
+arith-div-i16-negative t.nim 5 div-by-zero
+arith-div-i16-small t.nim 5 div-by-zero
+arith-div-i32-edge t.nim 5 div-by-zero
+arith-div-i32-low-edge t.nim 5 div-by-zero
+arith-div-i32-min-by-minus-one t.nim 4 div-by-zero
+arith-div-i32-neg-neg t.nim 5 div-by-zero
+arith-div-i32-negative t.nim 5 div-by-zero
+arith-div-i32-small t.nim 5 div-by-zero
+arith-div-i64-edge t.nim 5 div-by-zero
+arith-div-i64-low-edge t.nim 5 div-by-zero
+arith-div-i64-min-by-minus-one t.nim 4 div-by-zero
+arith-div-i64-neg-neg t.nim 5 div-by-zero
+arith-div-i64-negative t.nim 5 div-by-zero
+arith-div-i64-small t.nim 5 div-by-zero
+arith-div-i8-edge t.nim 5 div-by-zero
+arith-div-i8-low-edge t.nim 5 div-by-zero
+arith-div-i8-min-by-minus-one t.nim 4 div-by-zero
+arith-div-i8-neg-neg t.nim 5 div-by-zero
+arith-div-i8-negative t.nim 5 div-by-zero
+arith-div-i8-small t.nim 5 div-by-zero
+arith-div-trailing-dot t.nim 5 div-by-zero
+arith-div-u16-big t.nim 5 div-by-zero
+arith-div-u16-edge t.nim 5 div-by-zero
+arith-div-u16-small t.nim 5 div-by-zero
+arith-div-u16-zero t.nim 5 div-by-zero
+arith-div-u32-big t.nim 5 div-by-zero
+arith-div-u32-edge t.nim 5 div-by-zero
+arith-div-u32-small t.nim 5 div-by-zero
+arith-div-u32-zero t.nim 5 div-by-zero
+arith-div-u64-big t.nim 5 div-by-zero
+arith-div-u64-edge t.nim 5 div-by-zero
+arith-div-u64-small t.nim 5 div-by-zero
+arith-div-u64-zero t.nim 5 div-by-zero
+arith-div-u8-big t.nim 5 div-by-zero
+arith-div-u8-edge t.nim 5 div-by-zero
+arith-div-u8-small t.nim 5 div-by-zero
+arith-div-u8-zero t.nim 5 div-by-zero
+arith-f32-rounds t.nim 4 div-by-zero
+arith-f64-precision t.nim 6 div-by-zero
+arith-literal-operands t.nim 8 div-by-zero
+arith-mod-i16-edge t.nim 5 div-by-zero
+arith-mod-i16-low-edge t.nim 5 div-by-zero
+arith-mod-i16-min-by-minus-one t.nim 4 div-by-zero
+arith-mod-i16-neg-neg t.nim 5 div-by-zero
+arith-mod-i16-negative t.nim 5 div-by-zero
+arith-mod-i16-small t.nim 5 div-by-zero
+arith-mod-i32-edge t.nim 5 div-by-zero
+arith-mod-i32-low-edge t.nim 5 div-by-zero
+arith-mod-i32-min-by-minus-one t.nim 4 div-by-zero
+arith-mod-i32-neg-neg t.nim 5 div-by-zero
+arith-mod-i32-negative t.nim 5 div-by-zero
+arith-mod-i32-small t.nim 5 div-by-zero
+arith-mod-i64-edge t.nim 5 div-by-zero
+arith-mod-i64-low-edge t.nim 5 div-by-zero
+arith-mod-i64-min-by-minus-one t.nim 4 div-by-zero
+arith-mod-i64-neg-neg t.nim 5 div-by-zero
+arith-mod-i64-negative t.nim 5 div-by-zero
+arith-mod-i64-small t.nim 5 div-by-zero
+arith-mod-i8-edge t.nim 5 div-by-zero
+arith-mod-i8-low-edge t.nim 5 div-by-zero
+arith-mod-i8-min-by-minus-one t.nim 4 div-by-zero
+arith-mod-i8-neg-neg t.nim 5 div-by-zero
+arith-mod-i8-negative t.nim 5 div-by-zero
+arith-mod-i8-small t.nim 5 div-by-zero
+arith-mod-u16-big t.nim 5 div-by-zero
+arith-mod-u16-edge t.nim 5 div-by-zero
+arith-mod-u16-small t.nim 5 div-by-zero
+arith-mod-u16-zero t.nim 5 div-by-zero
+arith-mod-u32-big t.nim 5 div-by-zero
+arith-mod-u32-edge t.nim 5 div-by-zero
+arith-mod-u32-small t.nim 5 div-by-zero
+arith-mod-u32-zero t.nim 5 div-by-zero
+arith-mod-u64-big t.nim 5 div-by-zero
+arith-mod-u64-edge t.nim 5 div-by-zero
+arith-mod-u64-small t.nim 5 div-by-zero
+arith-mod-u64-zero t.nim 5 div-by-zero
+arith-mod-u8-big t.nim 5 div-by-zero
+arith-mod-u8-edge t.nim 5 div-by-zero
+arith-mod-u8-small t.nim 5 div-by-zero
+arith-mod-u8-zero t.nim 5 div-by-zero
+arith-mul-f32-1_5-m2_0 t.nim 4 div-by-zero
+arith-mul-f64-1_5-m2_0 t.nim 4 div-by-zero
+arith-mul-i16-edge t.nim 5 div-by-zero
+arith-mul-i16-low-edge-overflow t.nim 4 div-by-zero
+arith-mul-i16-neg-neg t.nim 5 div-by-zero
+arith-mul-i16-negative t.nim 5 div-by-zero
+arith-mul-i16-small t.nim 5 div-by-zero
+arith-mul-i32-edge t.nim 5 div-by-zero
+arith-mul-i32-low-edge-overflow t.nim 4 div-by-zero
+arith-mul-i32-neg-neg t.nim 5 div-by-zero
+arith-mul-i32-negative t.nim 5 div-by-zero
+arith-mul-i32-small t.nim 5 div-by-zero
+arith-mul-i64-edge t.nim 5 div-by-zero
+arith-mul-i64-low-edge-overflow t.nim 4 div-by-zero
+arith-mul-i64-neg-neg t.nim 5 div-by-zero
+arith-mul-i64-negative t.nim 5 div-by-zero
+arith-mul-i64-small t.nim 5 div-by-zero
+arith-mul-i8-edge t.nim 5 div-by-zero
+arith-mul-i8-low-edge-overflow t.nim 4 div-by-zero
+arith-mul-i8-neg-neg t.nim 5 div-by-zero
+arith-mul-i8-negative t.nim 5 div-by-zero
+arith-mul-i8-small t.nim 5 div-by-zero
+arith-mul-u16-big-wraps t.nim 4 div-by-zero
+arith-mul-u16-edge t.nim 5 div-by-zero
+arith-mul-u16-small t.nim 5 div-by-zero
+arith-mul-u16-zero t.nim 5 div-by-zero
+arith-mul-u32-big-wraps t.nim 4 div-by-zero
+arith-mul-u32-edge t.nim 5 div-by-zero
+arith-mul-u32-small t.nim 5 div-by-zero
+arith-mul-u32-zero t.nim 5 div-by-zero
+arith-mul-u64-big-wraps t.nim 4 div-by-zero
+arith-mul-u64-edge t.nim 5 div-by-zero
+arith-mul-u64-small t.nim 5 div-by-zero
+arith-mul-u64-zero t.nim 5 div-by-zero
+arith-mul-u8-big-wraps t.nim 4 div-by-zero
+arith-mul-u8-edge t.nim 5 div-by-zero
+arith-mul-u8-small t.nim 5 div-by-zero
+arith-mul-u8-zero t.nim 5 div-by-zero
+arith-neg-f32 t.nim 6 div-by-zero
+arith-neg-f64 t.nim 6 div-by-zero
+arith-neg-i16 t.nim 7 div-by-zero
+arith-neg-i16-min t.nim 4 div-by-zero
+arith-neg-i32 t.nim 7 div-by-zero
+arith-neg-i32-min t.nim 4 div-by-zero
+arith-neg-i64 t.nim 7 div-by-zero
+arith-neg-i64-min t.nim 4 div-by-zero
+arith-neg-i8 t.nim 7 div-by-zero
+arith-neg-i8-min t.nim 4 div-by-zero
+arith-neg-u16 t.nim 5 div-by-zero
+arith-neg-u32 t.nim 5 div-by-zero
+arith-neg-u64 t.nim 5 div-by-zero
+arith-neg-u8 t.nim 5 div-by-zero
+arith-nested t.nim 5 div-by-zero
+arith-sub-f32-1_5-2_25 t.nim 4 div-by-zero
+arith-sub-f64-1_5-2_25 t.nim 4 div-by-zero
+arith-sub-i16-edge t.nim 5 div-by-zero
+arith-sub-i16-low-edge-overflow t.nim 4 div-by-zero
+arith-sub-i16-neg-neg t.nim 5 div-by-zero
+arith-sub-i16-negative t.nim 5 div-by-zero
+arith-sub-i16-small t.nim 5 div-by-zero
+arith-sub-i32-edge t.nim 5 div-by-zero
+arith-sub-i32-low-edge-overflow t.nim 4 div-by-zero
+arith-sub-i32-neg-neg t.nim 5 div-by-zero
+arith-sub-i32-negative t.nim 5 div-by-zero
+arith-sub-i32-small t.nim 5 div-by-zero
+arith-sub-i64-edge t.nim 5 div-by-zero
+arith-sub-i64-low-edge-overflow t.nim 4 div-by-zero
+arith-sub-i64-neg-neg t.nim 5 div-by-zero
+arith-sub-i64-negative t.nim 5 div-by-zero
+arith-sub-i64-small t.nim 5 div-by-zero
+arith-sub-i8-edge t.nim 5 div-by-zero
+arith-sub-i8-low-edge-overflow t.nim 4 div-by-zero
+arith-sub-i8-neg-neg t.nim 5 div-by-zero
+arith-sub-i8-negative t.nim 5 div-by-zero
+arith-sub-i8-small t.nim 5 div-by-zero
+arith-sub-u16-big t.nim 5 div-by-zero
+arith-sub-u16-edge t.nim 5 div-by-zero
+arith-sub-u16-small t.nim 5 div-by-zero
+arith-sub-u16-zero-wraps t.nim 4 div-by-zero
+arith-sub-u32-big t.nim 5 div-by-zero
+arith-sub-u32-edge t.nim 5 div-by-zero
+arith-sub-u32-small t.nim 5 div-by-zero
+arith-sub-u32-zero-wraps t.nim 4 div-by-zero
+arith-sub-u64-big t.nim 5 div-by-zero
+arith-sub-u64-edge t.nim 5 div-by-zero
+arith-sub-u64-small t.nim 5 div-by-zero
+arith-sub-u64-zero-wraps t.nim 4 div-by-zero
+arith-sub-u8-big t.nim 5 div-by-zero
+arith-sub-u8-edge t.nim 5 div-by-zero
+arith-sub-u8-small t.nim 5 div-by-zero
+arith-sub-u8-zero-wraps t.nim 4 div-by-zero
+arith-word-size t.nim 8 div-by-zero
+array-bool-len-1 t.nim 7 div-by-zero
+array-bool-len-7 t.nim 7 div-by-zero
+array-c8-len-1 t.nim 7 div-by-zero
+array-c8-len-7 t.nim 7 div-by-zero
+array-compare-elements-after-copy t.nim 5 div-by-zero
+array-f32-len-1 t.nim 7 div-by-zero
+array-f32-len-7 t.nim 7 div-by-zero
+array-f64-len-1 t.nim 7 div-by-zero
+array-f64-len-7 t.nim 7 div-by-zero
+array-i16-len-1 t.nim 7 div-by-zero
+array-i16-len-7 t.nim 7 div-by-zero
+array-i32-len-1 t.nim 7 div-by-zero
+array-i32-len-7 t.nim 7 div-by-zero
+array-i64-len-1 t.nim 7 div-by-zero
+array-i64-len-7 t.nim 7 div-by-zero
+array-i8-len-1 t.nim 7 div-by-zero
+array-i8-len-7 t.nim 7 div-by-zero
+array-in-object t.nim 7 div-by-zero
+array-index-type-i16 t.nim 5 div-by-zero
+array-index-type-i32 t.nim 5 div-by-zero
+array-index-type-i64 t.nim 5 div-by-zero
+array-index-type-i8 t.nim 5 div-by-zero
+array-index-type-u16 t.nim 5 div-by-zero
+array-index-type-u32 t.nim 5 div-by-zero
+array-index-type-u64 t.nim 5 div-by-zero
+array-index-type-u8 t.nim 5 div-by-zero
+array-large t.nim 6 div-by-zero
+array-of-array t.nim 8 div-by-zero
+array-of-objects t.nim 6 div-by-zero
+array-param-by-value t.nim 5 div-by-zero
+array-result-by-value t.nim 5 div-by-zero
+array-size-unsigned-literal t.nim 4 div-by-zero
+array-size-zero t.nim 4 div-by-zero
+array-u16-len-1 t.nim 7 div-by-zero
+array-u16-len-7 t.nim 7 div-by-zero
+array-u32-len-1 t.nim 7 div-by-zero
+array-u32-len-7 t.nim 7 div-by-zero
+array-u64-len-1 t.nim 7 div-by-zero
+array-u64-len-7 t.nim 7 div-by-zero
+array-u8-len-1 t.nim 7 div-by-zero
+array-u8-len-7 t.nim 7 div-by-zero
+bad-aconstr-children-reversed rejected
+bad-aconstr-first-is-string rejected
+bad-aconstr-first-is-unknown-tag rejected
+bad-aconstr-no-children rejected
+bad-aconstr-of-int-type unsupported
+bad-aconstr-of-object-type unsupported
+bad-add-children-reversed rejected
+bad-add-extra-child rejected
+bad-add-first-is-string rejected
+bad-add-first-is-unknown-tag rejected
+bad-add-missing-last rejected
+bad-add-no-children rejected
+bad-addr-extra-child rejected
+bad-addr-first-is-string unsupported
+bad-addr-first-is-unknown-tag rejected
+bad-addr-missing-last rejected
+bad-addr-no-children rejected
+bad-align-extra-child rejected
+bad-align-first-is-string rejected
+bad-align-first-is-unknown-tag rejected
+bad-align-huge rejected
+bad-align-missing-last rejected
+bad-align-negative rejected
+bad-align-no-children rejected
+bad-align-three rejected
+bad-align-zero rejected
+bad-alignof-extra-child rejected
+bad-alignof-first-is-string rejected
+bad-alignof-first-is-unknown-tag rejected
+bad-alignof-missing-last rejected
+bad-alignof-no-children rejected
+bad-always-extra-child rejected
+bad-always-first-is-string rejected
+bad-always-first-is-unknown-tag rejected
+bad-and-extra-child rejected
+bad-and-first-is-string rejected
+bad-and-first-is-unknown-tag rejected
+bad-and-missing-last rejected
+bad-and-no-children rejected
+bad-aptr-extra-child rejected
+bad-aptr-first-is-string rejected
+bad-aptr-first-is-unknown-tag rejected
+bad-aptr-missing-last rejected
+bad-aptr-no-children rejected
+bad-array-children-reversed rejected
+bad-array-extra-child rejected
+bad-array-first-is-string rejected
+bad-array-first-is-unknown-tag rejected
+bad-array-huge-length-aconstr rejected
+bad-array-huge-length-var rejected
+bad-array-missing-last rejected
+bad-array-no-children rejected
+bad-asgn-children-reversed rejected
+bad-asgn-extra-child rejected
+bad-asgn-first-is-string rejected
+bad-asgn-first-is-unknown-tag rejected
+bad-asgn-missing-last rejected
+bad-asgn-no-children rejected
+bad-at-children-reversed unsupported
+bad-at-extra-child rejected
+bad-at-first-is-unknown-tag rejected
+bad-at-missing-last rejected
+bad-at-no-children rejected
+bad-atomic-extra-child rejected
+bad-atomic-first-is-string rejected
+bad-atomic-first-is-unknown-tag rejected
+bad-attr-extra-child rejected
+bad-attr-first-is-unknown-tag rejected
+bad-attr-missing-last rejected
+bad-attr-no-children rejected
+bad-baseobj-children-reversed unsupported
+bad-baseobj-extra-child rejected
+bad-baseobj-first-is-string rejected
+bad-baseobj-first-is-unknown-tag rejected
+bad-baseobj-missing-last rejected
+bad-baseobj-negative-depth rejected
+bad-baseobj-no-children rejected
+bad-bitand-children-reversed rejected
+bad-bitand-extra-child rejected
+bad-bitand-first-is-string rejected
+bad-bitand-first-is-unknown-tag rejected
+bad-bitand-missing-last rejected
+bad-bitand-no-children rejected
+bad-bitnot-children-reversed rejected
+bad-bitnot-extra-child rejected
+bad-bitnot-first-is-string rejected
+bad-bitnot-first-is-unknown-tag rejected
+bad-bitnot-missing-last rejected
+bad-bitnot-no-children rejected
+bad-bitor-children-reversed rejected
+bad-bitor-extra-child rejected
+bad-bitor-first-is-string rejected
+bad-bitor-first-is-unknown-tag rejected
+bad-bitor-missing-last rejected
+bad-bitor-no-children rejected
+bad-bits-extra-child rejected
+bad-bits-first-is-string rejected
+bad-bits-first-is-unknown-tag rejected
+bad-bits-huge rejected
+bad-bits-missing-last rejected
+bad-bits-negative rejected
+bad-bits-no-children rejected
+bad-bitxor-children-reversed rejected
+bad-bitxor-extra-child rejected
+bad-bitxor-first-is-string rejected
+bad-bitxor-first-is-unknown-tag rejected
+bad-bitxor-missing-last rejected
+bad-bitxor-no-children rejected
+bad-bool-extra-child rejected
+bad-bool-first-is-string rejected
+bad-bool-first-is-unknown-tag rejected
+bad-break-extra-child rejected
+bad-break-first-is-string rejected
+bad-break-first-is-unknown-tag rejected
+bad-break-outside-loop rejected
+bad-c-extra-child rejected
+bad-c-first-is-string rejected
+bad-c-first-is-unknown-tag rejected
+bad-c-missing-last rejected
+bad-c-no-children rejected
+bad-call-children-reversed unsupported
+bad-call-extra-child unsupported
+bad-call-first-is-string unsupported
+bad-call-first-is-unknown-tag rejected
+bad-call-missing-last unsupported
+bad-call-no-children rejected
+bad-case-children-reversed rejected
+bad-case-extra-child rejected
+bad-case-first-is-unknown-tag rejected
+bad-case-no-children rejected
+bad-case-of-after-else rejected
+bad-case-two-else rejected
+bad-cast-children-reversed rejected
+bad-cast-extra-child rejected
+bad-cast-first-is-string rejected
+bad-cast-first-is-unknown-tag rejected
+bad-cast-missing-last rejected
+bad-cast-no-children rejected
+bad-cdecl-first-is-unknown-tag rejected
+bad-char-literal-empty rejected
+bad-char-literal-multi rejected
+bad-const-children-reversed rejected
+bad-const-extra-child rejected
+bad-const-first-is-string rejected
+bad-const-first-is-unknown-tag rejected
+bad-const-missing-last rejected
+bad-const-no-children rejected
+bad-const-without-value rejected
+bad-continue-extra-child rejected
+bad-continue-first-is-string rejected
+bad-continue-first-is-unknown-tag rejected
+bad-continue-missing-last rejected
+bad-continue-no-children rejected
+bad-continue-outside-loop rejected
+bad-conv-children-reversed rejected
+bad-conv-extra-child rejected
+bad-conv-first-is-string rejected
+bad-conv-first-is-unknown-tag rejected
+bad-conv-missing-last rejected
+bad-conv-no-children rejected
+bad-cppref-extra-child rejected
+bad-cppref-first-is-string rejected
+bad-cppref-first-is-unknown-tag rejected
+bad-deep-nesting-add-10000 rejected
+bad-deep-nesting-deref-100 unsupported
+bad-deep-nesting-deref-1000 unsupported
+bad-deep-nesting-deref-10000 rejected
+bad-deep-nesting-ite-10000 rejected
+bad-deep-nesting-par-10000 rejected
+bad-deep-nesting-ptr-type-10000 rejected
+bad-deep-nesting-scope-10000 rejected
+bad-deep-nesting-unknown-100 rejected
+bad-deep-nesting-unknown-1000 rejected
+bad-deep-nesting-unknown-10000 rejected
+bad-defined-extra-child rejected
+bad-defined-first-is-unknown-tag rejected
+bad-defined-missing-last rejected
+bad-defined-no-children rejected
+bad-defined-number rejected
+bad-defined-symbol rejected
+bad-deref-extra-child rejected
+bad-deref-first-is-unknown-tag rejected
+bad-deref-missing-last rejected
+bad-deref-no-children rejected
+bad-discard-extra-child rejected
+bad-discard-first-is-unknown-tag rejected
+bad-discard-missing-last rejected
+bad-discard-no-children rejected
+bad-div-children-reversed rejected
+bad-div-extra-child rejected
+bad-div-first-is-string rejected
+bad-div-first-is-unknown-tag rejected
+bad-div-missing-last rejected
+bad-div-no-children rejected
+bad-dot-children-reversed rejected
+bad-dot-extra-child rejected
+bad-dot-first-is-string unsupported
+bad-dot-first-is-unknown-tag rejected
+bad-dot-huge-depth unsupported
+bad-dot-negative-depth rejected
+bad-dot-no-children rejected
+bad-dot-token-as-expr rejected
+bad-dot-token-as-stmt-target rejected
+bad-duplicate-efld rejected
+bad-duplicate-field rejected
+bad-duplicate-gvar rejected
+bad-duplicate-label rejected
+bad-duplicate-param rejected
+bad-duplicate-proc rejected
+bad-duplicate-type rejected
+bad-duplicate-var rejected
+bad-duplicate-var-types rejected
+bad-efld-children-reversed rejected
+bad-efld-extra-child rejected
+bad-efld-first-is-string rejected
+bad-efld-first-is-unknown-tag rejected
+bad-efld-missing-last rejected
+bad-efld-no-children rejected
+bad-elif-children-reversed rejected
+bad-elif-extra-child rejected
+bad-elif-first-is-string rejected
+bad-elif-first-is-unknown-tag rejected
+bad-elif-missing-last rejected
+bad-elif-no-children rejected
+bad-elif-outside-if rejected
+bad-else-extra-child rejected
+bad-else-first-is-string rejected
+bad-else-first-is-unknown-tag rejected
+bad-else-missing-last rejected
+bad-else-no-children rejected
+bad-emit-c-syntax-error unsupported
+bad-emit-extra-child unsupported
+bad-emit-first-is-string unsupported
+bad-emit-first-is-unknown-tag rejected
+bad-emit-huge unsupported
+bad-emit-missing-last rejected
+bad-emit-no-children rejected
+bad-emit-number-only unsupported
+bad-emit-top-syntax-error unsupported
+bad-empty-module rejected
+bad-empty-parens rejected
+bad-enum-base-object unsupported
+bad-enum-children-reversed rejected
+bad-enum-extra-child rejected
+bad-enum-field-not-number rejected
+bad-enum-first-is-string rejected
+bad-enum-first-is-unknown-tag rejected
+bad-enum-no-children rejected
+bad-eq-extra-child rejected
+bad-eq-first-is-unknown-tag rejected
+bad-eq-missing-last rejected
+bad-eq-no-children rejected
+bad-errs-extra-child rejected
+bad-errs-first-is-string rejected
+bad-errs-first-is-unknown-tag rejected
+bad-errv-extra-child rejected
+bad-errv-first-is-string rejected
+bad-errv-first-is-unknown-tag rejected
+bad-exportc-extra-child rejected
+bad-exportc-first-is-unknown-tag rejected
+bad-expr-is-stmt rejected
+bad-expr-is-type rejected
+bad-f-extra-child rejected
+bad-f-first-is-string rejected
+bad-f-first-is-unknown-tag rejected
+bad-f-missing-last rejected
+bad-f-no-children rejected
+bad-false-extra-child rejected
+bad-false-first-is-string rejected
+bad-false-first-is-unknown-tag rejected
+bad-file-bad-lineinfo rejected
+bad-file-binary-after-header rejected
+bad-file-binary-garbage rejected
+bad-file-comment-like rejected
+bad-file-empty rejected
+bad-file-huge-lineinfo rejected
+bad-file-no-header rejected
+bad-file-not-stmts rejected
+bad-file-old-version rejected
+bad-file-only-close-parens rejected
+bad-file-only-header rejected
+bad-file-only-open-parens rejected
+bad-file-text-after-module rejected
+bad-file-truncated-10 rejected
+bad-file-truncated-25 rejected
+bad-file-truncated-50 rejected
+bad-file-truncated-75 rejected
+bad-file-truncated-90 rejected
+bad-file-truncated-99 rejected
+bad-file-two-modules rejected
+bad-file-unbalanced-extra-close rejected
+bad-file-unbalanced-missing-close rejected
+bad-file-unterminated-char rejected
+bad-file-unterminated-string rejected
+bad-file-utf8-bom rejected
+bad-file-wrong-version rejected
+bad-file-zero-byte-inside rejected
+bad-file-zero-bytes rejected
+bad-fld-children-reversed rejected
+bad-fld-extra-child rejected
+bad-fld-first-is-string rejected
+bad-fld-first-is-unknown-tag rejected
+bad-fld-missing-last rejected
+bad-fld-no-children rejected
+bad-fld-outside-object rejected
+bad-flexarray-extra-child rejected
+bad-flexarray-first-is-string rejected
+bad-flexarray-first-is-unknown-tag rejected
+bad-flexarray-missing-last rejected
+bad-flexarray-no-children rejected
+bad-float-forms rejected
+bad-gvar-children-reversed rejected
+bad-gvar-extra-child rejected
+bad-gvar-first-is-string rejected
+bad-gvar-first-is-unknown-tag rejected
+bad-gvar-missing-last rejected
+bad-gvar-no-children rejected
+bad-haddr-extra-child rejected
+bad-haddr-first-is-string unsupported
+bad-haddr-first-is-unknown-tag rejected
+bad-haddr-missing-last rejected
+bad-haddr-no-children rejected
+bad-header-extra-child rejected
+bad-header-first-is-unknown-tag rejected
+bad-header-missing-last rejected
+bad-header-no-children rejected
+bad-huge-bits unsupported
+bad-huge-float-exponent rejected
+bad-huge-float-literal rejected
+bad-huge-int-literal rejected
+bad-huge-int-literal-10000 rejected
+bad-huge-negative-literal rejected
+bad-huge-uint-literal rejected
+bad-i-extra-child rejected
+bad-i-first-is-string rejected
+bad-i-first-is-unknown-tag rejected
+bad-i-missing-last rejected
+bad-i-no-children rejected
+bad-ident-instead-of-symbol rejected
+bad-if-children-reversed rejected
+bad-if-else-first rejected
+bad-if-empty rejected
+bad-if-extra-child rejected
+bad-if-first-is-string rejected
+bad-if-first-is-unknown-tag rejected
+bad-if-no-children rejected
+bad-if-two-else rejected
+bad-importc-extra-child rejected
+bad-importc-first-is-string unsupported
+bad-importc-first-is-unknown-tag rejected
+bad-importc-missing-last unsupported
+bad-importc-no-children unsupported
+bad-importc-number-name rejected
+bad-importcpp-extra-child rejected
+bad-importcpp-first-is-unknown-tag rejected
+bad-inf-extra-child rejected
+bad-inf-first-is-string rejected
+bad-inf-first-is-unknown-tag rejected
+bad-inherit-cycle rejected
+bad-inherit-from-itself rejected
+bad-inline-extra-child rejected
+bad-inline-first-is-string rejected
+bad-inline-first-is-unknown-tag rejected
+bad-instr-children-reversed rejected
+bad-instr-extra-child unsupported
+bad-instr-first-is-string rejected
+bad-instr-first-is-unknown-tag rejected
+bad-instr-missing-last unsupported
+bad-instr-no-children rejected
+bad-ite-children-reversed rejected
+bad-ite-extra-child rejected
+bad-ite-first-is-string rejected
+bad-ite-first-is-unknown-tag rejected
+bad-ite-no-children rejected
+bad-jmp-extra-child rejected
+bad-jmp-first-is-string rejected
+bad-jmp-first-is-unknown-tag rejected
+bad-jmp-missing-last rejected
+bad-jmp-no-children rejected
+bad-jmp-to-other-proc-label unsupported
+bad-jmp-to-proc unsupported
+bad-jmp-to-var unsupported
+bad-jtrue-extra-child rejected
+bad-jtrue-first-is-string rejected
+bad-jtrue-first-is-unknown-tag rejected
+bad-jtrue-missing-last rejected
+bad-jtrue-no-children rejected
+bad-jtrue-on-var unsupported
+bad-jtrue-undeclared unsupported
+bad-keepovf-children-reversed rejected
+bad-keepovf-dest-not-lvalue rejected
+bad-keepovf-extra-child rejected
+bad-keepovf-first-is-unknown-tag rejected
+bad-keepovf-missing-last rejected
+bad-keepovf-no-children rejected
+bad-kv-children-reversed rejected
+bad-kv-extra-child unsupported
+bad-kv-first-is-string rejected
+bad-kv-first-is-unknown-tag rejected
+bad-kv-missing-last rejected
+bad-kv-no-children rejected
+bad-kv-outside-oconstr rejected
+bad-lab-extra-child rejected
+bad-lab-first-is-string rejected
+bad-lab-first-is-unknown-tag rejected
+bad-lab-inside-expr rejected
+bad-lab-missing-last rejected
+bad-lab-no-children rejected
+bad-le-extra-child rejected
+bad-le-first-is-unknown-tag rejected
+bad-le-missing-last rejected
+bad-le-no-children rejected
+bad-loop-extra-child rejected
+bad-loop-first-is-string rejected
+bad-loop-first-is-unknown-tag rejected
+bad-loop-missing-last rejected
+bad-loop-no-children rejected
+bad-lt-extra-child rejected
+bad-lt-first-is-unknown-tag rejected
+bad-lt-missing-last rejected
+bad-lt-no-children rejected
+bad-main-is-gvar rejected
+bad-main-without-body unsupported
+bad-many-params-call unsupported
+bad-mflag-extra-child rejected
+bad-mflag-first-is-string rejected
+bad-mflag-first-is-unknown-tag rejected
+bad-mflag-missing-last rejected
+bad-mflag-no-children rejected
+bad-mod-children-reversed rejected
+bad-mod-extra-child rejected
+bad-mod-first-is-string rejected
+bad-mod-first-is-unknown-tag rejected
+bad-mod-missing-last rejected
+bad-mod-no-children rejected
+bad-mul-children-reversed rejected
+bad-mul-extra-child rejected
+bad-mul-first-is-string rejected
+bad-mul-first-is-unknown-tag rejected
+bad-mul-missing-last rejected
+bad-mul-no-children rejected
+bad-mutually-recursive-types rejected
+bad-nan-extra-child rejected
+bad-nan-first-is-string rejected
+bad-nan-first-is-unknown-tag rejected
+bad-neg-children-reversed rejected
+bad-neg-extra-child rejected
+bad-neg-first-is-string rejected
+bad-neg-first-is-unknown-tag rejected
+bad-neg-missing-last rejected
+bad-neg-no-children rejected
+bad-neginf-extra-child rejected
+bad-neginf-first-is-string rejected
+bad-neginf-first-is-unknown-tag rejected
+bad-neq-extra-child rejected
+bad-neq-first-is-unknown-tag rejected
+bad-neq-missing-last rejected
+bad-neq-no-children rejected
+bad-nil-extra-child rejected
+bad-nil-first-is-string rejected
+bad-nil-first-is-unknown-tag rejected
+bad-nil-with-two-types rejected
+bad-nimony-tag-expr rejected
+bad-nimony-tag-for rejected
+bad-nimony-tag-stmt rejected
+bad-nimony-type-ref rejected
+bad-nimony-type-tuple rejected
+bad-no-main rejected
+bad-nodecl-extra-child rejected
+bad-nodecl-first-is-string rejected
+bad-nodecl-first-is-unknown-tag rejected
+bad-noinline-extra-child rejected
+bad-noinline-first-is-string rejected
+bad-noinline-first-is-unknown-tag rejected
+bad-not-extra-child rejected
+bad-not-first-is-string rejected
+bad-not-first-is-unknown-tag rejected
+bad-not-missing-last rejected
+bad-not-no-children rejected
+bad-object-children-reversed rejected
+bad-object-extra-child rejected
+bad-object-first-is-string rejected
+bad-object-first-is-unknown-tag rejected
+bad-object-missing-last unsupported
+bad-object-no-children rejected
+bad-oconstr-children-reversed rejected
+bad-oconstr-extra-child unsupported
+bad-oconstr-first-is-string rejected
+bad-oconstr-first-is-unknown-tag rejected
+bad-oconstr-no-children rejected
+bad-oconstr-of-array-type unsupported
+bad-oconstr-unknown-field unsupported
+bad-of-children-reversed rejected
+bad-of-extra-child rejected
+bad-of-first-is-string rejected
+bad-of-first-is-unknown-tag rejected
+bad-of-missing-last rejected
+bad-of-no-children rejected
+bad-of-outside-case rejected
+bad-offsetof-children-reversed unsupported
+bad-offsetof-extra-child rejected
+bad-offsetof-first-is-string rejected
+bad-offsetof-first-is-unknown-tag rejected
+bad-offsetof-missing-last rejected
+bad-offsetof-no-children rejected
+bad-offsetof-not-object unsupported
+bad-offsetof-wrong-field unsupported
+bad-onerr-action-expr rejected
+bad-onerr-callee-not-proc unsupported
+bad-onerr-children-reversed rejected
+bad-onerr-extra-child unsupported
+bad-onerr-first-is-string rejected
+bad-onerr-first-is-unknown-tag rejected
+bad-onerr-missing-last unsupported
+bad-onerr-no-children rejected
+bad-or-extra-child rejected
+bad-or-first-is-string rejected
+bad-or-first-is-unknown-tag rejected
+bad-or-missing-last rejected
+bad-or-no-children rejected
+bad-ovf-extra-child rejected
+bad-ovf-first-is-string rejected
+bad-ovf-first-is-unknown-tag rejected
+bad-packed-extra-child rejected
+bad-packed-first-is-string rejected
+bad-packed-first-is-unknown-tag rejected
+bad-par-extra-child rejected
+bad-par-first-is-unknown-tag rejected
+bad-par-missing-last rejected
+bad-par-no-children rejected
+bad-param-children-reversed rejected
+bad-param-extra-child rejected
+bad-param-first-is-string rejected
+bad-param-first-is-unknown-tag rejected
+bad-param-missing-last rejected
+bad-param-no-children rejected
+bad-param-outside-params rejected
+bad-param-void unsupported
+bad-params-extra-child rejected
+bad-params-first-is-string rejected
+bad-params-first-is-unknown-tag rejected
+bad-params-missing-last unsupported
+bad-params-no-children unsupported
+bad-pat-children-reversed unsupported
+bad-pat-extra-child rejected
+bad-pat-first-is-unknown-tag rejected
+bad-pat-missing-last rejected
+bad-pat-no-children rejected
+bad-pragmas-as-stmt rejected
+bad-pragmas-extra-child rejected
+bad-pragmas-first-is-string rejected
+bad-pragmas-first-is-unknown-tag rejected
+bad-pragmas-is-number rejected
+bad-proc-body-is-expr rejected
+bad-proc-body-is-number rejected
+bad-proc-children-reversed rejected
+bad-proc-extra-child rejected
+bad-proc-first-is-string rejected
+bad-proc-first-is-unknown-tag rejected
+bad-proc-inside-proc rejected
+bad-proc-missing-last rejected
+bad-proc-name-is-string rejected
+bad-proc-no-children rejected
+bad-proc-params-is-stmts rejected
+bad-proc-result-missing rejected
+bad-proctype-children-reversed rejected
+bad-proctype-extra-child rejected
+bad-proctype-first-is-unknown-tag rejected
+bad-proctype-missing-last rejected
+bad-proctype-no-children rejected
+bad-ptr-extra-child rejected
+bad-ptr-first-is-string rejected
+bad-ptr-first-is-unknown-tag rejected
+bad-ptr-missing-last rejected
+bad-ptr-no-children rejected
+bad-raise-extra-child rejected
+bad-raise-first-is-string unsupported
+bad-raise-first-is-unknown-tag rejected
+bad-raise-missing-last rejected
+bad-raise-no-children rejected
+bad-raises-first-is-unknown-tag rejected
+bad-range-extra-child rejected
+bad-range-first-is-string unsupported
+bad-range-first-is-unknown-tag rejected
+bad-range-missing-last rejected
+bad-range-no-children rejected
+bad-ranges-as-expr rejected
+bad-ranges-first-is-string unsupported
+bad-ranges-first-is-unknown-tag rejected
+bad-ranges-no-children rejected
+bad-recursive-array-type rejected
+bad-recursive-type-by-value rejected
+bad-restrict-extra-child rejected
+bad-restrict-first-is-string rejected
+bad-restrict-first-is-unknown-tag rejected
+bad-ret-extra-child rejected
+bad-ret-first-is-unknown-tag rejected
+bad-ret-missing-last rejected
+bad-ret-no-children rejected
+bad-ro-extra-child rejected
+bad-ro-first-is-string rejected
+bad-ro-first-is-unknown-tag rejected
+bad-scope-extra-child rejected
+bad-scope-first-is-string rejected
+bad-scope-first-is-unknown-tag rejected
+bad-selectany-extra-child rejected
+bad-selectany-first-is-string rejected
+bad-selectany-first-is-unknown-tag rejected
+bad-shl-children-reversed rejected
+bad-shl-extra-child rejected
+bad-shl-first-is-string rejected
+bad-shl-first-is-unknown-tag rejected
+bad-shl-missing-last rejected
+bad-shl-no-children rejected
+bad-shr-children-reversed rejected
+bad-shr-extra-child rejected
+bad-shr-first-is-string rejected
+bad-shr-first-is-unknown-tag rejected
+bad-shr-missing-last rejected
+bad-shr-no-children rejected
+bad-sizeof-expression rejected
+bad-sizeof-extra-child rejected
+bad-sizeof-first-is-string rejected
+bad-sizeof-first-is-unknown-tag rejected
+bad-sizeof-missing-last rejected
+bad-sizeof-no-children rejected
+bad-sizeof-undeclared unsupported
+bad-static-extra-child rejected
+bad-static-first-is-string rejected
+bad-static-first-is-unknown-tag rejected
+bad-stmt-is-expr rejected
+bad-stmt-is-number rejected
+bad-stmt-is-string rejected
+bad-stmt-is-symbol rejected
+bad-stmts-extra-child rejected
+bad-stmts-first-is-string rejected
+bad-stmts-first-is-unknown-tag rejected
+bad-stmts-in-decl-position rejected
+bad-string-as-callee unsupported
+bad-sub-children-reversed rejected
+bad-sub-extra-child rejected
+bad-sub-first-is-string rejected
+bad-sub-first-is-unknown-tag rejected
+bad-sub-missing-last rejected
+bad-sub-no-children rejected
+bad-suf-children-reversed rejected
+bad-suf-extra-child rejected
+bad-suf-first-is-unknown-tag rejected
+bad-suf-missing-last rejected
+bad-suf-no-children rejected
+bad-suffix-on-symbol rejected
+bad-symbol-is-proc-and-var rejected
+bad-symbol-is-symboldef rejected
+bad-symboldef-is-number rejected
+bad-symboldef-is-string rejected
+bad-symboldef-is-symbol rejected
+bad-tag-with-space rejected
+bad-true-extra-child rejected
+bad-true-first-is-string rejected
+bad-true-first-is-unknown-tag rejected
+bad-try-extra-child rejected
+bad-try-first-is-string rejected
+bad-try-first-is-unknown-tag rejected
+bad-try-missing-last rejected
+bad-try-no-children rejected
+bad-tvar-children-reversed rejected
+bad-tvar-extra-child rejected
+bad-tvar-first-is-string rejected
+bad-tvar-first-is-unknown-tag rejected
+bad-tvar-missing-last rejected
+bad-tvar-no-children rejected
+bad-two-mains rejected
+bad-type-as-stmt rejected
+bad-type-body-empty-slot rejected
+bad-type-body-missing rejected
+bad-type-children-reversed rejected
+bad-type-extra-child rejected
+bad-type-first-is-string rejected
+bad-type-first-is-unknown-tag rejected
+bad-type-is-expression rejected
+bad-type-is-number rejected
+bad-type-is-proc-symbol unsupported
+bad-type-mismatch-arith-objects unsupported
+bad-type-mismatch-arith-type-is-object unsupported
+bad-type-mismatch-at-on-int unsupported
+bad-type-mismatch-case-object unsupported
+bad-type-mismatch-condition-object unsupported
+bad-type-mismatch-deref-int unsupported
+bad-type-mismatch-dot-on-int unsupported
+bad-type-mismatch-int-to-object unsupported
+bad-type-mismatch-ret unsupported
+bad-type-missing-last rejected
+bad-type-no-children rejected
+bad-u-extra-child rejected
+bad-u-first-is-string rejected
+bad-u-first-is-unknown-tag rejected
+bad-u-missing-last rejected
+bad-u-no-children rejected
+bad-undeclared-enum-field unsupported
+bad-undeclared-field unsupported
+bad-undeclared-label unsupported
+bad-undeclared-symbol-call unsupported
+bad-undeclared-symbol-read unsupported
+bad-undeclared-symbol-write unsupported
+bad-undeclared-type unsupported
+bad-union-extra-child rejected
+bad-union-first-is-string rejected
+bad-union-first-is-unknown-tag rejected
+bad-union-no-children unsupported
+bad-unknown-tag-expr rejected
+bad-unknown-tag-pragma rejected
+bad-unknown-tag-stmt rejected
+bad-unknown-tag-top rejected
+bad-unknown-tag-type rejected
+bad-uppercase-tag rejected
+bad-var-children-reversed rejected
+bad-var-extra-child rejected
+bad-var-first-is-string rejected
+bad-var-first-is-unknown-tag rejected
+bad-var-missing-last rejected
+bad-var-no-children rejected
+bad-varargs-extra-child rejected
+bad-varargs-first-is-string rejected
+bad-varargs-first-is-unknown-tag rejected
+bad-vector-first-is-unknown-tag rejected
+bad-vflag-extra-child rejected
+bad-vflag-first-is-string rejected
+bad-vflag-first-is-unknown-tag rejected
+bad-vflag-missing-last rejected
+bad-vflag-no-children rejected
+bad-vflag-without-lab unsupported
+bad-void-extra-child rejected
+bad-void-first-is-string rejected
+bad-void-first-is-unknown-tag rejected
+bad-was-extra-child rejected
+bad-was-first-is-unknown-tag rejected
+bad-was-missing-last rejected
+bad-was-no-children rejected
+bad-while-children-reversed rejected
+bad-while-extra-child rejected
+bad-while-first-is-string rejected
+bad-while-first-is-unknown-tag rejected
+bad-while-missing-last rejected
+bad-while-no-children rejected
+bits-and-or-xor-i16 t.nim 9 div-by-zero
+bits-and-or-xor-i32 t.nim 9 div-by-zero
+bits-and-or-xor-i64 t.nim 9 div-by-zero
+bits-and-or-xor-i8 t.nim 9 div-by-zero
+bits-and-or-xor-u16 t.nim 9 div-by-zero
+bits-and-or-xor-u32 t.nim 9 div-by-zero
+bits-and-or-xor-u64 t.nim 9 div-by-zero
+bits-and-or-xor-u8 t.nim 9 div-by-zero
+bits-bitnot-i16 t.nim 6 div-by-zero
+bits-bitnot-i32 t.nim 6 div-by-zero
+bits-bitnot-i64 t.nim 6 div-by-zero
+bits-bitnot-i8 t.nim 6 div-by-zero
+bits-bitnot-u16 t.nim 6 div-by-zero
+bits-bitnot-u32 t.nim 6 div-by-zero
+bits-bitnot-u64 t.nim 6 div-by-zero
+bits-bitnot-u8 t.nim 6 div-by-zero
+bits-high-bit-i16 t.nim 6 div-by-zero
+bits-high-bit-i32 t.nim 6 div-by-zero
+bits-high-bit-i64 t.nim 6 div-by-zero
+bits-high-bit-i8 t.nim 6 div-by-zero
+bits-high-bit-u16 t.nim 6 div-by-zero
+bits-high-bit-u32 t.nim 6 div-by-zero
+bits-high-bit-u64 t.nim 6 div-by-zero
+bits-high-bit-u8 t.nim 6 div-by-zero
+bits-shl-i16-by-0 t.nim 5 div-by-zero
+bits-shl-i16-by-1 t.nim 5 div-by-zero
+bits-shl-i16-by-8 t.nim 5 div-by-zero
+bits-shl-i16-by-width t.nim 4 div-by-zero
+bits-shl-i16-into-sign t.nim 4 div-by-zero
+bits-shl-i32-by-0 t.nim 5 div-by-zero
+bits-shl-i32-by-1 t.nim 5 div-by-zero
+bits-shl-i32-by-16 t.nim 5 div-by-zero
+bits-shl-i32-into-sign t.nim 4 div-by-zero
+bits-shl-i64-by-0 t.nim 5 div-by-zero
+bits-shl-i64-by-1 t.nim 5 div-by-zero
+bits-shl-i64-by-32 t.nim 5 div-by-zero
+bits-shl-i64-into-sign t.nim 4 div-by-zero
+bits-shl-i8-by-0 t.nim 5 div-by-zero
+bits-shl-i8-by-1 t.nim 5 div-by-zero
+bits-shl-i8-by-4 t.nim 5 div-by-zero
+bits-shl-i8-by-width t.nim 4 div-by-zero
+bits-shl-i8-into-sign t.nim 4 div-by-zero
+bits-shl-u16-by-0 t.nim 5 div-by-zero
+bits-shl-u16-by-1 t.nim 5 div-by-zero
+bits-shl-u16-by-14 t.nim 5 div-by-zero
+bits-shl-u16-by-8 t.nim 5 div-by-zero
+bits-shl-u16-by-width t.nim 4 div-by-zero
+bits-shl-u16-drops-high-bits t.nim 5 div-by-zero
+bits-shl-u32-by-0 t.nim 5 div-by-zero
+bits-shl-u32-by-1 t.nim 5 div-by-zero
+bits-shl-u32-by-16 t.nim 5 div-by-zero
+bits-shl-u32-by-30 t.nim 5 div-by-zero
+bits-shl-u32-drops-high-bits t.nim 5 div-by-zero
+bits-shl-u64-by-0 t.nim 5 div-by-zero
+bits-shl-u64-by-1 t.nim 5 div-by-zero
+bits-shl-u64-by-32 t.nim 5 div-by-zero
+bits-shl-u64-by-62 t.nim 5 div-by-zero
+bits-shl-u64-drops-high-bits t.nim 5 div-by-zero
+bits-shl-u8-by-0 t.nim 5 div-by-zero
+bits-shl-u8-by-1 t.nim 5 div-by-zero
+bits-shl-u8-by-4 t.nim 5 div-by-zero
+bits-shl-u8-by-6 t.nim 5 div-by-zero
+bits-shl-u8-by-width t.nim 4 div-by-zero
+bits-shl-u8-drops-high-bits t.nim 5 div-by-zero
+bits-shr-i16 t.nim 7 div-by-zero
+bits-shr-i16-negative t.nim 4 div-by-zero
+bits-shr-i32 t.nim 7 div-by-zero
+bits-shr-i32-negative t.nim 4 div-by-zero
+bits-shr-i64 t.nim 7 div-by-zero
+bits-shr-i64-negative t.nim 4 div-by-zero
+bits-shr-i8 t.nim 7 div-by-zero
+bits-shr-i8-negative t.nim 4 div-by-zero
+bits-shr-u16 t.nim 7 div-by-zero
+bits-shr-u32 t.nim 7 div-by-zero
+bits-shr-u64 t.nim 7 div-by-zero
+bits-shr-u8 t.nim 7 div-by-zero
+cast-bool-char t.nim 6 div-by-zero
+cast-enum-int t.nim 5 div-by-zero
+cast-float-to-int-is-value-cast t.nim 6 div-by-zero
+cast-i16-to-i32 t.nim 5 div-by-zero
+cast-i16-to-i64 t.nim 5 div-by-zero
+cast-i16-to-i8 t.nim 5 div-by-zero
+cast-i16-to-i8-does-not-fit t.nim 4 div-by-zero
+cast-i16-to-u16 t.nim 4 div-by-zero
+cast-i16-to-u32 t.nim 4 div-by-zero
+cast-i16-to-u64 t.nim 4 div-by-zero
+cast-i16-to-u8 t.nim 4 div-by-zero
+cast-i32-to-i16 t.nim 5 div-by-zero
+cast-i32-to-i16-does-not-fit t.nim 4 div-by-zero
+cast-i32-to-i64 t.nim 5 div-by-zero
+cast-i32-to-i8 t.nim 5 div-by-zero
+cast-i32-to-i8-does-not-fit t.nim 4 div-by-zero
+cast-i32-to-u16 t.nim 4 div-by-zero
+cast-i32-to-u32 t.nim 4 div-by-zero
+cast-i32-to-u64 t.nim 4 div-by-zero
+cast-i32-to-u8 t.nim 4 div-by-zero
+cast-i64-to-i16 t.nim 5 div-by-zero
+cast-i64-to-i16-does-not-fit t.nim 4 div-by-zero
+cast-i64-to-i32 t.nim 5 div-by-zero
+cast-i64-to-i32-does-not-fit t.nim 4 div-by-zero
+cast-i64-to-i8 t.nim 5 div-by-zero
+cast-i64-to-i8-does-not-fit t.nim 4 div-by-zero
+cast-i64-to-u16 t.nim 4 div-by-zero
+cast-i64-to-u32 t.nim 4 div-by-zero
+cast-i64-to-u64 t.nim 4 div-by-zero
+cast-i64-to-u8 t.nim 4 div-by-zero
+cast-i8-to-i16 t.nim 5 div-by-zero
+cast-i8-to-i32 t.nim 5 div-by-zero
+cast-i8-to-i64 t.nim 5 div-by-zero
+cast-i8-to-u16 t.nim 4 div-by-zero
+cast-i8-to-u32 t.nim 4 div-by-zero
+cast-i8-to-u64 t.nim 4 div-by-zero
+cast-i8-to-u8 t.nim 4 div-by-zero
+cast-pointer-to-bytes t.nim 4 div-by-zero
+cast-pointer-to-i64-and-back t.nim 4 div-by-zero
+cast-pointer-to-narrow-int t.nim 4 div-by-zero
+cast-pointer-to-u64-and-back t.nim 6 div-by-zero
+cast-ptr-to-aptr t.nim 4 div-by-zero
+cast-same-type t.nim 4 div-by-zero
+cast-u16-to-i16 t.nim 4 div-by-zero
+cast-u16-to-i16-does-not-fit t.nim 4 div-by-zero
+cast-u16-to-i32 t.nim 4 div-by-zero
+cast-u16-to-i64 t.nim 4 div-by-zero
+cast-u16-to-i8 t.nim 4 div-by-zero
+cast-u16-to-i8-does-not-fit t.nim 4 div-by-zero
+cast-u16-to-u32 t.nim 4 div-by-zero
+cast-u16-to-u64 t.nim 4 div-by-zero
+cast-u16-to-u8 t.nim 4 div-by-zero
+cast-u32-to-i16 t.nim 4 div-by-zero
+cast-u32-to-i16-does-not-fit t.nim 4 div-by-zero
+cast-u32-to-i32 t.nim 4 div-by-zero
+cast-u32-to-i32-does-not-fit t.nim 4 div-by-zero
+cast-u32-to-i64 t.nim 4 div-by-zero
+cast-u32-to-i8 t.nim 4 div-by-zero
+cast-u32-to-i8-does-not-fit t.nim 4 div-by-zero
+cast-u32-to-u16 t.nim 4 div-by-zero
+cast-u32-to-u64 t.nim 4 div-by-zero
+cast-u32-to-u8 t.nim 4 div-by-zero
+cast-u64-to-i16 t.nim 4 div-by-zero
+cast-u64-to-i16-does-not-fit t.nim 4 div-by-zero
+cast-u64-to-i32 t.nim 4 div-by-zero
+cast-u64-to-i32-does-not-fit t.nim 4 div-by-zero
+cast-u64-to-i64 t.nim 4 div-by-zero
+cast-u64-to-i64-does-not-fit t.nim 4 div-by-zero
+cast-u64-to-i8 t.nim 4 div-by-zero
+cast-u64-to-i8-does-not-fit t.nim 4 div-by-zero
+cast-u64-to-u16 t.nim 4 div-by-zero
+cast-u64-to-u32 t.nim 4 div-by-zero
+cast-u64-to-u8 t.nim 4 div-by-zero
+cast-u8-to-i16 t.nim 4 div-by-zero
+cast-u8-to-i32 t.nim 4 div-by-zero
+cast-u8-to-i64 t.nim 4 div-by-zero
+cast-u8-to-i8 t.nim 4 div-by-zero
+cast-u8-to-i8-does-not-fit t.nim 4 div-by-zero
+cast-u8-to-u16 t.nim 4 div-by-zero
+cast-u8-to-u32 t.nim 4 div-by-zero
+cast-u8-to-u64 t.nim 4 div-by-zero
+cast-zero-to-pointer-is-nil t.nim 4 div-by-zero
+cmp-eq-bool t.nim 7 div-by-zero
+cmp-eq-char t.nim 6 div-by-zero
+cmp-eq-f32 t.nim 19 div-by-zero
+cmp-eq-f64 t.nim 19 div-by-zero
+cmp-eq-i16 t.nim 19 div-by-zero
+cmp-eq-i32 t.nim 19 div-by-zero
+cmp-eq-i64 t.nim 19 div-by-zero
+cmp-eq-i8 t.nim 19 div-by-zero
+cmp-eq-pointers t.nim 6 div-by-zero
+cmp-eq-typed t.nim 5 div-by-zero
+cmp-eq-u16 t.nim 19 div-by-zero
+cmp-eq-u32 t.nim 19 div-by-zero
+cmp-eq-u64 t.nim 19 div-by-zero
+cmp-eq-u8 t.nim 19 div-by-zero
+cmp-le-char t.nim 6 div-by-zero
+cmp-le-f32 t.nim 19 div-by-zero
+cmp-le-f64 t.nim 19 div-by-zero
+cmp-le-i16 t.nim 19 div-by-zero
+cmp-le-i32 t.nim 19 div-by-zero
+cmp-le-i64 t.nim 19 div-by-zero
+cmp-le-i8 t.nim 19 div-by-zero
+cmp-le-pointers t.nim 6 div-by-zero
+cmp-le-typed t.nim 5 div-by-zero
+cmp-le-u16 t.nim 19 div-by-zero
+cmp-le-u32 t.nim 19 div-by-zero
+cmp-le-u64 t.nim 19 div-by-zero
+cmp-le-u8 t.nim 19 div-by-zero
+cmp-lt-char t.nim 6 div-by-zero
+cmp-lt-f32 t.nim 19 div-by-zero
+cmp-lt-f64 t.nim 19 div-by-zero
+cmp-lt-i16 t.nim 19 div-by-zero
+cmp-lt-i32 t.nim 19 div-by-zero
+cmp-lt-i64 t.nim 19 div-by-zero
+cmp-lt-i8 t.nim 19 div-by-zero
+cmp-lt-pointers t.nim 6 div-by-zero
+cmp-lt-typed t.nim 5 div-by-zero
+cmp-lt-u16 t.nim 19 div-by-zero
+cmp-lt-u32 t.nim 19 div-by-zero
+cmp-lt-u64 t.nim 19 div-by-zero
+cmp-lt-u8 t.nim 19 div-by-zero
+cmp-mixed-sign t.nim 4 div-by-zero
+cmp-neq-char t.nim 6 div-by-zero
+cmp-neq-f32 t.nim 19 div-by-zero
+cmp-neq-f64 t.nim 19 div-by-zero
+cmp-neq-i16 t.nim 19 div-by-zero
+cmp-neq-i32 t.nim 19 div-by-zero
+cmp-neq-i64 t.nim 19 div-by-zero
+cmp-neq-i8 t.nim 19 div-by-zero
+cmp-neq-pointers t.nim 6 div-by-zero
+cmp-neq-typed t.nim 5 div-by-zero
+cmp-neq-u16 t.nim 19 div-by-zero
+cmp-neq-u32 t.nim 19 div-by-zero
+cmp-neq-u64 t.nim 19 div-by-zero
+cmp-neq-u8 t.nim 19 div-by-zero
+cmp-result-is-bool t.nim 6 div-by-zero
+cmp-unsigned-order t.nim 6 div-by-zero
+conv-bool-to-int t.nim 7 div-by-zero
+conv-char-high-bit t.nim 4 div-by-zero
+conv-char-int t.nim 7 div-by-zero
+conv-f32-f64-inexact t.nim 6 div-by-zero
+conv-f32-to-f32 t.nim 5 div-by-zero
+conv-f32-to-f64 t.nim 5 div-by-zero
+conv-f32-to-i16 t.nim 6 div-by-zero
+conv-f32-to-i32 t.nim 6 div-by-zero
+conv-f32-to-i64 t.nim 6 div-by-zero
+conv-f32-to-i8 t.nim 6 div-by-zero
+conv-f32-to-u16 t.nim 5 div-by-zero
+conv-f32-to-u32 t.nim 5 div-by-zero
+conv-f32-to-u64 t.nim 5 div-by-zero
+conv-f32-to-u8 t.nim 5 div-by-zero
+conv-f64-to-f32 t.nim 5 div-by-zero
+conv-f64-to-f64 t.nim 5 div-by-zero
+conv-f64-to-i16 t.nim 6 div-by-zero
+conv-f64-to-i16-truncates t.nim 6 div-by-zero
+conv-f64-to-i32 t.nim 6 div-by-zero
+conv-f64-to-i32-truncates t.nim 6 div-by-zero
+conv-f64-to-i64 t.nim 6 div-by-zero
+conv-f64-to-i64-truncates t.nim 6 div-by-zero
+conv-f64-to-i8 t.nim 6 div-by-zero
+conv-f64-to-i8-truncates t.nim 6 div-by-zero
+conv-f64-to-u16 t.nim 5 div-by-zero
+conv-f64-to-u16-truncates t.nim 5 div-by-zero
+conv-f64-to-u32 t.nim 5 div-by-zero
+conv-f64-to-u32-truncates t.nim 5 div-by-zero
+conv-f64-to-u64 t.nim 5 div-by-zero
+conv-f64-to-u64-truncates t.nim 5 div-by-zero
+conv-f64-to-u8 t.nim 5 div-by-zero
+conv-f64-to-u8-truncates t.nim 5 div-by-zero
+conv-i16-to-f32 t.nim 6 div-by-zero
+conv-i16-to-f64 t.nim 6 div-by-zero
+conv-i16-to-i16 t.nim 8 div-by-zero
+conv-i16-to-i32 t.nim 8 div-by-zero
+conv-i16-to-i64 t.nim 8 div-by-zero
+conv-i16-to-i8 t.nim 8 div-by-zero
+conv-i16-to-i8-does-not-fit t.nim 4 div-by-zero
+conv-i16-to-u16 t.nim 6 div-by-zero
+conv-i16-to-u16-does-not-fit t.nim 4 div-by-zero
+conv-i16-to-u32 t.nim 6 div-by-zero
+conv-i16-to-u32-does-not-fit t.nim 4 div-by-zero
+conv-i16-to-u64 t.nim 6 div-by-zero
+conv-i16-to-u64-does-not-fit t.nim 4 div-by-zero
+conv-i16-to-u8 t.nim 6 div-by-zero
+conv-i16-to-u8-does-not-fit t.nim 4 div-by-zero
+conv-i32-to-f32 t.nim 7 div-by-zero
+conv-i32-to-f64 t.nim 7 div-by-zero
+conv-i32-to-i16 t.nim 8 div-by-zero
+conv-i32-to-i16-does-not-fit t.nim 4 div-by-zero
+conv-i32-to-i32 t.nim 8 div-by-zero
+conv-i32-to-i64 t.nim 8 div-by-zero
+conv-i32-to-i8 t.nim 8 div-by-zero
+conv-i32-to-i8-does-not-fit t.nim 4 div-by-zero
+conv-i32-to-u16 t.nim 6 div-by-zero
+conv-i32-to-u16-does-not-fit t.nim 4 div-by-zero
+conv-i32-to-u32 t.nim 6 div-by-zero
+conv-i32-to-u32-does-not-fit t.nim 4 div-by-zero
+conv-i32-to-u64 t.nim 6 div-by-zero
+conv-i32-to-u64-does-not-fit t.nim 4 div-by-zero
+conv-i32-to-u8 t.nim 6 div-by-zero
+conv-i32-to-u8-does-not-fit t.nim 4 div-by-zero
+conv-i64-max-to-f64 t.nim 4 div-by-zero
+conv-i64-to-f32 t.nim 7 div-by-zero
+conv-i64-to-f64 t.nim 7 div-by-zero
+conv-i64-to-f64-large-exact t.nim 5 div-by-zero
+conv-i64-to-i16 t.nim 8 div-by-zero
+conv-i64-to-i16-does-not-fit t.nim 4 div-by-zero
+conv-i64-to-i32 t.nim 8 div-by-zero
+conv-i64-to-i32-does-not-fit t.nim 4 div-by-zero
+conv-i64-to-i64 t.nim 8 div-by-zero
+conv-i64-to-i8 t.nim 8 div-by-zero
+conv-i64-to-i8-does-not-fit t.nim 4 div-by-zero
+conv-i64-to-u16 t.nim 6 div-by-zero
+conv-i64-to-u16-does-not-fit t.nim 4 div-by-zero
+conv-i64-to-u32 t.nim 6 div-by-zero
+conv-i64-to-u32-does-not-fit t.nim 4 div-by-zero
+conv-i64-to-u64 t.nim 6 div-by-zero
+conv-i64-to-u64-does-not-fit t.nim 4 div-by-zero
+conv-i64-to-u8 t.nim 6 div-by-zero
+conv-i64-to-u8-does-not-fit t.nim 4 div-by-zero
+conv-i8-to-f32 t.nim 6 div-by-zero
+conv-i8-to-f64 t.nim 6 div-by-zero
+conv-i8-to-i16 t.nim 8 div-by-zero
+conv-i8-to-i32 t.nim 8 div-by-zero
+conv-i8-to-i64 t.nim 8 div-by-zero
+conv-i8-to-i8 t.nim 8 div-by-zero
+conv-i8-to-u16 t.nim 6 div-by-zero
+conv-i8-to-u16-does-not-fit t.nim 4 div-by-zero
+conv-i8-to-u32 t.nim 6 div-by-zero
+conv-i8-to-u32-does-not-fit t.nim 4 div-by-zero
+conv-i8-to-u64 t.nim 6 div-by-zero
+conv-i8-to-u64-does-not-fit t.nim 4 div-by-zero
+conv-i8-to-u8 t.nim 6 div-by-zero
+conv-i8-to-u8-does-not-fit t.nim 4 div-by-zero
+conv-int-to-bool-0-1 t.nim 5 div-by-zero
+conv-int-to-bool-256 t.nim 4 div-by-zero
+conv-int-to-bool-other t.nim 5 div-by-zero
+conv-nested t.nim 5 div-by-zero
+conv-pointer-to-int t.nim 4 div-by-zero
+conv-same-type t.nim 5 div-by-zero
+conv-sign-extends t.nim 7 div-by-zero
+conv-u16-to-f32 t.nim 5 div-by-zero
+conv-u16-to-f64 t.nim 5 div-by-zero
+conv-u16-to-i16 t.nim 6 div-by-zero
+conv-u16-to-i16-does-not-fit t.nim 4 div-by-zero
+conv-u16-to-i32 t.nim 6 div-by-zero
+conv-u16-to-i64 t.nim 6 div-by-zero
+conv-u16-to-i8 t.nim 6 div-by-zero
+conv-u16-to-i8-does-not-fit t.nim 4 div-by-zero
+conv-u16-to-u16 t.nim 6 div-by-zero
+conv-u16-to-u32 t.nim 6 div-by-zero
+conv-u16-to-u64 t.nim 6 div-by-zero
+conv-u16-to-u8 t.nim 6 div-by-zero
+conv-u16-to-u8-does-not-fit t.nim 4 div-by-zero
+conv-u32-to-f32 t.nim 6 div-by-zero
+conv-u32-to-f64 t.nim 6 div-by-zero
+conv-u32-to-i16 t.nim 6 div-by-zero
+conv-u32-to-i16-does-not-fit t.nim 4 div-by-zero
+conv-u32-to-i32 t.nim 6 div-by-zero
+conv-u32-to-i32-does-not-fit t.nim 4 div-by-zero
+conv-u32-to-i64 t.nim 6 div-by-zero
+conv-u32-to-i8 t.nim 6 div-by-zero
+conv-u32-to-i8-does-not-fit t.nim 4 div-by-zero
+conv-u32-to-u16 t.nim 6 div-by-zero
+conv-u32-to-u16-does-not-fit t.nim 4 div-by-zero
+conv-u32-to-u32 t.nim 6 div-by-zero
+conv-u32-to-u64 t.nim 6 div-by-zero
+conv-u32-to-u8 t.nim 6 div-by-zero
+conv-u32-to-u8-does-not-fit t.nim 4 div-by-zero
+conv-u64-to-f32 t.nim 6 div-by-zero
+conv-u64-to-f64 t.nim 6 div-by-zero
+conv-u64-to-i16 t.nim 6 div-by-zero
+conv-u64-to-i16-does-not-fit t.nim 4 div-by-zero
+conv-u64-to-i32 t.nim 6 div-by-zero
+conv-u64-to-i32-does-not-fit t.nim 4 div-by-zero
+conv-u64-to-i64 t.nim 6 div-by-zero
+conv-u64-to-i64-does-not-fit t.nim 4 div-by-zero
+conv-u64-to-i8 t.nim 6 div-by-zero
+conv-u64-to-i8-does-not-fit t.nim 4 div-by-zero
+conv-u64-to-u16 t.nim 6 div-by-zero
+conv-u64-to-u16-does-not-fit t.nim 4 div-by-zero
+conv-u64-to-u32 t.nim 6 div-by-zero
+conv-u64-to-u32-does-not-fit t.nim 4 div-by-zero
+conv-u64-to-u64 t.nim 6 div-by-zero
+conv-u64-to-u8 t.nim 6 div-by-zero
+conv-u64-to-u8-does-not-fit t.nim 4 div-by-zero
+conv-u8-to-f32 t.nim 5 div-by-zero
+conv-u8-to-f64 t.nim 5 div-by-zero
+conv-u8-to-i16 t.nim 6 div-by-zero
+conv-u8-to-i32 t.nim 6 div-by-zero
+conv-u8-to-i64 t.nim 6 div-by-zero
+conv-u8-to-i8 t.nim 6 div-by-zero
+conv-u8-to-i8-does-not-fit t.nim 4 div-by-zero
+conv-u8-to-u16 t.nim 6 div-by-zero
+conv-u8-to-u32 t.nim 6 div-by-zero
+conv-u8-to-u64 t.nim 6 div-by-zero
+conv-u8-to-u8 t.nim 6 div-by-zero
+defined-as-value t.nim 4 div-by-zero
+defined-chain-unknown t.nim 4 div-by-zero
+defined-dead-arm-in-callee t.nim 4 div-by-zero
+defined-dead-arm-may-not-exist t.nim 4 div-by-zero
+defined-ite-missing-else t.nim 4 div-by-zero
+defined-ite-several-unknown t.nim 4 div-by-zero
+defined-ite-unknown-fact t.nim 4 div-by-zero
+defined-under-not t.nim 4 div-by-zero
+emit-empty-string t.nim 4 div-by-zero
+emit-include t.nim 4 div-by-zero
+emit-statement-mixed t.nim 4 div-by-zero
+emit-top-level-comment t.nim 4 div-by-zero
+emit-top-level-define t.nim 4 div-by-zero
+enum-base-i16 t.nim 13 div-by-zero
+enum-base-i32 t.nim 13 div-by-zero
+enum-base-i64 t.nim 13 div-by-zero
+enum-base-i8 t.nim 13 div-by-zero
+enum-base-u16 t.nim 12 div-by-zero
+enum-base-u32 t.nim 12 div-by-zero
+enum-base-u64 t.nim 12 div-by-zero
+enum-base-u8 t.nim 12 div-by-zero
+enum-conv-from-int t.nim 4 div-by-zero
+enum-float-base t.nim 4 div-by-zero
+enum-in-object-and-array t.nim 7 div-by-zero
+enum-one-field t.nim 4 div-by-zero
+enum-param-result t.nim 5 div-by-zero
+enum-same-value-twice t.nim 4 div-by-zero
+enum-value-not-a-field t.nim 4 div-by-zero
+enum-values-with-holes t.nim 7 div-by-zero
+exc-errv-asgn-query t.nim 5 div-by-zero
+exc-errv-is-global t.nim 5 div-by-zero
+exc-errv-set-by-callee t.nim 5 div-by-zero
+exc-errv-starts-false t.nim 4 div-by-zero
+exc-errv-stays-until-cleared t.nim 4 div-by-zero
+exc-errv-without-errs-pragma t.nim 4 div-by-zero
+exc-onerr-action-ret t.nim 5 div-by-zero
+exc-onerr-action-stmts t.nim 5 div-by-zero
+exc-onerr-empty-action t.nim 6 div-by-zero
+exc-onerr-expr-error t.nim 5 div-by-zero
+exc-onerr-expr-no-error t.nim 5 div-by-zero
+exc-onerr-no-args t.nim 4 div-by-zero
+exc-onerr-propagate-chain t.nim 5 div-by-zero
+exc-onerr-stmt-error t.nim 5 div-by-zero
+exc-onerr-stmt-no-error t.nim 5 div-by-zero
+exc-raises-and-errs t.nim 4 div-by-zero
+exc-raises-pragma-plain-proc t.nim 4 div-by-zero
+expr-and-or-00 t.nim 8 div-by-zero
+expr-and-or-01 t.nim 8 div-by-zero
+expr-and-or-10 t.nim 8 div-by-zero
+expr-and-or-11 t.nim 8 div-by-zero
+expr-and-or-nested t.nim 5 div-by-zero
+expr-and-short-circuit t.nim 7 div-by-zero
+expr-char-literal t.nim 8 div-by-zero
+expr-char-literal-escapes t.nim 8 div-by-zero
+expr-float-literal t.nim 8 div-by-zero
+expr-inf t.nim 8 div-by-zero
+expr-inf-arith t.nim 7 div-by-zero
+expr-inf-typed t.nim 5 div-by-zero
+expr-nan t.nim 9 div-by-zero
+expr-nan-typed t.nim 4 div-by-zero
+expr-neginf t.nim 8 div-by-zero
+expr-neginf-typed t.nim 5 div-by-zero
+expr-nil t.nim 7 div-by-zero
+expr-nil-typed t.nim 5 div-by-zero
+expr-not-int-compare t.nim 5 div-by-zero
+expr-number-i16-min-max t.nim 7 div-by-zero
+expr-number-i32-min-max t.nim 7 div-by-zero
+expr-number-i64-min-max t.nim 7 div-by-zero
+expr-number-i8-min-max t.nim 7 div-by-zero
+expr-number-negative t.nim 6 div-by-zero
+expr-number-u16-min-max t.nim 7 div-by-zero
+expr-number-u32-min-max t.nim 7 div-by-zero
+expr-number-u64-min-max t.nim 7 div-by-zero
+expr-number-u8-min-max t.nim 7 div-by-zero
+expr-number-unsigned-literal t.nim 5 div-by-zero
+expr-or-short-circuit t.nim 7 div-by-zero
+expr-par t.nim 7 div-by-zero
+expr-string-literal t.nim 6 div-by-zero
+expr-string-literal-empty t.nim 4 div-by-zero
+expr-string-literal-escapes t.nim 8 div-by-zero
+expr-suf-f32-f64 t.nim 5 div-by-zero
+expr-suf-i16 t.nim 6 div-by-zero
+expr-suf-i32 t.nim 6 div-by-zero
+expr-suf-i64 t.nim 6 div-by-zero
+expr-suf-i8 t.nim 6 div-by-zero
+expr-suf-string t.nim 4 div-by-zero
+expr-suf-u16 t.nim 6 div-by-zero
+expr-suf-u32 t.nim 6 div-by-zero
+expr-suf-u64 t.nim 6 div-by-zero
+expr-suf-u8 t.nim 6 div-by-zero
+expr-true-false t.nim 10 div-by-zero
+flexarray-elements t.nim 7 div-by-zero
+flexarray-layout t.nim 6 div-by-zero
+flexarray-of-bytes-after-i64 t.nim 5 div-by-zero
+importc-abs t.nim 5 div-by-zero
+importc-exit t.nim 4 div-by-zero
+importc-gvar-errno-style t.nim 4 div-by-zero
+importc-memcpy-memcmp t.nim 5 div-by-zero
+importc-strlen t.nim 5 div-by-zero
+importc-symbol-with-c-suffix t.nim 4 div-by-zero
+importc-unknown-function-not-called t.nim 4 div-by-zero
+inherit-baseobj-0 t.nim 4 div-by-zero
+inherit-baseobj-1 t.nim 5 div-by-zero
+inherit-baseobj-2 t.nim 5 div-by-zero
+inherit-baseobj-addr t.nim 5 div-by-zero
+inherit-baseobj-assign-whole t.nim 7 div-by-zero
+inherit-baseobj-copy t.nim 5 div-by-zero
+inherit-dot-access-token t.nim 4 div-by-zero
+inherit-dot-depth t.nim 8 div-by-zero
+inherit-dot-without-depth t.nim 4 div-by-zero
+inherit-empty-child t.nim 5 div-by-zero
+inherit-layout t.nim 10 div-by-zero
+inherit-oconstr-kv-depth t.nim 8 div-by-zero
+inherit-oconstr-nested-parent t.nim 7 div-by-zero
+inherit-param-by-pointer t.nim 4 div-by-zero
+inherit-pointer-to-parent t.nim 4 div-by-zero
+lvalue-addr-deref-cancel t.nim 6 div-by-zero
+lvalue-addr-of-field-and-element t.nim 5 div-by-zero
+lvalue-addr-of-global-in-callee t.nim 4 div-by-zero
+lvalue-addr-of-param t.nim 4 div-by-zero
+lvalue-deref-bool t.nim 5 div-by-zero
+lvalue-deref-c8 t.nim 5 div-by-zero
+lvalue-deref-f32 t.nim 5 div-by-zero
+lvalue-deref-f64 t.nim 5 div-by-zero
+lvalue-deref-i16 t.nim 5 div-by-zero
+lvalue-deref-i32 t.nim 5 div-by-zero
+lvalue-deref-i64 t.nim 5 div-by-zero
+lvalue-deref-i8 t.nim 5 div-by-zero
+lvalue-deref-object-field t.nim 5 div-by-zero
+lvalue-deref-of-aptr t.nim 4 div-by-zero
+lvalue-deref-read-write t.nim 6 div-by-zero
+lvalue-deref-three-levels t.nim 6 div-by-zero
+lvalue-deref-u16 t.nim 5 div-by-zero
+lvalue-deref-u32 t.nim 5 div-by-zero
+lvalue-deref-u64 t.nim 5 div-by-zero
+lvalue-deref-u8 t.nim 5 div-by-zero
+lvalue-haddr t.nim 5 div-by-zero
+lvalue-pat-addr-of-first t.nim 5 div-by-zero
+lvalue-pat-from-middle-negative t.nim 6 div-by-zero
+lvalue-pat-index-type-i16 t.nim 4 div-by-zero
+lvalue-pat-index-type-i32 t.nim 4 div-by-zero
+lvalue-pat-index-type-i64 t.nim 4 div-by-zero
+lvalue-pat-index-type-i8 t.nim 4 div-by-zero
+lvalue-pat-index-type-u16 t.nim 4 div-by-zero
+lvalue-pat-index-type-u32 t.nim 4 div-by-zero
+lvalue-pat-index-type-u64 t.nim 4 div-by-zero
+lvalue-pat-index-type-u8 t.nim 4 div-by-zero
+lvalue-pat-of-objects t.nim 5 div-by-zero
+lvalue-pat-read-write t.nim 6 div-by-zero
+lvalue-pointer-add t.nim 5 div-by-zero
+lvalue-pointer-difference t.nim 4 div-by-zero
+mangle-c-keyword-as-identifier t.nim 5 div-by-zero
+mangle-generic-instance-suffix t.nim 4 div-by-zero
+mangle-long-identifier t.nim 4 div-by-zero
+mangle-module-suffix t.nim 6 div-by-zero
+mangle-operator-ampQ t.nim 4 div-by-zero
+mangle-operator-atQ t.nim 4 div-by-zero
+mangle-operator-barQ t.nim 4 div-by-zero
+mangle-operator-bslashQ t.nim 4 div-by-zero
+mangle-operator-colonQ t.nim 4 div-by-zero
+mangle-operator-dollarQ t.nim 4 div-by-zero
+mangle-operator-eQ t.nim 4 div-by-zero
+mangle-operator-emarkQ t.nim 4 div-by-zero
+mangle-operator-eqQ t.nim 4 div-by-zero
+mangle-operator-geQ t.nim 4 div-by-zero
+mangle-operator-getQ t.nim 4 div-by-zero
+mangle-operator-gtQ t.nim 4 div-by-zero
+mangle-operator-leQ t.nim 4 div-by-zero
+mangle-operator-ltQ t.nim 4 div-by-zero
+mangle-operator-minusQ t.nim 4 div-by-zero
+mangle-operator-percentQ t.nim 4 div-by-zero
+mangle-operator-plusQ t.nim 4 div-by-zero
+mangle-operator-putQ t.nim 4 div-by-zero
+mangle-operator-qmarkQ t.nim 4 div-by-zero
+mangle-operator-roofQ t.nim 4 div-by-zero
+mangle-operator-slashQ t.nim 4 div-by-zero
+mangle-operator-starQ t.nim 4 div-by-zero
+mangle-operator-tildeQ t.nim 4 div-by-zero
+mangle-q-letter t.nim 6 div-by-zero
+mangle-symbols-differ-by-number t.nim 6 div-by-zero
+mangle-underscore-vs-dot t.nim 6 div-by-zero
+mangle-unicode-identifier t.nim 4 div-by-zero
+oconstr-all-fields t.nim 6 div-by-zero
+oconstr-any-order t.nim 6 div-by-zero
+oconstr-as-argument t.nim 4 div-by-zero
+oconstr-as-result t.nim 5 div-by-zero
+oconstr-field-twice t.nim 4 div-by-zero
+oconstr-field-values-evaluated t.nim 6 div-by-zero
+oconstr-global-init t.nim 5 div-by-zero
+oconstr-in-asgn t.nim 5 div-by-zero
+oconstr-nested-object t.nim 5 div-by-zero
+oconstr-no-fields t.nim 4 div-by-zero
+oconstr-some-fields t.nim 5 div-by-zero
+oconstr-with-array-field t.nim 4 div-by-zero
+order-const-used-before-decl t.nim 4 div-by-zero
+order-gvar-init-uses-later-gvar t.nim 4 div-by-zero
+order-gvar-used-before-decl t.nim 4 div-by-zero
+order-mutual-recursion t.nim 6 div-by-zero
+order-proc-used-before-decl t.nim 4 div-by-zero
+order-type-points-to-itself t.nim 5 div-by-zero
+order-type-used-before-decl t.nim 5 div-by-zero
+order-types-refer-to-later-types t.nim 5 div-by-zero
+ovf-add-by-zero-flag t.nim 4 div-by-zero
+ovf-add-i16-max-1 t.nim 4 div-by-zero
+ovf-add-i16-max-2 t.nim 4 div-by-zero
+ovf-add-i16-max-max t.nim 4 div-by-zero
+ovf-add-i16-max-minus1 t.nim 5 div-by-zero
+ovf-add-i16-min-1 t.nim 5 div-by-zero
+ovf-add-i16-min-max t.nim 5 div-by-zero
+ovf-add-i16-min-minus1 t.nim 4 div-by-zero
+ovf-add-i16-negative t.nim 5 div-by-zero
+ovf-add-i16-small t.nim 5 div-by-zero
+ovf-add-i16-value-after-overflow t.nim 4 div-by-zero
+ovf-add-i32-max-1 t.nim 4 div-by-zero
+ovf-add-i32-max-2 t.nim 4 div-by-zero
+ovf-add-i32-max-max t.nim 4 div-by-zero
+ovf-add-i32-max-minus1 t.nim 5 div-by-zero
+ovf-add-i32-min-1 t.nim 5 div-by-zero
+ovf-add-i32-min-max t.nim 5 div-by-zero
+ovf-add-i32-min-minus1 t.nim 4 div-by-zero
+ovf-add-i32-negative t.nim 5 div-by-zero
+ovf-add-i32-small t.nim 5 div-by-zero
+ovf-add-i32-value-after-overflow t.nim 4 div-by-zero
+ovf-add-i64-max-1 t.nim 4 div-by-zero
+ovf-add-i64-max-2 t.nim 4 div-by-zero
+ovf-add-i64-max-max t.nim 4 div-by-zero
+ovf-add-i64-max-minus1 t.nim 5 div-by-zero
+ovf-add-i64-min-1 t.nim 5 div-by-zero
+ovf-add-i64-min-max t.nim 5 div-by-zero
+ovf-add-i64-min-minus1 t.nim 4 div-by-zero
+ovf-add-i64-negative t.nim 5 div-by-zero
+ovf-add-i64-small t.nim 5 div-by-zero
+ovf-add-i64-value-after-overflow t.nim 4 div-by-zero
+ovf-add-i8-max-1 t.nim 4 div-by-zero
+ovf-add-i8-max-2 t.nim 4 div-by-zero
+ovf-add-i8-max-max t.nim 4 div-by-zero
+ovf-add-i8-max-minus1 t.nim 5 div-by-zero
+ovf-add-i8-min-1 t.nim 5 div-by-zero
+ovf-add-i8-min-max t.nim 5 div-by-zero
+ovf-add-i8-min-minus1 t.nim 4 div-by-zero
+ovf-add-i8-negative t.nim 5 div-by-zero
+ovf-add-i8-small t.nim 5 div-by-zero
+ovf-add-i8-value-after-overflow t.nim 4 div-by-zero
+ovf-add-u16-max-1 t.nim 4 div-by-zero
+ovf-add-u16-max-2 t.nim 4 div-by-zero
+ovf-add-u16-max-max t.nim 4 div-by-zero
+ovf-add-u16-small t.nim 5 div-by-zero
+ovf-add-u16-value-after-overflow t.nim 4 div-by-zero
+ovf-add-u16-zero-1 t.nim 5 div-by-zero
+ovf-add-u32-max-1 t.nim 4 div-by-zero
+ovf-add-u32-max-2 t.nim 4 div-by-zero
+ovf-add-u32-max-max t.nim 4 div-by-zero
+ovf-add-u32-small t.nim 5 div-by-zero
+ovf-add-u32-value-after-overflow t.nim 4 div-by-zero
+ovf-add-u32-zero-1 t.nim 5 div-by-zero
+ovf-add-u64-max-1 t.nim 4 div-by-zero
+ovf-add-u64-max-2 t.nim 4 div-by-zero
+ovf-add-u64-max-max t.nim 4 div-by-zero
+ovf-add-u64-small t.nim 5 div-by-zero
+ovf-add-u64-value-after-overflow t.nim 4 div-by-zero
+ovf-add-u64-zero-1 t.nim 5 div-by-zero
+ovf-add-u8-max-1 t.nim 4 div-by-zero
+ovf-add-u8-max-2 t.nim 4 div-by-zero
+ovf-add-u8-max-max t.nim 4 div-by-zero
+ovf-add-u8-small t.nim 5 div-by-zero
+ovf-add-u8-value-after-overflow t.nim 4 div-by-zero
+ovf-add-u8-zero-1 t.nim 5 div-by-zero
+ovf-asgn-to-ovf t.nim 5 div-by-zero
+ovf-callee-keepovf-between t.nim 4 div-by-zero
+ovf-dest-deref-and-at t.nim 6 div-by-zero
+ovf-dest-field t.nim 6 div-by-zero
+ovf-dest-is-operand t.nim 5 div-by-zero
+ovf-div-i16-max-1 t.nim 5 div-by-zero
+ovf-div-i16-max-2 t.nim 5 div-by-zero
+ovf-div-i16-max-max t.nim 5 div-by-zero
+ovf-div-i16-max-minus1 t.nim 5 div-by-zero
+ovf-div-i16-min-1 t.nim 5 div-by-zero
+ovf-div-i16-min-max t.nim 5 div-by-zero
+ovf-div-i16-min-minus1 t.nim 4 div-by-zero
+ovf-div-i16-negative t.nim 5 div-by-zero
+ovf-div-i16-small t.nim 5 div-by-zero
+ovf-div-i32-max-1 t.nim 5 div-by-zero
+ovf-div-i32-max-2 t.nim 5 div-by-zero
+ovf-div-i32-max-max t.nim 5 div-by-zero
+ovf-div-i32-max-minus1 t.nim 5 div-by-zero
+ovf-div-i32-min-1 t.nim 5 div-by-zero
+ovf-div-i32-min-max t.nim 5 div-by-zero
+ovf-div-i32-min-minus1 t.nim 4 div-by-zero
+ovf-div-i32-negative t.nim 5 div-by-zero
+ovf-div-i32-small t.nim 5 div-by-zero
+ovf-div-i64-max-1 t.nim 5 div-by-zero
+ovf-div-i64-max-2 t.nim 5 div-by-zero
+ovf-div-i64-max-max t.nim 5 div-by-zero
+ovf-div-i64-max-minus1 t.nim 5 div-by-zero
+ovf-div-i64-min-1 t.nim 5 div-by-zero
+ovf-div-i64-min-max t.nim 5 div-by-zero
+ovf-div-i64-min-minus1 t.nim 4 div-by-zero
+ovf-div-i64-negative t.nim 5 div-by-zero
+ovf-div-i64-small t.nim 5 div-by-zero
+ovf-div-i8-max-1 t.nim 5 div-by-zero
+ovf-div-i8-max-2 t.nim 5 div-by-zero
+ovf-div-i8-max-max t.nim 5 div-by-zero
+ovf-div-i8-max-minus1 t.nim 5 div-by-zero
+ovf-div-i8-min-1 t.nim 5 div-by-zero
+ovf-div-i8-min-max t.nim 5 div-by-zero
+ovf-div-i8-min-minus1 t.nim 4 div-by-zero
+ovf-div-i8-negative t.nim 5 div-by-zero
+ovf-div-i8-small t.nim 5 div-by-zero
+ovf-div-u16-max-1 t.nim 5 div-by-zero
+ovf-div-u16-max-2 t.nim 5 div-by-zero
+ovf-div-u16-max-max t.nim 5 div-by-zero
+ovf-div-u16-small t.nim 5 div-by-zero
+ovf-div-u16-zero-1 t.nim 5 div-by-zero
+ovf-div-u32-max-1 t.nim 5 div-by-zero
+ovf-div-u32-max-2 t.nim 5 div-by-zero
+ovf-div-u32-max-max t.nim 5 div-by-zero
+ovf-div-u32-small t.nim 5 div-by-zero
+ovf-div-u32-zero-1 t.nim 5 div-by-zero
+ovf-div-u64-max-1 t.nim 5 div-by-zero
+ovf-div-u64-max-2 t.nim 5 div-by-zero
+ovf-div-u64-max-max t.nim 5 div-by-zero
+ovf-div-u64-small t.nim 5 div-by-zero
+ovf-div-u64-zero-1 t.nim 5 div-by-zero
+ovf-div-u8-max-1 t.nim 5 div-by-zero
+ovf-div-u8-max-2 t.nim 5 div-by-zero
+ovf-div-u8-max-max t.nim 5 div-by-zero
+ovf-div-u8-small t.nim 5 div-by-zero
+ovf-div-u8-zero-1 t.nim 5 div-by-zero
+ovf-in-loop t.nim 4 div-by-zero
+ovf-keepovf-bitand t.nim 5 div-by-zero
+ovf-mod-i16-max-1 t.nim 5 div-by-zero
+ovf-mod-i16-max-2 t.nim 5 div-by-zero
+ovf-mod-i16-max-max t.nim 5 div-by-zero
+ovf-mod-i16-max-minus1 t.nim 5 div-by-zero
+ovf-mod-i16-min-1 t.nim 5 div-by-zero
+ovf-mod-i16-min-max t.nim 5 div-by-zero
+ovf-mod-i16-negative t.nim 5 div-by-zero
+ovf-mod-i16-small t.nim 5 div-by-zero
+ovf-mod-i32-max-1 t.nim 5 div-by-zero
+ovf-mod-i32-max-2 t.nim 5 div-by-zero
+ovf-mod-i32-max-max t.nim 5 div-by-zero
+ovf-mod-i32-max-minus1 t.nim 5 div-by-zero
+ovf-mod-i32-min-1 t.nim 5 div-by-zero
+ovf-mod-i32-min-max t.nim 5 div-by-zero
+ovf-mod-i32-negative t.nim 5 div-by-zero
+ovf-mod-i32-small t.nim 5 div-by-zero
+ovf-mod-i64-max-1 t.nim 5 div-by-zero
+ovf-mod-i64-max-2 t.nim 5 div-by-zero
+ovf-mod-i64-max-max t.nim 5 div-by-zero
+ovf-mod-i64-max-minus1 t.nim 5 div-by-zero
+ovf-mod-i64-min-1 t.nim 5 div-by-zero
+ovf-mod-i64-min-max t.nim 5 div-by-zero
+ovf-mod-i64-negative t.nim 5 div-by-zero
+ovf-mod-i64-small t.nim 5 div-by-zero
+ovf-mod-i8-max-1 t.nim 5 div-by-zero
+ovf-mod-i8-max-2 t.nim 5 div-by-zero
+ovf-mod-i8-max-max t.nim 5 div-by-zero
+ovf-mod-i8-max-minus1 t.nim 5 div-by-zero
+ovf-mod-i8-min-1 t.nim 5 div-by-zero
+ovf-mod-i8-min-max t.nim 5 div-by-zero
+ovf-mod-i8-negative t.nim 5 div-by-zero
+ovf-mod-i8-small t.nim 5 div-by-zero
+ovf-mod-u16-max-1 t.nim 5 div-by-zero
+ovf-mod-u16-max-2 t.nim 5 div-by-zero
+ovf-mod-u16-max-max t.nim 5 div-by-zero
+ovf-mod-u16-small t.nim 5 div-by-zero
+ovf-mod-u16-zero-1 t.nim 5 div-by-zero
+ovf-mod-u32-max-1 t.nim 5 div-by-zero
+ovf-mod-u32-max-2 t.nim 5 div-by-zero
+ovf-mod-u32-max-max t.nim 5 div-by-zero
+ovf-mod-u32-small t.nim 5 div-by-zero
+ovf-mod-u32-zero-1 t.nim 5 div-by-zero
+ovf-mod-u64-max-1 t.nim 5 div-by-zero
+ovf-mod-u64-max-2 t.nim 5 div-by-zero
+ovf-mod-u64-max-max t.nim 5 div-by-zero
+ovf-mod-u64-small t.nim 5 div-by-zero
+ovf-mod-u64-zero-1 t.nim 5 div-by-zero
+ovf-mod-u8-max-1 t.nim 5 div-by-zero
+ovf-mod-u8-max-2 t.nim 5 div-by-zero
+ovf-mod-u8-max-max t.nim 5 div-by-zero
+ovf-mod-u8-small t.nim 5 div-by-zero
+ovf-mod-u8-zero-1 t.nim 5 div-by-zero
+ovf-mul-by-zero-flag t.nim 4 div-by-zero
+ovf-mul-i16-max-1 t.nim 5 div-by-zero
+ovf-mul-i16-max-2 t.nim 4 div-by-zero
+ovf-mul-i16-max-max t.nim 4 div-by-zero
+ovf-mul-i16-max-minus1 t.nim 5 div-by-zero
+ovf-mul-i16-min-1 t.nim 5 div-by-zero
+ovf-mul-i16-min-max t.nim 4 div-by-zero
+ovf-mul-i16-min-minus1 t.nim 4 div-by-zero
+ovf-mul-i16-negative t.nim 5 div-by-zero
+ovf-mul-i16-small t.nim 5 div-by-zero
+ovf-mul-i16-value-after-overflow t.nim 4 div-by-zero
+ovf-mul-i32-max-1 t.nim 5 div-by-zero
+ovf-mul-i32-max-2 t.nim 4 div-by-zero
+ovf-mul-i32-max-max t.nim 4 div-by-zero
+ovf-mul-i32-max-minus1 t.nim 5 div-by-zero
+ovf-mul-i32-min-1 t.nim 5 div-by-zero
+ovf-mul-i32-min-max t.nim 4 div-by-zero
+ovf-mul-i32-min-minus1 t.nim 4 div-by-zero
+ovf-mul-i32-negative t.nim 5 div-by-zero
+ovf-mul-i32-small t.nim 5 div-by-zero
+ovf-mul-i32-value-after-overflow t.nim 4 div-by-zero
+ovf-mul-i64-max-1 t.nim 5 div-by-zero
+ovf-mul-i64-max-2 t.nim 4 div-by-zero
+ovf-mul-i64-max-max t.nim 4 div-by-zero
+ovf-mul-i64-max-minus1 t.nim 5 div-by-zero
+ovf-mul-i64-min-1 t.nim 5 div-by-zero
+ovf-mul-i64-min-max t.nim 4 div-by-zero
+ovf-mul-i64-min-minus1 t.nim 4 div-by-zero
+ovf-mul-i64-negative t.nim 5 div-by-zero
+ovf-mul-i64-small t.nim 5 div-by-zero
+ovf-mul-i64-value-after-overflow t.nim 4 div-by-zero
+ovf-mul-i8-max-1 t.nim 5 div-by-zero
+ovf-mul-i8-max-2 t.nim 4 div-by-zero
+ovf-mul-i8-max-max t.nim 4 div-by-zero
+ovf-mul-i8-max-minus1 t.nim 5 div-by-zero
+ovf-mul-i8-min-1 t.nim 5 div-by-zero
+ovf-mul-i8-min-max t.nim 4 div-by-zero
+ovf-mul-i8-min-minus1 t.nim 4 div-by-zero
+ovf-mul-i8-negative t.nim 5 div-by-zero
+ovf-mul-i8-small t.nim 5 div-by-zero
+ovf-mul-i8-value-after-overflow t.nim 4 div-by-zero
+ovf-mul-u16-max-1 t.nim 5 div-by-zero
+ovf-mul-u16-max-2 t.nim 4 div-by-zero
+ovf-mul-u16-max-max t.nim 4 div-by-zero
+ovf-mul-u16-small t.nim 5 div-by-zero
+ovf-mul-u16-value-after-overflow t.nim 4 div-by-zero
+ovf-mul-u16-zero-1 t.nim 5 div-by-zero
+ovf-mul-u32-max-1 t.nim 5 div-by-zero
+ovf-mul-u32-max-2 t.nim 4 div-by-zero
+ovf-mul-u32-max-max t.nim 4 div-by-zero
+ovf-mul-u32-small t.nim 5 div-by-zero
+ovf-mul-u32-value-after-overflow t.nim 4 div-by-zero
+ovf-mul-u32-zero-1 t.nim 5 div-by-zero
+ovf-mul-u64-max-1 t.nim 5 div-by-zero
+ovf-mul-u64-max-2 t.nim 4 div-by-zero
+ovf-mul-u64-max-max t.nim 4 div-by-zero
+ovf-mul-u64-small t.nim 5 div-by-zero
+ovf-mul-u64-value-after-overflow t.nim 4 div-by-zero
+ovf-mul-u64-zero-1 t.nim 5 div-by-zero
+ovf-mul-u8-max-1 t.nim 5 div-by-zero
+ovf-mul-u8-max-2 t.nim 4 div-by-zero
+ovf-mul-u8-max-max t.nim 4 div-by-zero
+ovf-mul-u8-small t.nim 5 div-by-zero
+ovf-mul-u8-value-after-overflow t.nim 4 div-by-zero
+ovf-mul-u8-zero-1 t.nim 5 div-by-zero
+ovf-not-sticky t.nim 9 div-by-zero
+ovf-per-function t.nim 4 div-by-zero
+ovf-read-before-any-keepovf t.nim 4 div-by-zero
+ovf-read-twice t.nim 6 div-by-zero
+ovf-spec-example t.nim 5 div-by-zero
+ovf-sub-by-zero-flag t.nim 4 div-by-zero
+ovf-sub-i16-max-1 t.nim 5 div-by-zero
+ovf-sub-i16-max-2 t.nim 5 div-by-zero
+ovf-sub-i16-max-max t.nim 5 div-by-zero
+ovf-sub-i16-max-minus1 t.nim 4 div-by-zero
+ovf-sub-i16-min-1 t.nim 4 div-by-zero
+ovf-sub-i16-min-max t.nim 4 div-by-zero
+ovf-sub-i16-min-minus1 t.nim 5 div-by-zero
+ovf-sub-i16-negative t.nim 5 div-by-zero
+ovf-sub-i16-small t.nim 5 div-by-zero
+ovf-sub-i16-value-after-overflow t.nim 4 div-by-zero
+ovf-sub-i32-max-1 t.nim 5 div-by-zero
+ovf-sub-i32-max-2 t.nim 5 div-by-zero
+ovf-sub-i32-max-max t.nim 5 div-by-zero
+ovf-sub-i32-max-minus1 t.nim 4 div-by-zero
+ovf-sub-i32-min-1 t.nim 4 div-by-zero
+ovf-sub-i32-min-max t.nim 4 div-by-zero
+ovf-sub-i32-min-minus1 t.nim 5 div-by-zero
+ovf-sub-i32-negative t.nim 5 div-by-zero
+ovf-sub-i32-small t.nim 5 div-by-zero
+ovf-sub-i32-value-after-overflow t.nim 4 div-by-zero
+ovf-sub-i64-max-1 t.nim 5 div-by-zero
+ovf-sub-i64-max-2 t.nim 5 div-by-zero
+ovf-sub-i64-max-max t.nim 5 div-by-zero
+ovf-sub-i64-max-minus1 t.nim 4 div-by-zero
+ovf-sub-i64-min-1 t.nim 4 div-by-zero
+ovf-sub-i64-min-max t.nim 4 div-by-zero
+ovf-sub-i64-min-minus1 t.nim 5 div-by-zero
+ovf-sub-i64-negative t.nim 5 div-by-zero
+ovf-sub-i64-small t.nim 5 div-by-zero
+ovf-sub-i64-value-after-overflow t.nim 4 div-by-zero
+ovf-sub-i8-max-1 t.nim 5 div-by-zero
+ovf-sub-i8-max-2 t.nim 5 div-by-zero
+ovf-sub-i8-max-max t.nim 5 div-by-zero
+ovf-sub-i8-max-minus1 t.nim 4 div-by-zero
+ovf-sub-i8-min-1 t.nim 4 div-by-zero
+ovf-sub-i8-min-max t.nim 4 div-by-zero
+ovf-sub-i8-min-minus1 t.nim 5 div-by-zero
+ovf-sub-i8-negative t.nim 5 div-by-zero
+ovf-sub-i8-small t.nim 5 div-by-zero
+ovf-sub-i8-value-after-overflow t.nim 4 div-by-zero
+ovf-sub-u16-max-1 t.nim 5 div-by-zero
+ovf-sub-u16-max-2 t.nim 5 div-by-zero
+ovf-sub-u16-max-max t.nim 5 div-by-zero
+ovf-sub-u16-small t.nim 5 div-by-zero
+ovf-sub-u16-value-after-overflow t.nim 4 div-by-zero
+ovf-sub-u16-zero-1 t.nim 4 div-by-zero
+ovf-sub-u32-max-1 t.nim 5 div-by-zero
+ovf-sub-u32-max-2 t.nim 5 div-by-zero
+ovf-sub-u32-max-max t.nim 5 div-by-zero
+ovf-sub-u32-small t.nim 5 div-by-zero
+ovf-sub-u32-value-after-overflow t.nim 4 div-by-zero
+ovf-sub-u32-zero-1 t.nim 4 div-by-zero
+ovf-sub-u64-max-1 t.nim 5 div-by-zero
+ovf-sub-u64-max-2 t.nim 5 div-by-zero
+ovf-sub-u64-max-max t.nim 5 div-by-zero
+ovf-sub-u64-small t.nim 5 div-by-zero
+ovf-sub-u64-value-after-overflow t.nim 4 div-by-zero
+ovf-sub-u64-zero-1 t.nim 4 div-by-zero
+ovf-sub-u8-max-1 t.nim 5 div-by-zero
+ovf-sub-u8-max-2 t.nim 5 div-by-zero
+ovf-sub-u8-max-max t.nim 5 div-by-zero
+ovf-sub-u8-small t.nim 5 div-by-zero
+ovf-sub-u8-value-after-overflow t.nim 4 div-by-zero
+ovf-sub-u8-zero-1 t.nim 4 div-by-zero
+ovf-word-size t.nim 7 div-by-zero
+proc-args-evaluated-once t.nim 5 div-by-zero
+proc-call-in-condition-and-index t.nim 6 div-by-zero
+proc-inline-pragma-smry t.nim 4 div-by-zero
+proc-large-object-by-value t.nim 6 div-by-zero
+proc-locals-per-call t.nim 4 div-by-zero
+proc-object-param-by-value t.nim 5 div-by-zero
+proc-object-result t.nim 6 div-by-zero
+proc-out-param-pointer t.nim 4 div-by-zero
+proc-param-edges-i16 t.nim 5 div-by-zero
+proc-param-edges-i32 t.nim 5 div-by-zero
+proc-param-edges-i64 t.nim 5 div-by-zero
+proc-param-edges-i8 t.nim 5 div-by-zero
+proc-param-edges-u16 t.nim 5 div-by-zero
+proc-param-edges-u32 t.nim 5 div-by-zero
+proc-param-edges-u64 t.nim 5 div-by-zero
+proc-param-edges-u8 t.nim 5 div-by-zero
+proc-param-pragma-attr t.nim 4 div-by-zero
+proc-param-pragma-was t.nim 4 div-by-zero
+proc-param-result-bool t.nim 5 div-by-zero
+proc-param-result-c8 t.nim 5 div-by-zero
+proc-param-result-f32 t.nim 5 div-by-zero
+proc-param-result-f64 t.nim 5 div-by-zero
+proc-param-result-i16 t.nim 5 div-by-zero
+proc-param-result-i32 t.nim 5 div-by-zero
+proc-param-result-i64 t.nim 5 div-by-zero
+proc-param-result-i8 t.nim 5 div-by-zero
+proc-param-result-u16 t.nim 5 div-by-zero
+proc-param-result-u32 t.nim 5 div-by-zero
+proc-param-result-u64 t.nim 5 div-by-zero
+proc-param-result-u8 t.nim 5 div-by-zero
+proc-params-0 t.nim 4 div-by-zero
+proc-params-1 t.nim 4 div-by-zero
+proc-params-16 t.nim 4 div-by-zero
+proc-params-2 t.nim 4 div-by-zero
+proc-params-3 t.nim 4 div-by-zero
+proc-params-40 t.nim 4 div-by-zero
+proc-params-6 t.nim 4 div-by-zero
+proc-params-7 t.nim 4 div-by-zero
+proc-params-8 t.nim 4 div-by-zero
+proc-params-9 t.nim 4 div-by-zero
+proc-params-empty-dot t.nim 4 div-by-zero
+proc-params-mixed-types t.nim 4 div-by-zero
+proc-pragma-attr t.nim 4 div-by-zero
+proc-pragma-cdecl t.nim 5 div-by-zero
+proc-pragma-errs t.nim 5 div-by-zero
+proc-pragma-exportc-bare t.nim 4 div-by-zero
+proc-pragma-exportc-name t.nim 4 div-by-zero
+proc-pragma-fastcall t.nim 5 div-by-zero
+proc-pragma-inline t.nim 5 div-by-zero
+proc-pragma-member t.nim 4 div-by-zero
+proc-pragma-noconv t.nim 5 div-by-zero
+proc-pragma-noinline t.nim 5 div-by-zero
+proc-pragma-raises t.nim 5 div-by-zero
+proc-pragma-safecall t.nim 5 div-by-zero
+proc-pragma-selectany t.nim 5 div-by-zero
+proc-pragma-several t.nim 4 div-by-zero
+proc-pragma-stdcall t.nim 5 div-by-zero
+proc-pragma-syscall t.nim 5 div-by-zero
+proc-pragma-tags-alwaysInline t.nim 4 div-by-zero
+proc-pragma-tags-stack t.nim 4 div-by-zero
+proc-pragma-was t.nim 4 div-by-zero
+proc-recursion-depth-5000 t.nim 4 div-by-zero
+proc-recursion-factorial t.nim 6 div-by-zero
+proc-recursion-fib t.nim 4 div-by-zero
+proc-result-pointer-to-global t.nim 4 div-by-zero
+proc-void-result t.nim 4 div-by-zero
+proctype-as-param t.nim 5 div-by-zero
+proctype-as-result t.nim 5 div-by-zero
+proctype-cast-through-void-pointer t.nim 4 div-by-zero
+proctype-compare t.nim 7 div-by-zero
+proctype-in-array t.nim 5 div-by-zero
+proctype-in-object t.nim 4 div-by-zero
+proctype-inline-type t.nim 4 div-by-zero
+proctype-named-call t.nim 5 div-by-zero
+proctype-params-empty-dot t.nim 4 div-by-zero
+proctype-pointer-to-proc-pointer t.nim 5 div-by-zero
+proctype-pragmas-attr t.nim 4 div-by-zero
+proctype-pragmas-cdecl t.nim 4 div-by-zero
+proctype-recursive-callback t.nim 4 div-by-zero
+proctype-void-no-params t.nim 4 div-by-zero
+proctype-with-name-slot t.nim 4 div-by-zero
+stmt-asgn-array-copies t.nim 7 div-by-zero
+stmt-asgn-array-var-init-copies t.nim 5 div-by-zero
+stmt-asgn-chain t.nim 4 div-by-zero
+stmt-asgn-object-copies t.nim 6 div-by-zero
+stmt-asgn-param t.nim 5 div-by-zero
+stmt-asgn-swap t.nim 5 div-by-zero
+stmt-asgn-through-deref t.nim 4 div-by-zero
+stmt-break-in-scope-leaves-while t.nim 4 div-by-zero
+stmt-call-result-ignored t.nim 4 div-by-zero
+stmt-call-statement t.nim 4 div-by-zero
+stmt-case-bool t.nim 5 div-by-zero
+stmt-case-char t.nim 6 div-by-zero
+stmt-case-empty-range t.nim 4 div-by-zero
+stmt-case-i16-1 t.nim 4 div-by-zero
+stmt-case-i16-2 t.nim 4 div-by-zero
+stmt-case-i16-3 t.nim 4 div-by-zero
+stmt-case-i16-32766 t.nim 4 div-by-zero
+stmt-case-i16-32767 t.nim 4 div-by-zero
+stmt-case-i16-4 t.nim 4 div-by-zero
+stmt-case-i16-5 t.nim 4 div-by-zero
+stmt-case-i16-6 t.nim 4 div-by-zero
+stmt-case-i16-7 t.nim 4 div-by-zero
+stmt-case-i16-8 t.nim 4 div-by-zero
+stmt-case-i16-9 t.nim 4 div-by-zero
+stmt-case-i16-m1 t.nim 4 div-by-zero
+stmt-case-i16-m32766 t.nim 4 div-by-zero
+stmt-case-i16-m32767 t.nim 4 div-by-zero
+stmt-case-i16-m32768 t.nim 4 div-by-zero
+stmt-case-i32-1 t.nim 4 div-by-zero
+stmt-case-i32-2 t.nim 4 div-by-zero
+stmt-case-i32-2147483646 t.nim 4 div-by-zero
+stmt-case-i32-2147483647 t.nim 4 div-by-zero
+stmt-case-i32-3 t.nim 4 div-by-zero
+stmt-case-i32-4 t.nim 4 div-by-zero
+stmt-case-i32-5 t.nim 4 div-by-zero
+stmt-case-i32-6 t.nim 4 div-by-zero
+stmt-case-i32-7 t.nim 4 div-by-zero
+stmt-case-i32-8 t.nim 4 div-by-zero
+stmt-case-i32-9 t.nim 4 div-by-zero
+stmt-case-i32-m1 t.nim 4 div-by-zero
+stmt-case-i32-m2147483646 t.nim 4 div-by-zero
+stmt-case-i32-m2147483647 t.nim 4 div-by-zero
+stmt-case-i32-m2147483648 t.nim 4 div-by-zero
+stmt-case-i64-1 t.nim 4 div-by-zero
+stmt-case-i64-2 t.nim 4 div-by-zero
+stmt-case-i64-3 t.nim 4 div-by-zero
+stmt-case-i64-4 t.nim 4 div-by-zero
+stmt-case-i64-5 t.nim 4 div-by-zero
+stmt-case-i64-6 t.nim 4 div-by-zero
+stmt-case-i64-7 t.nim 4 div-by-zero
+stmt-case-i64-8 t.nim 4 div-by-zero
+stmt-case-i64-9 t.nim 4 div-by-zero
+stmt-case-i64-9223372036854775806 t.nim 4 div-by-zero
+stmt-case-i64-9223372036854775807 t.nim 4 div-by-zero
+stmt-case-i64-m1 t.nim 4 div-by-zero
+stmt-case-i64-m9223372036854775806 t.nim 4 div-by-zero
+stmt-case-i64-m9223372036854775807 t.nim 4 div-by-zero
+stmt-case-i64-m9223372036854775808 t.nim 4 div-by-zero
+stmt-case-i8-1 t.nim 4 div-by-zero
+stmt-case-i8-126 t.nim 4 div-by-zero
+stmt-case-i8-127 t.nim 4 div-by-zero
+stmt-case-i8-2 t.nim 4 div-by-zero
+stmt-case-i8-3 t.nim 4 div-by-zero
+stmt-case-i8-4 t.nim 4 div-by-zero
+stmt-case-i8-5 t.nim 4 div-by-zero
+stmt-case-i8-6 t.nim 4 div-by-zero
+stmt-case-i8-7 t.nim 4 div-by-zero
+stmt-case-i8-8 t.nim 4 div-by-zero
+stmt-case-i8-9 t.nim 4 div-by-zero
+stmt-case-i8-m1 t.nim 4 div-by-zero
+stmt-case-i8-m126 t.nim 4 div-by-zero
+stmt-case-i8-m127 t.nim 4 div-by-zero
+stmt-case-i8-m128 t.nim 4 div-by-zero
+stmt-case-large-dense t.nim 4 div-by-zero
+stmt-case-many-values t.nim 4 div-by-zero
+stmt-case-negative-range t.nim 6 div-by-zero
+stmt-case-nested t.nim 4 div-by-zero
+stmt-case-no-else-no-match t.nim 4 div-by-zero
+stmt-case-no-fallthrough t.nim 4 div-by-zero
+stmt-case-only-else t.nim 4 div-by-zero
+stmt-case-range-single-value t.nim 4 div-by-zero
+stmt-case-ret-in-branch t.nim 6 div-by-zero
+stmt-case-selector-expression t.nim 5 div-by-zero
+stmt-case-sparse t.nim 4 div-by-zero
+stmt-case-suf-value t.nim 4 div-by-zero
+stmt-case-symbol-enum t.nim 5 div-by-zero
+stmt-case-u16-0 t.nim 4 div-by-zero
+stmt-case-u16-1 t.nim 4 div-by-zero
+stmt-case-u16-2 t.nim 4 div-by-zero
+stmt-case-u16-20 t.nim 4 div-by-zero
+stmt-case-u16-22 t.nim 4 div-by-zero
+stmt-case-u16-23 t.nim 4 div-by-zero
+stmt-case-u16-3 t.nim 4 div-by-zero
+stmt-case-u16-30 t.nim 4 div-by-zero
+stmt-case-u16-4 t.nim 4 div-by-zero
+stmt-case-u16-5 t.nim 4 div-by-zero
+stmt-case-u16-6 t.nim 4 div-by-zero
+stmt-case-u16-65534 t.nim 4 div-by-zero
+stmt-case-u16-65535 t.nim 4 div-by-zero
+stmt-case-u16-7 t.nim 4 div-by-zero
+stmt-case-u16-8 t.nim 4 div-by-zero
+stmt-case-u16-9 t.nim 4 div-by-zero
+stmt-case-u32-0 t.nim 4 div-by-zero
+stmt-case-u32-1 t.nim 4 div-by-zero
+stmt-case-u32-2 t.nim 4 div-by-zero
+stmt-case-u32-20 t.nim 4 div-by-zero
+stmt-case-u32-22 t.nim 4 div-by-zero
+stmt-case-u32-23 t.nim 4 div-by-zero
+stmt-case-u32-3 t.nim 4 div-by-zero
+stmt-case-u32-30 t.nim 4 div-by-zero
+stmt-case-u32-4 t.nim 4 div-by-zero
+stmt-case-u32-4294967294 t.nim 4 div-by-zero
+stmt-case-u32-4294967295 t.nim 4 div-by-zero
+stmt-case-u32-5 t.nim 4 div-by-zero
+stmt-case-u32-6 t.nim 4 div-by-zero
+stmt-case-u32-7 t.nim 4 div-by-zero
+stmt-case-u32-8 t.nim 4 div-by-zero
+stmt-case-u32-9 t.nim 4 div-by-zero
+stmt-case-u64-0 t.nim 4 div-by-zero
+stmt-case-u64-1 t.nim 4 div-by-zero
+stmt-case-u64-18446744073709551614 t.nim 4 div-by-zero
+stmt-case-u64-18446744073709551615 t.nim 4 div-by-zero
+stmt-case-u64-2 t.nim 4 div-by-zero
+stmt-case-u64-20 t.nim 4 div-by-zero
+stmt-case-u64-22 t.nim 4 div-by-zero
+stmt-case-u64-23 t.nim 4 div-by-zero
+stmt-case-u64-3 t.nim 4 div-by-zero
+stmt-case-u64-30 t.nim 4 div-by-zero
+stmt-case-u64-4 t.nim 4 div-by-zero
+stmt-case-u64-5 t.nim 4 div-by-zero
+stmt-case-u64-6 t.nim 4 div-by-zero
+stmt-case-u64-7 t.nim 4 div-by-zero
+stmt-case-u64-8 t.nim 4 div-by-zero
+stmt-case-u64-9 t.nim 4 div-by-zero
+stmt-case-u8-0 t.nim 4 div-by-zero
+stmt-case-u8-1 t.nim 4 div-by-zero
+stmt-case-u8-2 t.nim 4 div-by-zero
+stmt-case-u8-20 t.nim 4 div-by-zero
+stmt-case-u8-22 t.nim 4 div-by-zero
+stmt-case-u8-23 t.nim 4 div-by-zero
+stmt-case-u8-254 t.nim 4 div-by-zero
+stmt-case-u8-255 t.nim 4 div-by-zero
+stmt-case-u8-3 t.nim 4 div-by-zero
+stmt-case-u8-30 t.nim 4 div-by-zero
+stmt-case-u8-4 t.nim 4 div-by-zero
+stmt-case-u8-5 t.nim 4 div-by-zero
+stmt-case-u8-6 t.nim 4 div-by-zero
+stmt-case-u8-7 t.nim 4 div-by-zero
+stmt-case-u8-8 t.nim 4 div-by-zero
+stmt-case-u8-9 t.nim 4 div-by-zero
+stmt-const-array t.nim 6 div-by-zero
+stmt-const-float t.nim 4 div-by-zero
+stmt-const-i16 t.nim 5 div-by-zero
+stmt-const-i32 t.nim 5 div-by-zero
+stmt-const-i64 t.nim 5 div-by-zero
+stmt-const-i8 t.nim 5 div-by-zero
+stmt-const-inside-proc t.nim 4 div-by-zero
+stmt-const-object t.nim 5 div-by-zero
+stmt-const-string t.nim 4 div-by-zero
+stmt-const-u16 t.nim 5 div-by-zero
+stmt-const-u32 t.nim 5 div-by-zero
+stmt-const-u64 t.nim 5 div-by-zero
+stmt-const-u8 t.nim 5 div-by-zero
+stmt-continue-with-call t.nim 4 div-by-zero
+stmt-discard t.nim 4 div-by-zero
+stmt-gvar-empty-is-zero t.nim 8 div-by-zero
+stmt-gvar-i16 t.nim 5 div-by-zero
+stmt-gvar-i32 t.nim 5 div-by-zero
+stmt-gvar-i64 t.nim 5 div-by-zero
+stmt-gvar-i8 t.nim 5 div-by-zero
+stmt-gvar-inside-proc t.nim 6 div-by-zero
+stmt-gvar-pragma-align-1 t.nim 5 div-by-zero
+stmt-gvar-pragma-align-16 t.nim 5 div-by-zero
+stmt-gvar-pragma-align-2 t.nim 5 div-by-zero
+stmt-gvar-pragma-align-32 t.nim 5 div-by-zero
+stmt-gvar-pragma-align-4 t.nim 5 div-by-zero
+stmt-gvar-pragma-align-64 t.nim 5 div-by-zero
+stmt-gvar-pragma-align-8 t.nim 5 div-by-zero
+stmt-gvar-pragma-exportc t.nim 4 div-by-zero
+stmt-gvar-pragma-exportc-bare t.nim 4 div-by-zero
+stmt-gvar-shared-by-procs t.nim 4 div-by-zero
+stmt-gvar-u16 t.nim 5 div-by-zero
+stmt-gvar-u32 t.nim 5 div-by-zero
+stmt-gvar-u64 t.nim 5 div-by-zero
+stmt-gvar-u8 t.nim 5 div-by-zero
+stmt-if-conditions-evaluated-in-order t.nim 4 div-by-zero
+stmt-if-elif-not-taken t.nim 4 div-by-zero
+stmt-if-elif-taken t.nim 4 div-by-zero
+stmt-if-else t.nim 5 div-by-zero
+stmt-if-empty-body t.nim 4 div-by-zero
+stmt-if-first-true-wins t.nim 4 div-by-zero
+stmt-if-nested t.nim 4 div-by-zero
+stmt-if-three-elif-0 t.nim 4 div-by-zero
+stmt-if-three-elif-1 t.nim 4 div-by-zero
+stmt-if-three-elif-2 t.nim 4 div-by-zero
+stmt-if-three-elif-3 t.nim 4 div-by-zero
+stmt-ite-chain-0 t.nim 4 div-by-zero
+stmt-ite-chain-1 t.nim 4 div-by-zero
+stmt-ite-chain-2 t.nim 4 div-by-zero
+stmt-ite-chain-3 t.nim 4 div-by-zero
+stmt-ite-condition-once t.nim 5 div-by-zero
+stmt-ite-else t.nim 5 div-by-zero
+stmt-ite-empty-branches t.nim 4 div-by-zero
+stmt-ite-then t.nim 5 div-by-zero
+stmt-ite-with-join-and-label t.nim 4 div-by-zero
+stmt-jmp-backward t.nim 4 div-by-zero
+stmt-jmp-forward t.nim 4 div-by-zero
+stmt-jmp-in-case-branch t.nim 4 div-by-zero
+stmt-jmp-into-scope t.nim 4 div-by-zero
+stmt-jmp-out-of-scopes t.nim 4 div-by-zero
+stmt-jmp-out-of-while t.nim 4 div-by-zero
+stmt-jmp-over-var-init t.nim 4 div-by-zero
+stmt-jmp-two-labels t.nim 4 div-by-zero
+stmt-lab-fallthrough t.nim 4 div-by-zero
+stmt-lab-same-name-two-procs t.nim 5 div-by-zero
+stmt-lab-unused t.nim 4 div-by-zero
+stmt-loop-break-legacy t.nim 4 div-by-zero
+stmt-loop-continue-cond t.nim 4 div-by-zero
+stmt-loop-continue-empty-jmp t.nim 4 div-by-zero
+stmt-loop-continue-reads-body-local t.nim 4 div-by-zero
+stmt-loop-guarded-while t.nim 5 div-by-zero
+stmt-loop-jmp-out-of-two t.nim 4 div-by-zero
+stmt-loop-nested t.nim 4 div-by-zero
+stmt-loop-ret-inside t.nim 4 div-by-zero
+stmt-loop-runs-once t.nim 4 div-by-zero
+stmt-mflag-false-at-start t.nim 5 div-by-zero
+stmt-mflag-in-ite t.nim 5 div-by-zero
+stmt-mflag-set-in-loop t.nim 5 div-by-zero
+stmt-ret-empty t.nim 5 div-by-zero
+stmt-ret-from-nested t.nim 4 div-by-zero
+stmt-ret-skips-rest t.nim 5 div-by-zero
+stmt-ret-void-end t.nim 4 div-by-zero
+stmt-scope-empty t.nim 4 div-by-zero
+stmt-scope-nested-deep t.nim 4 div-by-zero
+stmt-scope-shadows t.nim 5 div-by-zero
+stmt-scope-sibling-same-name t.nim 4 div-by-zero
+stmt-scope-var-inside t.nim 4 div-by-zero
+stmt-scope-without-stmts t.nim 4 div-by-zero
+stmt-stmts-nested t.nim 4 div-by-zero
+stmt-stmts-shadows t.nim 5 div-by-zero
+stmt-tvar-empty-is-zero t.nim 4 div-by-zero
+stmt-tvar-i16 t.nim 5 div-by-zero
+stmt-tvar-i32 t.nim 5 div-by-zero
+stmt-tvar-i64 t.nim 5 div-by-zero
+stmt-tvar-i8 t.nim 5 div-by-zero
+stmt-tvar-inside-proc t.nim 5 div-by-zero
+stmt-tvar-u16 t.nim 5 div-by-zero
+stmt-tvar-u32 t.nim 5 div-by-zero
+stmt-tvar-u64 t.nim 5 div-by-zero
+stmt-tvar-u8 t.nim 5 div-by-zero
+stmt-var-empty-then-asgn t.nim 4 div-by-zero
+stmt-var-in-loop-reinit t.nim 4 div-by-zero
+stmt-var-init t.nim 4 div-by-zero
+stmt-var-init-from-var t.nim 4 div-by-zero
+stmt-var-pragma-align-1 t.nim 6 div-by-zero
+stmt-var-pragma-align-16 t.nim 6 div-by-zero
+stmt-var-pragma-align-2 t.nim 6 div-by-zero
+stmt-var-pragma-align-32 t.nim 6 div-by-zero
+stmt-var-pragma-align-4 t.nim 6 div-by-zero
+stmt-var-pragma-align-64 t.nim 6 div-by-zero
+stmt-var-pragma-align-8 t.nim 6 div-by-zero
+stmt-var-pragma-attr t.nim 4 div-by-zero
+stmt-var-pragma-static t.nim 5 div-by-zero
+stmt-var-pragma-was t.nim 4 div-by-zero
+stmt-var-type-omitted t.nim 4 div-by-zero
+stmt-vflag-jtrue-jumps t.nim 4 div-by-zero
+stmt-vflag-jtrue-out-of-loop t.nim 4 div-by-zero
+stmt-vflag-no-jtrue t.nim 4 div-by-zero
+stmt-vflag-two-uses t.nim 4 div-by-zero
+stmt-vflag-two-uses-jump t.nim 4 div-by-zero
+stmt-while-break t.nim 4 div-by-zero
+stmt-while-break-inner-only t.nim 5 div-by-zero
+stmt-while-condition-each-pass t.nim 5 div-by-zero
+stmt-while-counts t.nim 5 div-by-zero
+stmt-while-false t.nim 4 div-by-zero
+stmt-while-nested t.nim 4 div-by-zero
+top-asgn t.nim 4 div-by-zero
+top-call t.nim 4 div-by-zero
+top-case t.nim 4 div-by-zero
+top-discard t.nim 4 div-by-zero
+top-gvar-init-order t.nim 6 div-by-zero
+top-if t.nim 4 div-by-zero
+top-keepovf t.nim 4 div-by-zero
+top-lab-jmp t.nim 4 div-by-zero
+top-onerr t.nim 4 div-by-zero
+top-scope t.nim 4 div-by-zero
+top-statements-after-main t.nim 4 div-by-zero
+top-statements-in-order t.nim 4 div-by-zero
+top-var t.nim 4 div-by-zero
+top-while t.nim 4 div-by-zero
+type-bits-bool t.nim 5 div-by-zero
+type-bits-i8-3 t.nim 6 div-by-zero
+type-bits-i8-7 t.nim 6 div-by-zero
+type-bits-i8-8 t.nim 6 div-by-zero
+type-bits-pack-into-u32 t.nim 9 div-by-zero
+type-bits-signed-overflow t.nim 4 div-by-zero
+type-bits-u64-40 t.nim 5 div-by-zero
+type-bits-u8-1 t.nim 7 div-by-zero
+type-bits-u8-3 t.nim 7 div-by-zero
+type-bits-u8-7 t.nim 7 div-by-zero
+type-bits-u8-8 t.nim 7 div-by-zero
+type-bool-atomic t.nim 4 div-by-zero
+type-cppref-in-c t.nim 5 div-by-zero
+type-cppref-ro t.nim 4 div-by-zero
+type-field-align-16 t.nim 7 div-by-zero
+type-field-align-2 t.nim 7 div-by-zero
+type-field-align-32 t.nim 7 div-by-zero
+type-field-align-4 t.nim 7 div-by-zero
+type-field-align-8 t.nim 7 div-by-zero
+type-field-pragma-was t.nim 4 div-by-zero
+type-field-pragmas-empty-dot t.nim 4 div-by-zero
+type-object-anon-object t.nim 6 div-by-zero
+type-object-empty-parent-slot t.nim 5 div-by-zero
+type-object-layout-bool-bool-i32 t.nim 9 div-by-zero
+type-object-layout-c8-c8-c8-i32 t.nim 10 div-by-zero
+type-object-layout-c8-ptr-bool t.nim 9 div-by-zero
+type-object-layout-f32-i8-f32 t.nim 9 div-by-zero
+type-object-layout-f64-f32 t.nim 8 div-by-zero
+type-object-layout-i16-i8-i8-i32 t.nim 10 div-by-zero
+type-object-layout-i32-i8 t.nim 8 div-by-zero
+type-object-layout-i32-u64-i32 t.nim 9 div-by-zero
+type-object-layout-i8 t.nim 7 div-by-zero
+type-object-layout-i8-f64 t.nim 8 div-by-zero
+type-object-layout-i8-i16-i8-i16 t.nim 10 div-by-zero
+type-object-layout-i8-i32 t.nim 8 div-by-zero
+type-object-layout-i8-i32-i8 t.nim 9 div-by-zero
+type-object-layout-i8-i8 t.nim 8 div-by-zero
+type-object-layout-i8-i8-u16-i32-u64 t.nim 11 div-by-zero
+type-object-layout-i8-u16 t.nim 8 div-by-zero
+type-object-layout-i8-u16-i32-u64-i8 t.nim 11 div-by-zero
+type-object-layout-i8-u16-i8 t.nim 9 div-by-zero
+type-object-layout-i8-u64 t.nim 8 div-by-zero
+type-object-layout-i8-u64-i8 t.nim 9 div-by-zero
+type-object-layout-packed-bool-bool-i32 t.nim 9 div-by-zero
+type-object-layout-packed-c8-c8-c8-i32 t.nim 10 div-by-zero
+type-object-layout-packed-c8-ptr-bool t.nim 9 div-by-zero
+type-object-layout-packed-f32-i8-f32 t.nim 9 div-by-zero
+type-object-layout-packed-f64-f32 t.nim 8 div-by-zero
+type-object-layout-packed-i16-i8-i8-i32 t.nim 10 div-by-zero
+type-object-layout-packed-i32-i8 t.nim 8 div-by-zero
+type-object-layout-packed-i32-u64-i32 t.nim 9 div-by-zero
+type-object-layout-packed-i8-f64 t.nim 8 div-by-zero
+type-object-layout-packed-i8-i16-i8-i16 t.nim 10 div-by-zero
+type-object-layout-packed-i8-i32 t.nim 8 div-by-zero
+type-object-layout-packed-i8-i32-i8 t.nim 9 div-by-zero
+type-object-layout-packed-i8-i8 t.nim 8 div-by-zero
+type-object-layout-packed-i8-i8-u16-i32-u64 t.nim 11 div-by-zero
+type-object-layout-packed-i8-u16 t.nim 8 div-by-zero
+type-object-layout-packed-i8-u16-i32-u64-i8 t.nim 11 div-by-zero
+type-object-layout-packed-i8-u16-i8 t.nim 9 div-by-zero
+type-object-layout-packed-i8-u64 t.nim 8 div-by-zero
+type-object-layout-packed-i8-u64-i8 t.nim 9 div-by-zero
+type-object-layout-packed-ptr-i8-ptr t.nim 9 div-by-zero
+type-object-layout-packed-u16-i8 t.nim 8 div-by-zero
+type-object-layout-packed-u16-u16-u16 t.nim 9 div-by-zero
+type-object-layout-packed-u64-i32-u16-i8 t.nim 10 div-by-zero
+type-object-layout-packed-u64-i8 t.nim 8 div-by-zero
+type-object-layout-ptr-i8-ptr t.nim 9 div-by-zero
+type-object-layout-u16-i8 t.nim 8 div-by-zero
+type-object-layout-u16-u16-u16 t.nim 9 div-by-zero
+type-object-layout-u64-i32-u16-i8 t.nim 10 div-by-zero
+type-object-layout-u64-i8 t.nim 8 div-by-zero
+type-object-nested-value t.nim 6 div-by-zero
+type-object-no-fields t.nim 4 div-by-zero
+type-ptr-void-roundtrip t.nim 5 div-by-zero
+type-qualifier-atomic-aptr t.nim 5 div-by-zero
+type-qualifier-atomic-bool t.nim 6 div-by-zero
+type-qualifier-atomic-c8 t.nim 6 div-by-zero
+type-qualifier-atomic-f32 t.nim 6 div-by-zero
+type-qualifier-atomic-f64 t.nim 6 div-by-zero
+type-qualifier-atomic-i16 t.nim 6 div-by-zero
+type-qualifier-atomic-i32 t.nim 6 div-by-zero
+type-qualifier-atomic-i64 t.nim 6 div-by-zero
+type-qualifier-atomic-i8 t.nim 6 div-by-zero
+type-qualifier-atomic-ptr t.nim 5 div-by-zero
+type-qualifier-atomic-u16 t.nim 6 div-by-zero
+type-qualifier-atomic-u32 t.nim 6 div-by-zero
+type-qualifier-atomic-u64 t.nim 6 div-by-zero
+type-qualifier-atomic-u8 t.nim 6 div-by-zero
+type-qualifier-restrict-aptr t.nim 5 div-by-zero
+type-qualifier-restrict-ptr t.nim 5 div-by-zero
+type-qualifier-ro-aptr t.nim 5 div-by-zero
+type-qualifier-ro-bool t.nim 5 div-by-zero
+type-qualifier-ro-c8 t.nim 5 div-by-zero
+type-qualifier-ro-f32 t.nim 5 div-by-zero
+type-qualifier-ro-f64 t.nim 5 div-by-zero
+type-qualifier-ro-i16 t.nim 5 div-by-zero
+type-qualifier-ro-i32 t.nim 5 div-by-zero
+type-qualifier-ro-i64 t.nim 5 div-by-zero
+type-qualifier-ro-i8 t.nim 5 div-by-zero
+type-qualifier-ro-pointee t.nim 5 div-by-zero
+type-qualifier-ro-ptr t.nim 5 div-by-zero
+type-qualifier-ro-u16 t.nim 5 div-by-zero
+type-qualifier-ro-u32 t.nim 5 div-by-zero
+type-qualifier-ro-u64 t.nim 5 div-by-zero
+type-qualifier-ro-u8 t.nim 5 div-by-zero
+type-qualifier-two t.nim 4 div-by-zero
+type-sizeof-aptr-c8 t.nim 5 div-by-zero
+type-sizeof-aptr-f64 t.nim 5 div-by-zero
+type-sizeof-bool t.nim 6 div-by-zero
+type-sizeof-c8 t.nim 6 div-by-zero
+type-sizeof-f32 t.nim 6 div-by-zero
+type-sizeof-f64 t.nim 6 div-by-zero
+type-sizeof-i16 t.nim 6 div-by-zero
+type-sizeof-i32 t.nim 6 div-by-zero
+type-sizeof-i64 t.nim 6 div-by-zero
+type-sizeof-i8 t.nim 6 div-by-zero
+type-sizeof-proctype t.nim 5 div-by-zero
+type-sizeof-proctype-named t.nim 5 div-by-zero
+type-sizeof-proctype-param t.nim 5 div-by-zero
+type-sizeof-ptr-i8 t.nim 5 div-by-zero
+type-sizeof-ptr-object t.nim 5 div-by-zero
+type-sizeof-ptr-ptr t.nim 5 div-by-zero
+type-sizeof-ptr-void t.nim 5 div-by-zero
+type-sizeof-u16 t.nim 6 div-by-zero
+type-sizeof-u32 t.nim 6 div-by-zero
+type-sizeof-u64 t.nim 6 div-by-zero
+type-sizeof-u8 t.nim 6 div-by-zero
+type-vector-pragma t.nim 4 div-by-zero
+type-vector-pragma-bare t.nim 4 div-by-zero
+union-case-active-branch t.nim 6 div-by-zero
+union-case-copy t.nim 6 div-by-zero
+union-case-else-branch t.nim 4 div-by-zero
+union-case-empty-branch t.nim 4 div-by-zero
+union-case-enum-discriminator-ranges t.nim 4 div-by-zero
+union-case-inactive-branch-read t.nim 4 div-by-zero
+union-case-layout t.nim 10 div-by-zero
+union-case-oconstr t.nim 5 div-by-zero
+union-case-only-else-empty t.nim 5 div-by-zero
+union-case-without-discriminator t.nim 4 div-by-zero
+union-empty t.nim 4 div-by-zero
+union-inside-object t.nim 7 div-by-zero
+union-mixed-forms t.nim 4 div-by-zero
+union-nested-union t.nim 5 div-by-zero
+union-oconstr-one-member t.nim 4 div-by-zero
+union-plain-float-bits t.nim 4 div-by-zero
+union-plain-low-byte t.nim 4 div-by-zero
+union-plain-same-size-signedness t.nim 4 div-by-zero
+union-plain-size t.nim 7 div-by-zero
+union-plain-with-anon-object t.nim 6 div-by-zero
+union-plain-write-read-same t.nim 5 div-by-zero
+varargs-in-leng-proc t.nim 4 div-by-zero
+varargs-snprintf-float t.nim 6 div-by-zero
+varargs-snprintf-int t.nim 8 div-by-zero
+varargs-snprintf-many t.nim 5 div-by-zero
+varargs-snprintf-no-extra t.nim 5 div-by-zero
+varargs-snprintf-string-and-i64 t.nim 6 div-by-zero
+varargs-with-type t.nim 4 div-by-zero

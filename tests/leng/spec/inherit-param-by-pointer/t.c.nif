@@ -1,0 +1,14 @@
+(.nif27)
+(stmts@,1,t.nim
+ (type :A.0. . (object . (fld :a.0 . (i 8)) (fld :a2.0 . (i 64))))
+ (type :B.0. . (object A.0. (fld :b.0 . (i 8)) (fld :b2.0 . (i 32))))
+ (type :C.0. . (object B.0. (fld :c.0 . (i 16))))
+ (proc :bump.0. (params (param :p.0 . (ptr A.0.))) (void) . (stmts (asgn (dot (deref p.0) a2.0 0) (add (i 64) (dot (deref p.0) a2.0 0) 1))))
+ (proc@,1 :main.0. (params) (i 32) (pragmas (exportc "main"))
+  (stmts
+   (var :o.0 . C.0. .)
+   (asgn (dot o.0 a2.0 2) 41)
+   (call bump.0. (addr (baseobj A.0. 2 o.0)))
+   (if@,1 (elif (not (eq (dot o.0 a2.0 2) 42)) (stmts (ret 11))))
+   (var :zz.0 . (i 32) 0)
+   (ret@,2 (div (i 32) 1 zz.0)))))

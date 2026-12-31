@@ -1,0 +1,10 @@
+(.nif27)
+(stmts@,1,t.nim
+ (proc :exit.0. (params (param :x.0 . (i 32))) (void) (pragmas (importc "exit") (header "<stdlib.h>")) .)
+ (proc@,1 :main.0. (params) (i 32) (pragmas (exportc "main"))
+  (stmts
+   (var :r.0 . (i 32) 1)
+   (if (elif (eq r.0 0) (stmts (call exit.0. 3))))
+   (if@,1 (elif (not (eq r.0 1)) (stmts (ret 11))))
+   (var :zz.0 . (i 32) 0)
+   (ret@,2 (div (i 32) 1 zz.0)))))

@@ -99,6 +99,7 @@ proc noPos*(): SrcPos = SrcPos(file: "", line: 0'i32, col: 0'i32)
 var libraryFolder = ""       ## the last one that was looked up
 var otherFolder = ""
 var nimFolder* = ""          ## the library of Nim 2, for a program in this language
+var reportFolder* = ""       ## where lengi was started, with a slash at the end
 
 proc isLibraryFolder(file: string; size: int): bool =
   ## Not every folder `lib/std` belongs to Nimony. A file that cannot be found counts as one of the library, because
@@ -133,6 +134,12 @@ proc libraryPart*(file: string): int =
   let tool = file.find(Tools)
   result = -1
   if tool >= 0 and fileExists(path(file.substr(0, tool) & "lib/std/system.nim")): result = tool + "/src/".len
+
+proc ownFile*(file: string): string =
+  ## Without the folder where lengi was started. Nimony names the files of its programs like this, GCC and Nim 2 write
+  ## whole paths.
+  if reportFolder.len > 0 and file.startsWith(reportFolder) and libraryPart(file) < 0: file.substr(reportFolder.len)
+  else: file
 
 proc plural*(n: int; what: string): string =
   ## "1 byte", "2 bytes"

@@ -3,4 +3,4 @@ lengi: error: uninit-use: arithmetic uses an uninitialised value
   called from tests/bad/c/own_c_uninit.c(6, 24) in run
   called from tests/bad/own_c_uninit.nim(5, 6) in the top level of own_c_uninit.nim
   the unset bytes come from variable result at tests/bad/c/own_c_uninit.c(2, 7)
-  help: alloc and {.noinit.} variables start without a value. Set every byte before it is read, or use alloc0.
+  help: local variables and the memory of malloc start without a value, also the new part after realloc. Set every byte before it is read, or use calloc.

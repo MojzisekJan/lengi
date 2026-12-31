@@ -1,0 +1,1 @@
+lengi: PROGRAM/t.c.nif(3, 87): a character literal is one character or \HH between two ' and no more

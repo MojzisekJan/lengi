@@ -1,0 +1,17 @@
+(.nif27)
+(stmts@,1,t.nim
+ (type :A.0. . (object . (fld :a.0 . (i 8)) (fld :a2.0 . (i 64))))
+ (type :B.0. . (object A.0. (fld :b.0 . (i 8)) (fld :b2.0 . (i 32))))
+ (type :C.0. . (object B.0. (fld :c.0 . (i 16))))
+ (proc@,1 :main.0. (params) (i 32) (pragmas (exportc "main"))
+  (stmts
+   (if@,1 (elif (not (eq (sizeof A.0.) 16)) (stmts (ret 11))))
+   (if@,2 (elif (not (eq (sizeof B.0.) 24)) (stmts (ret 12))))
+   (if@,3 (elif (not (eq (sizeof C.0.) 32)) (stmts (ret 13))))
+   (if@,4 (elif (not (eq (alignof C.0.) 8)) (stmts (ret 14))))
+   (var :o.0 . C.0. .)
+   (if@,5 (elif (not (eq (cast (u 64) (addr (dot o.0 a.0 2))) (cast (u 64) (addr o.0)))) (stmts (ret 15))))
+   (if@,6 (elif (not (eq (sub (u 64) (cast (u 64) (addr (dot o.0 b.0 1))) (cast (u 64) (addr o.0))) 16u)) (stmts (ret 16))))
+   (if@,7 (elif (not (eq (sub (u 64) (cast (u 64) (addr (dot o.0 c.0 0))) (cast (u 64) (addr o.0))) 24u)) (stmts (ret 17))))
+   (var :zz.0 . (i 32) 0)
+   (ret@,8 (div (i 32) 1 zz.0)))))

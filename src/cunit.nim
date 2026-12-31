@@ -85,7 +85,7 @@ type
     NotN, NegN, ComplementN,
     CastN,          ## a
     DecayN,         ## a: an array, the value is the address of its first element
-    AddressN,       ## a
+    AddressN,       ## a, val: 1 for the copy of a struct that is a variable argument
     DerefN,         ## a
     IndexN,         ## a: an array in place, b
     MemberN,        ## a, val: the field `val` of its record type
@@ -202,6 +202,7 @@ type
     problemToken*: int
     globals*: seq[NameId]     ## what the file declares outside of functions
     isShared*: bool           ## its static functions can be called from outside, it is an `emit` or a header
+    procNames*: seq[string]   ## for an `emit` in a proc: its variables, as the C code of the compiler names them
     lost*: seq[Lost]
     constructors*, destructors*: seq[NameId]        ## the functions with these attributes, in the order of the file
     pointed*: seq[int32]      ## the labels whose address the function takes
@@ -265,6 +266,9 @@ proc text*(u: CUnit; word: int32): string = u.w.names[int(word)]
 proc whyUnknown*(u: CUnit; word: int32): string =
   ## The problem with the declaration of this name, "" for a name that the file does not declare.
   result = ""
+  if u.text(word) in u.procNames:
+    return ", which is a variable of the proc in the C code of the compiler. Put the variable itself into the " &
+           "emit: {.emit: [x, \" = 1;\"].}"
   for k in 0 ..< u.lost.len:
     let l = u.lost[k]
     var depth = 0
@@ -592,7 +596,7 @@ proc newUnit*(path: string; number: int; pool: Pool): CUnit =
                 innerNames: 0, byLinkName: initTable[string, NameId](), blocks: @[], labels: @[], cases: @[], scope: -1'i32,
                 switches: @[], switchTypes: @[], switchScopes: @[], switchCount: 0'i32, loops: 0,
                 function: -1'i32, counter: 0, pack: 0, packs: @[], packNames: @[], problem: "", problemToken: 0,
-                globals: @[], isShared: false, lost: @[],
+                globals: @[], isShared: false, procNames: @[], lost: @[],
                 constructors: @[], destructors: @[], pointed: @[], pointerJumps: @[], allocas: 0'i32, root: "",
                 fileIds: @[], intrinsics: initTable[string, SymId](),
                 looseTypes: initTable[TypeId, TypeId](), firstNode: 0, firstText: 0, nesting: 0)

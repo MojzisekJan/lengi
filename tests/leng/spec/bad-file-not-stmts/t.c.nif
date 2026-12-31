@@ -1,0 +1,2 @@
+(.nif27)
+(proc :main.0. (params) (i 32) . (stmts (ret 0)))

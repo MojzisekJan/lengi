@@ -66,7 +66,7 @@ proc assignValue(c: var Lower; dest, v: Val) =
 proc variableArray(c: var Lower; n: Cursor; s: SymId; ty: Ty; bytes: Cursor) =
   ## `T a[n]` in a C file, the value of the declaration is the size.
   let size = inReg(c, expr(c, bytes))
-  c.locals[s] = memVal(c.slot, 0'i64, ty, ty.align)
+  setLocal c, s, memVal(c.slot, 0'i64, ty, ty.align)
   emit c, OpAllocBytes, c.slot, size, 0'i32, newVar(c, symName(c.m.prog, s), ty, ty.align, n)
   inc c.slot
 
@@ -88,7 +88,7 @@ proc variable(c: var Lower; n: Cursor) =
     return
   let isInNewReg = inferredValue.kind == VReg and inferredValue.reg >= start
   let v = if isInNewReg and not needsMemory(c, s, ty): inferredValue else: newHome(c, n, s, d.pragmas, ty)
-  c.locals[s] = v
+  setLocal c, s, v
   when FusesProducts: c.types[s] = varType(c.m.layout, n, c.types)
   let next = c.next
   if isInferred: assignValue c, v, inferredValue
@@ -96,6 +96,17 @@ proc variable(c: var Lower; n: Cursor) =
   if d.value.exprKind == AddrC and unpar(sub(d.value)).exprKind == DotC and c.length != NoLength:
     c.lengths[s] = (c.length, c.lengthOf)
   c.next = next
+
+proc programVariable(c: var Lower; n: Cursor) =
+  ## A variable of a proc that lives as long as the program: `gvar`, `tvar`, `const`, and a `var` that is `(static)`.
+  ## It gets its first value once, before it is used for the first time.
+  let s = symId(sub(n), c.m.prog.pool)
+  if not hasDecl(c.m.prog, s): setDecl c.m.prog, s, n
+  elif findDecl(c.m.prog, s).toUniqueId != n.toUniqueId:
+    unsupported c, tagName(c.m.prog.tags, resolvedTagId(n)) & " in a proc with a name that is declared twice: " &
+      c.m.prog.pool.symString(s)
+    return
+  setNoLocal c, s
 
 proc assignObject(c: var Lower; lhs, rhs: Cursor) =
   ## The new value may be computed from the old one, so nothing is written before all fields are known.
@@ -293,7 +304,7 @@ proc loop(c: var Lower; body: Cursor; cond: Cursor; hasCond: bool) =
 proc continueStmt(c: var Lower; n: Cursor) =
   ## `(continue X)` is `if (!X) break;`, in front of the closing brace of the loop.
   let x = sub(n)
-  if not x.hasMore or x.kind == DotToken: return
+  if not x.hasMore or x.kind == DotToken or c.breaks.len == 0: return
   let again = newLabel(c)
   let saved = c.next
   condJump c, x, again, true
@@ -443,14 +454,16 @@ proc simpleStmt(c: var Lower; n: Cursor) =
   of LoopS: loop c, sub(n), sub(n), false
   of ContinueS: continueStmt c, n
   of CaseS: caseStmt c, n
-  of BreakS: goto c, c.breaks[c.breaks.len-1]
+  of BreakS:
+    if c.breaks.len > 0: goto c, c.breaks[c.breaks.len-1]
+    else: unsupported c, "break outside of a loop and a case"
   of LabS: here c, namedLabel(c, symId(sub(n), c.m.prog.pool))
   of JmpS: goto c, namedLabel(c, symId(sub(n), c.m.prog.pool))
   of JtrueS:
     goto c, namedLabel(c, symId(lastChild(n), c.m.prog.pool))
   of EmitS: emitted c, n
   of TryS, RaiseS: unsupported c, "C++ exceptions"
-  else: unsupported c, "statement"
+  else: unsupported c, "statement " & tagName(c.m.prog.tags, resolvedTagId(n))
   c.next = saved
 
 proc endsWithReturn(c: Lower; n: Cursor): bool =
@@ -506,10 +519,13 @@ proc stmt(c: var Lower; n: Cursor) =
     stmts c, n
     closeBlock c
     c.inlined = outer
-  of VarS: variable c, n
+  of VarS:
+    if hasPragma(second(n), StaticP): programVariable c, n
+    else: variable c, n
+  of GvarS, TvarS, ConstS: programVariable c, n
   of MflagS:
     let r = tmp(c)
-    c.locals[symId(sub(n), c.m.prog.pool)] = regVal(r, boolTy(c))
+    setLocal c, symId(sub(n), c.m.prog.pool), regVal(r, boolTy(c))
     emit c, OpConst, r, 0'i32, 0'i32
   of VflagS: c.vflags.incl symId(sub(n), c.m.prog.pool)
   else: simpleStmt c, n
@@ -668,6 +684,22 @@ proc refuseEmit*(m: Machine; n: Cursor) =
   layoutFrame c, 0
   openBlock c
   unsupported c, "emit at module level" & m.prog.emitProblem
+  finish c
+  m.pending.add p
+
+proc topLevel*(m: Machine; list: seq[Cursor]; problem: string) =
+  ## The statements outside of the procs. C runs them before `main`, in the order of the file.
+  let p = newProc(SymId(0), "the statements outside of the procs", list[0],
+                  Sig(params: @[], ret: voidTy(), varargs: false))
+  var c = newLower(m, p, list[0])
+  for n in list: survey c, n
+  layoutFrame c, 0
+  openBlock c
+  if c.usesOvf: emit c, OpConst, c.ovfReg, 0'i32, 0'i32
+  if problem.len > 0: unsupported c, problem
+  else:
+    for n in list: stmt c, n
+  emit c, OpStop, 0'i32, 0'i32, 0'i32
   finish c
   m.pending.add p
 

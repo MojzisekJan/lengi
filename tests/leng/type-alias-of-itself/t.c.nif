@@ -1,0 +1,4 @@
+(.nif27)
+(stmts@,1,t.nim
+ (type :A.0. . A.0.)
+ (proc@,1 :main.0. (params) (i 32) (pragmas (exportc "main")) (stmts (discard (sizeof A.0.)) (ret 0))))

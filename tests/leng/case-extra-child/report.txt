@@ -1,0 +1,1 @@
+lengi: PROGRAM/t.c.nif(3, 102): `99` is no branch of a `case`, its form is `(case EXPR (of (ranges VALUE+) STMT)* (else STMT)?)`

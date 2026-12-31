@@ -150,25 +150,157 @@ proc addText(p: Program; name, text: string; unit: var nil CUnit): string =
   removeFiles temporary
   if result.len == 0: unit = addUnit(p, name, c, root, true)
 
+const
+  NimProc = "lengi_nim_"       ## stands in the C code for a proc of Nim, the number of the proc follows
+  # These attributes change the machine code or the messages of the C compiler, and not what a proc does.
+  QuietAttributes = ["target", "noinline", "always_inline", "cold", "hot", "flatten", "used", "unused", "optimize",
+                     "nothrow", "leaf", "noclone", "no_icf", "externally_visible", "deprecated", "visibility",
+                     "warn_unused_result", "no_instrument_function", "no_sanitize", "no_sanitize_address",
+                     "no_sanitize_thread", "no_sanitize_undefined", "no_stack_protector", "no_split_stack"]
+
+proc emittedName(p: Program; x: Cursor; procs: var seq[SymId]; includes, problem: var string): string =
+  ## What the C compiler writes for a name of Nim in an `emit` outside of the procs. A name with `importc` or `exportc`
+  ## is its C name. Any other proc gets a name of its own here, see `procProblem`.
+  result = ""
+  if x.kind != Symbol:
+    problem = " with a value that is no text and no name"
+    return
+  let s = symId(x, p.pool)
+  let d = if hasDecl(p, s): findDecl(p, s) else: default(Cursor)
+  if cursorIsNil(d) or d.stmtKind notin {ProcS, GvarS, TvarS, VarS, ConstS}:
+    problem = " with the name " & symName(p, s) & ", which is no proc and no variable"
+    return
+  result = importName(p, s)
+  if result.len > 0:
+    let header = findPragma(pragmasOf(d), HeaderP)
+    if not cursorIsNil(header):
+      let line = includeLine(strVal(sub(header), p.pool)) & "\n"
+      if not includes.contains(line): includes.add line
+    return
+  let exported = findPragma(pragmasOf(d), ExportcP)
+  if not cursorIsNil(exported):
+    let arg = sub(exported)
+    result = if arg.hasMore and arg.kind == StrLit: strVal(arg, p.pool) else: p.pool.symBasename(s)
+  elif d.stmtKind == ProcS:
+    var at = procs.find(s)
+    if at < 0:
+      at = procs.len
+      procs.add s
+    result = NimProc & $at
+  else: problem = " with the variable " & symName(p, s) & " of Nim, which has no `exportc`"
+
+proc isNimProc(u: CUnit; i: int): bool =
+  i >= 0 and i < u.w.tokens.len and u.w.tokens[i].kind == NameToken and u.text(u.w.tokens[i].word).startsWith(NimProc)
+
+proc wordAt(u: CUnit; i: int): Word =
+  if i >= 0 and i < u.w.tokens.len: knownWord(u.w.tokens[i]) else: NoWord
+
+proc quietAttributes(u: CUnit; start: int; problem: var string): int =
+  ## The token behind the `__attribute__((...))` that begin at `start`, -1 if they are not written as expected.
+  ## `problem` names an attribute that could change what the proc does.
+  var k = start
+  while wordAt(u, k) == AttributeW:
+    if wordAt(u, k + 1) != LParen or wordAt(u, k + 2) != LParen: return -1
+    k += 3
+    while wordAt(u, k) != RParen:
+      if wordAt(u, k) == Comma:
+        inc k
+        continue
+      if k >= u.w.tokens.len or u.w.tokens[k].kind != NameToken: return -1
+      var name = u.text(u.w.tokens[k].word)
+      if name.len > 4 and name.startsWith("__") and name.endsWith("__"): name = name.substr(2, name.len - 3)
+      if name notin QuietAttributes:
+        problem = " with the attribute " & name & " for a proc of Nim"
+        return -1
+      inc k
+      if wordAt(u, k) == LParen:
+        var depth = 0
+        while k < u.w.tokens.len:
+          if wordAt(u, k) == LParen: inc depth
+          elif wordAt(u, k) == RParen:
+            dec depth
+            if depth == 0: break
+          inc k
+        inc k
+    if wordAt(u, k + 1) != RParen: return -1
+    k += 2
+  result = k
+
+proc procProblem(p: Program; u: CUnit; procs: seq[SymId]; at: var int): string =
+  ## A proc of Nim has no declaration that the C reader could use, so the C code may only name it in
+  ## `extern __typeof__(f) f __attribute__((...));`, which gives the proc attributes for the C compiler. The result
+  ## is "" if that is so, `at` becomes the token of the problem.
+  result = ""
+  var i = 0
+  while i < u.w.tokens.len:
+    if not isNimProc(u, i):
+      inc i
+      continue
+    at = i
+    let isOwn = wordAt(u, i - 1) == VoidW and wordAt(u, i + 1) == LParen and wordAt(u, i + 2) == RParen and
+                wordAt(u, i + 3) == Semicolon and wordAt(u, i - 2) in {NoWord, Semicolon}
+    var next = -1
+    if isOwn: next = i + 4
+    elif wordAt(u, i - 3) == ExternW and wordAt(u, i - 2) == TypeofW and wordAt(u, i - 1) == LParen and
+        wordAt(u, i + 1) == RParen and isNimProc(u, i + 2) and u.w.tokens[i + 2].word == u.w.tokens[i].word and
+        wordAt(u, i - 4) in {Semicolon, RBrace}:
+      next = quietAttributes(u, i + 3, result)
+      if next >= 0 and wordAt(u, next) != Semicolon: next = -1
+      if next >= 0: inc next
+    if next < 0:
+      if result.len == 0:
+        var number = 0
+        for c in u.text(u.w.tokens[i].word).substr(NimProc.len):
+          number = if c in {'0'..'9'} and number < procs.len: number * 10 + (ord(c) - ord('0')) else: procs.len
+        let name = if number < procs.len: symName(p, procs[number]) else: "?"
+        result = " that uses the proc " & name & " of Nim for more than attributes"
+      return
+    i = next
+
+proc emitWith(p: Program; u: CUnit; token: int): int =
+  ## The `emit` that the token is from, the first one if no line fits.
+  result = 0
+  if token < 0 or token >= u.w.tokens.len: return
+  let t = u.w.tokens[token]
+  let all = moduleEmits(p)
+  for i in 0 ..< all.len:
+    let pos = posOf(p, all[i])
+    if int(pos.line) == int(t.line) and int(t.file) < u.w.files.len and pos.file == u.w.files[int(t.file)]: return i
+
 proc loadEmits(p: Program) =
   ## `emit` outside of the procs, as one C file. The program does not start if a part of it cannot be read.
-  var text = ""
-  for n in moduleEmits(p):
-    let pos = posOf(p, n)
+  var text, includes = ""
+  var procs: seq[SymId] = @[]
+  let all = moduleEmits(p)
+  for i in 0 ..< all.len:
+    let pos = posOf(p, all[i])
     text.add "\n# " & $max(pos.line, 1) & " \"" & pos.file & "\"\n"
-    var x = sub(n)
+    var x = sub(all[i])
     while x.hasMore:
-      if x.kind != StrLit:
-        p.emitProblem = " with more than text"
-        return
-      text.add strVal(x, p.pool)
+      if x.kind == StrLit: text.add strVal(x, p.pool)
+      else:
+        var problem = ""
+        text.add emittedName(p, x, procs, includes, problem)
+        if problem.len > 0:
+          p.emitProblem = problem
+          p.emitProblemAt = i
+          return
       skip x
+  var declared = ""
+  for i in 0 ..< procs.len: declared.add "void " & NimProc & $i & "();\n"
   var unit: nil CUnit = nil
-  let problem = addText(p, "an emit", text, unit)
+  let problem = addText(p, "an emit", includes & declared & text, unit)
   if problem.len > 0: p.emitProblem = " (" & problem & ")"
   elif unit != nil:
+    var token = -1
     if unit.w.problem.len > 0: p.emitProblem = " with " & unit.w.problem
-    elif unit.lost.len > 0: p.emitProblem = " with " & unit.lost[0].problem
+    elif procs.len > 0:
+      let found = procProblem(p, unit, procs, token)
+      p.emitProblem = found
+    if p.emitProblem.len == 0 and unit.lost.len > 0:
+      p.emitProblem = " with " & unit.lost[0].problem
+      token = unit.lost[0].token
+    p.emitProblemAt = emitWith(p, unit, token)
 
 proc leavesEmit(w: Words): string =
   ## Why the code of an emit in a proc cannot be a function of its own, or "". The reader finds a `break` or a `goto`
@@ -186,11 +318,13 @@ proc leavesEmit(w: Words): string =
     elif word == ReturnW: return "a return"
   if depth != 0: result = "braces that close outside of it"
 
-proc emitFunction*(p: Program; params, body: string; problem: var string): SymId =
+proc emitFunction*(p: Program; params, body: string; procNames: seq[string]; problem: var string): SymId =
   ## The C code of an emit in a proc, as a function with these parameters. Without one `problem` says why.
+  ## `procNames` are the variables of the proc, for the message about code that uses one by its name.
   let name = "lengi_emit_" & $p.cUnits.len
   let u = newUnit("an emit", p.cUnits.len + 1, p.pool)
   u.isShared = true
+  u.procNames = procNames
   readTokens u.w, "# 1 \"an emit\"\nstatic void " & name & "(" & params & ") {" & body & "\n}\n"
   problem = u.w.problem
   if problem.len == 0: problem = leavesEmit(u.w)
@@ -306,7 +440,7 @@ proc definedAt*(p: Program; s: SymId): SrcPos =
   let brace = u.names[int(f.name)].body
   if brace < 0'i32: return noPos()
   let t = u.w.tokens[int(brace)]
-  result = SrcPos(file: u.w.files[int(t.file)], line: t.line, col: t.col)
+  result = SrcPos(file: ownFile(u.w.files[int(t.file)]), line: t.line, col: t.col)
 
 proc callsAround*(p: Program; atEnd: bool): seq[SymId] =
   ## The functions of C files that run before `main`, or after it, in this order. A low priority is first at the start

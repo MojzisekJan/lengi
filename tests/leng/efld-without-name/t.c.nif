@@ -1,0 +1,4 @@
+(.nif27)
+(stmts@,1,t.nim
+ (type :E.0. . (enum (u 8) (efld)))
+ (proc@,1 :main.0. (params) (i 32) (pragmas (exportc "main")) (stmts (ret 0))))

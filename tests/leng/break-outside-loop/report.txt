@@ -1,0 +1,1 @@
+lengi: PROGRAM/t.c.nif(3, 70): `(break)` outside of `while`, `loop` and `case`

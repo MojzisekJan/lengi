@@ -4,4 +4,4 @@ lengi: error: use-after-free: 8-byte read of released global mine of 8 bytes
   allocated at tests/bad/uaf_threadvar.nim(7, 8)
   freed at tests/bad/uaf_threadvar.nim(18, 3)
   this run had --seed:0
-  help: a raw pointer does not keep its target alive. A seq or string may move to a new block when it grows, so take the address again after that, or keep an index.
+  help: each thread has its own copy of this variable, and the copy is gone when the thread ends. Pass the value to the other thread instead of its address.

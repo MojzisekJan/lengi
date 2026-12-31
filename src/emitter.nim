@@ -5,7 +5,7 @@
 ## through the usual arithmetic conversions of C and the result is cast to the type the node names.
 
 import std / [tables, sets]
-import values, memory, modules, layout, code, symbols
+import platform, values, memory, modules, layout, code, symbols
 
 type
   ValKind* = enum
@@ -35,6 +35,14 @@ type
     parent: int32
     slots: int32  ## the first slot of its variables
     next*: int32  ## the first register of its variables
+    hidden: int32 ## the first entry of `hides` that is its own
+
+  Hidden = object
+    ## What a name meant before a declaration of the open blocks.
+    sym: SymId
+    wasLocal: bool      ## else it was a name of the program, or none
+    val: Val
+    typ: Cursor
 
   Lower* = object
     m*: Machine
@@ -55,6 +63,7 @@ type
     labels: seq[Label]            ## a jump has the number of its label until `resolveJumps`
     named*: Table[SymId, int32]   ## the labels that the program names
     blocks: seq[Blk]
+    hides: seq[Hidden]
     blk: int32                    ## the open block
     breaks*: seq[int32]           ## the label behind each open loop and case, the innermost last
     varCount*, tempCount*: int32  ## what needs memory at most, see `survey`
@@ -182,13 +191,46 @@ proc goto*(c: var Lower; l: int32) =
   else: emit c, OpJmp, l, 0'i32, 0'i32
 
 proc openBlock*(c: var Lower) =
-  c.blocks.add Blk(parent: c.blk, slots: c.slot, next: c.next)
+  c.blocks.add Blk(parent: c.blk, slots: c.slot, next: c.next, hidden: int32(c.hides.len))
   c.blk = int32(c.blocks.len - 1)
+
+proc hide(c: var Lower; s: SymId) =
+  ## Only a name that meant something else before is noted. A C file can use a variable of one branch of a `switch`
+  ## in another one, so the other names stay known behind their block.
+  let old = c.locals.getOrDefault(s, none(voidTy()))
+  if old.kind == VNone and not hasDecl(c.m.prog, s): return
+  var h = Hidden(sym: s, wasLocal: old.kind != VNone, val: old, typ: default(Cursor))
+  when FusesProducts: h.typ = c.types.getOrDefault(s, default(Cursor))
+  c.hides.add h
+  if c.lengths.len > 0 and c.lengths.hasKey(s): c.lengths.del s
+
+proc setLocal*(c: var Lower; s: SymId; v: Val) =
+  ## Declares a variable of the open block. As in C it hides one of the same name in a block around it.
+  hide c, s
+  c.locals[s] = v
+
+proc setNoLocal*(c: var Lower; s: SymId) =
+  ## The name is one of a variable of the program until the block ends.
+  hide c, s
+  if c.locals.hasKey(s): c.locals.del s
+  when FusesProducts:
+    if c.types.hasKey(s): c.types.del s
+
+proc endNames(c: var Lower; first: int) =
+  while c.hides.len > first:
+    let h = c.hides.pop()
+    if h.wasLocal: c.locals[h.sym] = h.val
+    elif c.locals.hasKey(h.sym): c.locals.del h.sym
+    when FusesProducts:
+      if not cursorIsNil(h.typ): c.types[h.sym] = h.typ
+      elif c.types.hasKey(h.sym): c.types.del h.sym
+    if c.lengths.len > 0 and c.lengths.hasKey(h.sym): c.lengths.del h.sym
 
 proc closeBlock*(c: var Lower) =
   ## The variables of the block do not exist after it.
   let b = c.blocks[c.blk]
   if c.slot > b.slots: emit c, OpRelease, 0'i32, b.slots, c.slot
+  endNames c, int(b.hidden)
   c.blk = b.parent
   c.next = b.next
 

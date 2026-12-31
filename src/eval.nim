@@ -8,7 +8,7 @@
 import std / [tables, sets, syncio, strutils, algorithm]
 import "../compiler/src/lib" / intrinsics
 import values, memory, modules, code, symbols, expressions, lower, arithmetic, partial, builtins
-import cnames, transfer, externs, stdio, sockets, descriptors, threads, races, lockorder, processes, signals
+import cnames, arglists, transfer, externs, stdio, sockets, descriptors, threads, races, lockorder, processes, signals
 import leaks, marks, messages, report, capture, orders, points, closures
 import peephole, backwards, inputs, trace, hooks, costs, hookcheck, exclusive, varparams, noalloc, refcosts, faults, coverage, calls, budget, growth
 import switches, turns, lostupdates
@@ -773,12 +773,14 @@ proc heapCall(vm: var Vm; p: ProcPtr; args: Regs; pc: int; dest: var Scalar): Fa
   if vm.m.faults.armed: vm.m.faults.armed = false
   if vm.watch and HeapOp(p.fn) in {HeapAlloc, HeapAlloc0, HeapRealloc, HeapReallocOrFree} and not result.failed: noteNewBlock vm, pc, dest
 
-proc takeVariable(vm: var Vm; a: AggParam; r: Regs; count: int): Failure =
+proc takeVariable(vm: var Vm; a: AggParam; r: Regs; pc, count: int; kinds: int32): Failure =
   ## The arguments from register `a.reg` on go to memory, each into 8 bytes. The register gets the address, the next
   ## one has the address for the result, which is behind the arguments.
   let first = int(a.reg)
   let resultAt = r[max(count, first)]
-  let list = allocateVariable(vm.m.mem, 8 * max(count - first, 0), 8, StackVar, a.site)
+  let call = if kinds == 0'i32: NoSite else: userSite(vm.m, vm.frames[vm.frames.len-1].p, pc)
+  let site = argSite(vm.m.args, vm.m.mem, a.site, kinds, first, call)
+  let list = allocateVariable(vm.m.mem, 8 * max(count - first, 0), 8, StackVar, site)
   result = ok()
   for i in first ..< count:
     let place = list + 8 * (i - first)
@@ -787,13 +789,13 @@ proc takeVariable(vm: var Vm; a: AggParam; r: Regs; count: int): Failure =
   r[first] = toScalar(list)
   r[first + 1] = resultAt
 
-proc takeAggregates(vm: var Vm; p: ProcPtr; r: Regs; pc, count: int): Failure =
+proc takeAggregates(vm: var Vm; p: ProcPtr; r: Regs; pc, count: int; kinds = 0'i32): Failure =
   ## The aggregate parameters arrive as addresses. The proc gets copies of those that `borrowParams` did not spare.
   result = ok()
   for i in 0 ..< p.aggParams.len:
     let a = p.aggParams[i]
     if a.size == VariableArguments:
-      result = takeVariable(vm, a, r, count)
+      result = takeVariable(vm, a, r, pc, count, kinds)
       if result.failed: return
       continue
     if not r[int(a.reg)].init: return unsetValue("an uninitialised value is used as an address", r[int(a.reg)])
@@ -822,13 +824,14 @@ proc addFrame(vm: var Vm; p: ProcPtr; r: Regs; base, pc: int; dest: int32) {.inl
   goOnAt vm, pc + 1
   vm.frames.add Frame(p: p, base: base, pc: 0, dest: dest)
 
-proc enter(vm: var Vm; p: ProcPtr; base, pc: int; dest: int32; count = 0): Failure =
-  ## Makes the frame of `p`, its arguments are at `base`. Only a C function with variable arguments needs `count`.
+proc enter(vm: var Vm; p: ProcPtr; base, pc: int; dest: int32; count = 0; kinds = 0'i32): Failure =
+  ## Makes the frame of `p`, its arguments are at `base`. Only a C function with variable arguments needs `count` and
+  ## `kinds`.
   if not hasRoom(vm, p, base):
     return failure(TooDeep, "the calls are " & $vm.frames.len & " deep, lengi cannot run more")
   let r = offset(vm.regs, base)
   result = ok()
-  if hasAggregates(p): result = takeAggregates(vm, p, r, pc, count)
+  if hasAggregates(p): result = takeAggregates(vm, p, r, pc, count, kinds)
   if not result.failed: addFrame vm, p, r, base, pc, dest
 
 proc procBehind(vm: Vm; value: Scalar; sig: Sig; id: var int32): Failure =
@@ -1940,7 +1943,7 @@ template finish(value: Scalar) {.untyped.} =
   if dest >= 0'i32: r[int(dest)] = res
   continue
 
-template callProc(id: int32; count: int) {.untyped.} =
+template callProc(id: int32; count: int; kinds: int32) {.untyped.} =
   inc vm.steps
   if vm.steps >= vm.stopAt: pauseAt pc
   let q = procPtr(vm.m, id)
@@ -1950,7 +1953,7 @@ template callProc(id: int32; count: int) {.untyped.} =
       goOnAt vm, pc + 1
       let done = makeReady(vm, id, base + max(q.sig.params.len, count) + 1)
       if done != Done: return done
-    check enter(vm, q, base, pc, i.c, count)
+    check enter(vm, q, base, pc, i.c, count, kinds)
     if i.op == OpCall and not q.sig.varargs:
       i.imm = cast[int64](q)
       i.op = OpCallReady
@@ -1961,7 +1964,8 @@ template callProc(id: int32; count: int) {.untyped.} =
   noteEvent pc
   if i.c >= 0'i32: r[int(i.c)] = value
 
-template callExternal(id: int32; count: int) {.untyped.} =
+template callExternal(id: int32; count: int; kinds: int32) {.untyped.} =
+  passes vm.m.args, kinds
   case runC(vm, id, r, int(i.b), count, pc, i.c)
   of GoOn: discard
   of Entered:
@@ -2337,7 +2341,7 @@ proc execFrame(vm: var Vm; depth, owner: int): Outcome =
         let keep = if OvfOp(i.k) == OvfSub: difference(x.prov, y.prov, x.bits, y.bits) else: merged(x.prov, y.prov)
         r[int(i.a)] = Scalar(bits: checkedOp(OvfOp(i.k), x.bits, y.bits, int(i.x), overflow), prov: keep, init: true)
         r[int(i.imm)] = number(ord(overflow))
-      of OpCall: callProc i.a, int(i.imm)
+      of OpCall: callProc i.a, int(i.imm), int32(i.x)
       of OpCallReady:
         inc vm.steps
         if vm.steps >= vm.stopAt: pauseAt pc
@@ -2359,10 +2363,10 @@ proc execFrame(vm: var Vm; depth, owner: int): Outcome =
         let target = procPtr(vm.m, id)
         let given = vm.m.sigs[int(i.imm)].params.len
         if given < target.sig.params.len: r[int(i.b) + given] = unset()     # see `hasEnv`
-        if target.kind in {LengProc, HeapProc}: callProc id, int(i.x)
+        if target.kind in {LengProc, HeapProc}: callProc id, int(i.x), vm.m.sigs[int(i.imm)].kinds
         elif target.fn < 0'i32: return noFunction(vm, pc, id)
-        else: callExternal target.fn, int(i.x)
-      of OpExtern: callExternal i.a, int(i.imm)
+        else: callExternal target.fn, int(i.x), vm.m.sigs[int(i.imm)].kinds
+      of OpExtern: callExternal i.a, int(i.imm), int32(i.x)
       of OpLock:
         if vm.ordered and lockTurn(vm, LockEvent(int(i.imm)), r[int(i.b)]):
           goOnAt vm, pc
@@ -3125,7 +3129,15 @@ proc makeReport(vm: Vm): Report {.noinline.} =
     let i = vm.frames.len - 1
     let p = vm.frames[i].p
     if countsReferences(p.positions[positionIndex(vm.m, p, callPc(vm.frames[i]))].pos.file): r.help = CountHelp
+  if f.kind == UseAfterFree and about != NoAlloc:
+    if classOf(vm.m.mem, about) == StackVar: r.help = VariableHelp
+    elif title(vm.m.mem, about).startsWith("global"): r.help = ThreadVarHelp
   if f.kind == OutOfBounds and f.msg.endsWith(UnusedRoom): r.help = CapacityHelp
+  if isWrongKind(f):
+    r.help = ArgumentHelp
+    if f.detail != 0'i32:
+      r.other = "call with this argument"
+      r.otherPos = sitePos(vm.m.mem, Site(f.detail))
   if f.kind == LockOrder: addCircle vm, r
   if f.kind == Deadlock: addAbandoned vm, r
   if f.kind == LockKept: addHeld vm, r, me, vm.heldAtEnd
@@ -3478,9 +3490,13 @@ proc start(vm: var Vm; args: seq[string]): Outcome =
   if args.len > 0: vm.host.programName = args[0].substr(args[0].rfind('/') + 1)
   vm.m.environ = allocate(vm.m.mem, 8, 8, Global, newSite(vm.m.mem, "environ", noPos()))
   let envp = fillEnviron(vm.m)
-  if vm.m.prog.emitProblem.len > 0: refuseEmit vm.m, moduleEmits(vm.m.prog)[0]
+  if vm.m.prog.emitProblem.len > 0: refuseEmit vm.m, moduleEmits(vm.m.prog)[vm.m.prog.emitProblemAt]
   result = startGlobals(vm)
   if result != Done: return
+  if moduleStatements(vm.m.prog).len > 0:
+    topLevel vm.m, moduleStatements(vm.m.prog), moduleStatementsProblem(vm.m.prog)
+    result = runPending(vm, 16)
+    if result != Done: return
   if vm.m.prog.cUnits.len > 0:
     for s in callsAround(vm.m.prog, atEnd = false):
       let early = procId(vm.m, s)

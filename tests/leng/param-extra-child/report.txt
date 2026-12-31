@@ -1,0 +1,1 @@
+lengi: PROGRAM/t.c.nif(3, 43): `(param ...)` has a part too many, `99`. Its form is `(param :NAME PRAGMAS|. TYPE)`

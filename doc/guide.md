@@ -1297,6 +1297,10 @@ else:
 
 A program that is given as a folder of Leng files needs `-d:lengi` in its own compile command.
 
+Before the run, lengi checks the form of the Leng code. If a declaration has a part too many or too few, or a file is no Leng at all,
+the run ends with exit code 2 and one line that names the file, the line and the column and says what is expected there. A proc is
+checked at its first call, so a mistake in a proc that is never called is not found. The types of expressions are not checked.
+
 ## C headers
 
 A program can import a struct from a C header and declare only some of its fields. If a program uses such structs, or constants
@@ -1311,7 +1315,7 @@ parent object, nested anonymous objects or bit fields in the declaration.
 
 ## C files
 
-lengi also runs the C code of the program itself: files that it adds with `{.compile: "helper.c".}`, `emit` with plain text outside
+lengi also runs the C code of the program itself: files that it adds with `{.compile: "helper.c".}`, `emit` outside
 of the procs, `emit` inside of a proc, and inline functions of a header that a proc imports with `header`. The code is checked like Nim code, and a report
 shows the line in the C file:
 
@@ -1364,8 +1368,14 @@ What is different in C code:
   functions are sequentially consistent.
 - A struct that a C function returns stays valid until the calling function returns, and not only until the end of the statement.
   A later use of a pointer into it is not reported.
-- The types of variable arguments are not checked. `va_arg` or a format of `printf` that names another type than the argument has
-  gives a wrong value and no report. Only a missing argument is reported.
+- `va_arg` and the formats of `printf` and its relatives are compared with the arguments of the call. A `bad-call` is reported if one of
+  them reads a floating point number and the argument is an integer or a pointer, or the reverse, if it reads 8 bytes and the argument is an
+  integer of 4 bytes, and if only one of both is a struct. The constant `0` may stand for a nil pointer. `va_arg` with `char`,
+  `short`, `_Bool` or `float` is always an error, because C passes these as `int` and `double`.
+- Some differences are undefined by the letter of C, but harmless on the systems that lengi supports and common in real programs. They
+  are not reported: 4 bytes that are read from an argument of 8 bytes, signed against unsigned integers, and a pointer against an integer
+  of 8 bytes. Arguments that the format does not use are allowed in C. The types behind pointers and those of structs are not
+  compared, nor are arguments that an `importc` declaration names as parameters and not with `varargs`.
 - A write to a local variable that is declared `const` is not reported, only one to a global or static constant.
 - A report of an uninitialised value can be about bits that the program never uses. If code shifts an uninitialised byte into a
   larger number and masks it later, the shift is already reported.
@@ -1379,11 +1389,22 @@ What is different in C code:
   numbers, vector types with other sizes than 16 bytes in calls of `immintrin.h`, inline assembly except for `cpuid`,
   functions in functions, functions with the attributes `weak`, `alias` and `cleanup`, structs with an array
   of variable length inside, arithmetic with bit fields of more than 32 bits, `sizeof` and `_Generic` of a value from a
-  narrow bit field, and `emit` outside of the procs with Nim symbols. Assembly outside of functions is ignored.
+  narrow bit field. Assembly outside of functions is ignored.
+- An `emit` outside of the procs can name things of Nim between its texts. A name with `importc` or `exportc` stands for
+  its C name, and the header of an `importc` is included. A proc of Nim without them can only get attributes for the C
+  compiler, as in `{.emit: ["extern __typeof__(", f, ") ", f, " __attribute__((target(\"avx2\")));"].}`. lengi accepts
+  `target`, `noinline`, `always_inline`, `cold`, `hot`, `flatten`, `used`, `unused`, `optimize` and other attributes
+  that change only the machine code, and runs the proc as before. So it does not notice a `target` that the
+  processor lacks. C code that calls such a proc or takes its address, any other attribute, and a variable or type of
+  Nim without a C name are reported as `unsupported`.
 - An `emit` inside of a proc runs as a C function of its own that gets the addresses of the Nim values in it. So its code
   cannot `return` from the proc, jump to a label of another `emit`, or open a brace that another `emit` closes. It is
-  not preprocessed: macros, `#include` and comments are not supported there. Each of these is reported as `unsupported`.
+  not preprocessed: macros, `#include` and comments are not supported there. A variable of the proc has to be a value of
+  the `emit`, as in `{.emit: [x, " = 1;"].}`: the name that the compiler gives it in its C code, such as `x_0`, is not
+  known. Each of these is reported as `unsupported`.
 - `mmap` with `MAP_FIXED` is reported as `unsupported`, because it would replace memory that exists.
+- A program always sees 4 processors, whatever the machine has, so that a thread pool has more than one worker and a run is
+  the same on every machine. An error that shows only with another number of processors is not found.
 - A few rules differ between C compilers. lengi follows GCC: the values of `s.bits++` and `({ s.bits; })` with a narrow bit field `bits` are of
   type `int`. With Clang they keep the type of the field.
 
@@ -1952,7 +1973,7 @@ tests/tparser.nim: ok, stored
 2 programs: 2 ok, 0 failed, 0 unsupported
 ```
 
-It belongs into the repository, so a change of the costs is seen in the diff of the change that causes it:
+It belongs in the repository, so a change of the costs is seen in the diff of the change that causes it:
 
 ```
 compiler: 0.6.5 [linux; amd64]
@@ -2109,7 +2130,8 @@ The compiler inlines small hooks and removes those that the program never calls.
 up to three times, in a folder of its own, and lengi changes its files in between so that all hooks are kept. If a folder with Leng files is
 given instead of a `.nim` file, lengi tests only what is left there.
 
-`--hooks` cannot be used with `--costs`, `--coverage`, `--track`, `--inputs`, `--all-orders`, `--order` or `lengi fuzz`.
+`--hooks` cannot be used with `--contracts`, `--exclusive`, `--costs`, `--growth`, `--budget`, `--coverage`, `--track`, `--inputs`,
+`--all-orders`, `--order`, `lengi fuzz`, or the options that let calls fail.
 
 ## Comparisons
 
@@ -2158,7 +2180,8 @@ The compiler inlines small procs. With `--laws` it is therefore started twice, i
 between so that these procs stay. If a folder with Leng files is given instead of a `.nim` file, lengi tests only the calls that are
 left there, and it needs the files `*.s.nif` two folders above.
 
-`--laws` cannot be used with `--contracts`, `--exclusive`, `--costs`, `--track`, `--inputs`, `--all-orders`, `--order` or `lengi fuzz`.
+`--laws` cannot be used with `--contracts`, `--exclusive`, `--costs`, `--growth`, `--budget`, `--track`, `--inputs`, `--all-orders`,
+`--order`, `lengi fuzz`, or the options that let calls fail.
 
 ## Contracts
 
@@ -2287,7 +2310,8 @@ between so that procs with such parameters stay calls. The folder with the Leng 
 If it is given instead of a `.nim` file, it must still be in the folder where the compiler made it, and calls that are
 inlined there are missed. If the compiler fails on the changed files, lengi compiles the program without the change and says so.
 
-`--exclusive` cannot be used with `--hooks`, `--laws`, `--contracts`, `--costs`, `--track`, `--inputs`, `--all-orders`, `--order` or `lengi fuzz`.
+`--exclusive` cannot be used with `--hooks`, `--laws`, `--contracts`, `--costs`, `--growth`, `--budget`, `--track`, `--inputs`,
+`--all-orders`, `--order` or `lengi fuzz`.
 
 ## Arrays in objects
 
@@ -3017,6 +3041,16 @@ is translated to a list of simple instructions, which are then interpreted.
 The memory is simulated. Every heap block and every variable with an address has its own address range, and each byte is marked as
 initialised or not. A pointer consists of an address and the block it belongs to, and both are kept when it is copied or cast.
 An access outside of the block is therefore detected even if the address belongs to another block.
+
+C code takes the same way. The C compiler only runs the preprocessor. lengi reads the result itself and translates each function to Leng
+when it is called first. So there is one interpreter and one memory for both languages, and a block that Nim code allocates is
+still checked when C code uses it. Programs in Nim 2 are run this way too, because their compiler writes C. See [C files](#c-files)
+for what is supported.
+
+The C library is not interpreted from its source. lengi has its own version of the common functions, which checks the memory and
+the arguments. Some of them are written in C and are translated like the C files of the program. Functions such as `sin` are computed by
+the C library of the system, so the results are the same as in the compiled program. A call of any other function without source
+code is reported as `unsupported`, because lengi does not run machine code.
 
 ## Tests
 

@@ -1,0 +1,1 @@
+lengi: PROGRAM/t.c.nif(4, 79): `(offsetof ...)` has too few parts, its form is `(offsetof TYPE NAME)`

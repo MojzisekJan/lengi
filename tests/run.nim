@@ -5,8 +5,16 @@
 ## bad       The first line is `# expect: <error kind> <line>`, and lengi must stop with this error. The line is that of
 ##           the first position in the program itself, so an error inside the standard library counts for its caller.
 ##           `# expect: <error kind> <line> <file>` names another file, a C file of the program in the folder `c`.
-## leng      Folders with hand-written Leng, for what the compiler does not produce. The folder has the name of the
-##           error kind, `expect.txt` holds the source file and the line.
+## leng      Folders with hand-written Leng, for what the compiler does not produce. `expect.txt` in the folder says
+##           what lengi must do with it:
+##             FILE LINE KIND   stop with this error at this line of the source file. Without KIND it is the name of
+##                              the folder
+##             exit CODE        run the program without a report, it ends with this exit code
+##             rejected         refuse the input as malformed, with a message and the exit code 2, before any output
+##             unsupported      stop with the error `unsupported` at any line
+##           `tests/leng/spec` holds the cases written from the specification, a folder with one Leng file each. Their
+##           expectations are the lines `FOLDER EXPECTATION` of `tests/leng/spec/expect.txt`, and they have no
+##           report file.
 ## good      No report, stdout and exit code are those of the compiled program, which must end with 0 or the code in a
 ##           line `# exit: <code>`. A file NAME.input is the input of both.
 ## compiler  The same for the programs of the compiler's own tests that `compiler-tests.txt` names.
@@ -45,7 +53,10 @@ const
   --native             only compile and check the binaries, without lengi"""
   Groups = ["good", "bad", "leng", "compiler"]
   HashLen = 16
-  Lengi = (error: 101, leak: 102, unsupported: 103)   ## exit codes
+  Lengi = (error: 101, leak: 102, unsupported: 103, usage: 2)   ## exit codes
+  Rejected = "rejected"     ## `error` of Leng that lengi must refuse
+  Exits = "exit"            ## and of Leng that must run to its end
+  AnyLine = -1              ## `line` of an error whose place is not checked
 
 type
   Kind = enum
@@ -65,6 +76,7 @@ type
     file: string                     ## the name of the file with the line
     skipped: bool
     defaultHeap: bool                ## compiled with the default allocator, the others with mimalloc
+    noReport: bool                   ## no report file is kept for it
 
   Run = object
     output, err: string
@@ -272,7 +284,7 @@ proc readHeader(p: var Program) {.raises.} =
 
 proc newProgram(group, name, path: string): Program =
   Program(group: group, name: name, path: path, compileArgs: "", lengiArgs: "", error: "", line: 0, exitCode: 0,
-          file: extractFilename(path), skipped: false, defaultHeap: false)
+          file: extractFilename(path), skipped: false, defaultHeap: false, noReport: false)
 
 proc entries(folder: string): seq[string] {.raises.} =
   result = @[]
@@ -288,14 +300,51 @@ proc ownPrograms(group: string; dest: var seq[Program]) {.raises.} =
     readHeader p
     dest.add p
 
+proc lengProgram(name, folder: string; words: seq[string]; where: string): Program {.raises.} =
+  ## `words` are those of an expectation, see the top of this file.
+  const Form = " must be `FILE LINE KIND`, `exit CODE`, `rejected` or `unsupported`"
+  if words.len == 1 and (words[0] == Rejected or words[0] == "unsupported"):
+    result = newProgram("leng", name, folder & "/input")
+    result.error = words[0]
+    result.line = AnyLine
+  elif words.len == 2 and words[0] == Exits:
+    result = newProgram("leng", name, folder & "/input")
+    result.error = Exits
+    result.exitCode = strutils.parseInt(words[1])
+  elif words.len == 2 or words.len == 3:
+    result = newProgram("leng", name, folder & "/" & words[0])
+    result.error = if words.len == 3: words[2] else: name
+    result.line = strutils.parseInt(words[1])
+  else:
+    result = newProgram("leng", name, folder)
+    stop where & Form
+
 proc lengPrograms(dest: var seq[Program]) {.raises.} =
+  const Spec = "tests/leng/spec"
   for kind in entries("tests/leng"):
     let folder = "tests/leng/" & kind
-    let words = readFile(folder & "/expect.txt").splitWhitespace()
-    var p = newProgram("leng", kind, folder & "/" & words[0])
-    p.error = kind
-    p.line = strutils.parseInt(words[1])
+    if folder == Spec: continue
+    dest.add lengProgram(kind, folder, readFile(folder & "/expect.txt").splitWhitespace(), folder & "/expect.txt")
+  if not fileExists(Spec & "/expect.txt"): return
+  var listed: seq[string] = @[]
+  for line in readFile(Spec & "/expect.txt").split('\n'):
+    let words = line.splitWhitespace()
+    if words.len == 0: continue
+    let folder = Spec & "/" & words[0]
+    if not dirExists(path(folder)): stop Spec & "/expect.txt names " & words[0] & ", there is no such folder"
+    var expectation: seq[string] = @[]
+    for i in 1 ..< words.len: expectation.add words[i]
+    var p = lengProgram("spec/" & words[0], folder, expectation, "the line of " & words[0] & " in " & Spec &
+                        "/expect.txt")
+    p.noReport = true
+    listed.add words[0]
     dest.add p
+  sort listed
+  var i = 0
+  for name in entries(Spec):      # sorted too
+    if name == "expect.txt": continue
+    while i < listed.len and listed[i] < name: inc i
+    if i >= listed.len or listed[i] != name: stop Spec & "/" & name & " is not in " & Spec & "/expect.txt"
 
 proc listing(r: Runner; folder: string): string {.raises.} =
   ## Size and time of all files.
@@ -383,7 +432,7 @@ proc judgeBad(p: Program; run: Run): Outcome =
   var kind, detail, file = ""
   if not findReport(run.err, kind, detail):
     return outcome(MissedError, expected & "exit code " & $run.code & ", " & lastLines(run.err))
-  let line = firstPosition(run.err, p.file, file)
+  let line = if p.line == AnyLine: AnyLine else: firstPosition(run.err, p.file, file)
   if kind != p.error or line != p.line:
     return outcome(WrongReport, expected & "got " & kind & " in line " & $line & ": " & detail)
   let code = case kind
@@ -392,6 +441,23 @@ proc judgeBad(p: Program; run: Run): Outcome =
              else: Lengi.error
   if run.code != code:
     return outcome(WrongReport, "right report, but exit code " & $run.code & " instead of " & $code)
+  result = outcome(Pass)
+
+proc judgeLeng(p: Program; run: Run): Outcome =
+  ## For input that lengi must refuse, and for a program that must end with an exit code.
+  var kind, detail = ""
+  if findReport(run.err, kind, detail):
+    return outcome(WrongReport, "expected " & (if p.error == Rejected: "a refused input" else: "exit code " &
+                   $p.exitCode) & ", got " & kind & ": " & detail)
+  if p.error == Exits:
+    if run.code == p.exitCode: return outcome(Pass)
+    return outcome(WrongOutput, "exit code " & $run.code & " instead of " & $p.exitCode & ", " & lastLines(run.err))
+  if run.code != Lengi.usage:
+    return outcome(MissedError, "expected a refused input with exit code " & $Lengi.usage & ", got exit code " &
+                   $run.code & ", " & lastLines(run.err))
+  if not run.err.startsWith("lengi: ") or run.err.strip().contains('\n'):
+    return outcome(WrongReport, "expected one line `lengi: ...`, got " & lastLines(run.err))
+  if run.output.len > 0: return outcome(WrongOutput, "a refused input, but output: " & lastLines(run.output))
   result = outcome(Pass)
 
 proc judgeGood(run, native: Run): Outcome =
@@ -479,7 +545,8 @@ proc reportFile(p: Program): string =
 proc judgeReport(r: Runner; p: Program; report: string): Outcome {.raises.} =
   const Rest = "...\n"
   let file = reportFile(p)
-  if not fileExists(file) and p.error.len > 0:
+  if p.noReport: return outcome(Pass)
+  if not fileExists(file) and p.error.len > 0 and p.error != Exits:
     return outcome(WrongReport, "there is no " & file & ", write it with --accept")
   var want = if fileExists(file): readFile(file) else: ""
   var got = report
@@ -494,6 +561,7 @@ proc judgeReport(r: Runner; p: Program; report: string): Outcome {.raises.} =
 proc acceptReport(p: Program; first, second: string) {.raises.} =
   ## Keeps the lines that both runs have at the start.
   let file = reportFile(p)
+  if p.noReport: return
   var text = first
   if first != second:
     text = ""
@@ -534,7 +602,7 @@ proc test(r: Runner; p: Program): Outcome {.raises.} =
     let message = compile(r, p, exe)
     if message.len > 0: return outcome(CompileError, message)
     folder = splitPath(exe).head
-  let cwd = emptyFolder(r)
+  let cwd = if p.noReport: r.work & "/cwd" else: emptyFolder(r)      # Leng from the specification writes no files
   let inputFile = p.path.substr(0, p.path.len - 5) & ".input"
   let input = if fileExists(inputFile): $absolutePath(path(inputFile)) else: "/dev/null"
   var native = Run(output: "", err: "", code: 0, signal: 0, timeout: false)
@@ -555,6 +623,7 @@ proc test(r: Runner; p: Program): Outcome {.raises.} =
   if run.timeout: result = outcome(Timeout, "more than " & $r.timeout & " s")
   elif run.signal != 0:
     result = outcome(Crash, "lengi died with signal " & $run.signal & ", " & lastLines(run.err))
+  elif p.error == Rejected or p.error == Exits: result = judgeLeng(p, run)
   elif p.error.len > 0: result = judgeBad(p, run)
   else: result = judgeGood(run, native)
   if result.kind != Pass or p.group == "compiler": return
@@ -636,7 +705,7 @@ proc main(r: var Runner): int {.raises.} =
   parseOptions r, group, pattern
   r.lengi = $absolutePath(path(r.lengi))
   if not r.native and not fileExists(r.lengi): stop "no interpreter at " & r.lengi
-  must "mkdir -p " & quoteShell(r.work) & " " & quoteShell(r.cache)
+  must "mkdir -p " & quoteShell(r.work & "/cwd") & " " & quoteShell(r.cache)
   r.compilerKey = findCompilerKey(r)
   var programs: seq[Program] = @[]
   for g in Groups:

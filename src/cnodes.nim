@@ -807,11 +807,11 @@ proc sameTypes(u: CUnit; a, b: seq[TypeId]): bool =
   result = true
 
 proc copied(u: CUnit; v: NodeId; token: int): NodeId =
-  ## The address of a copy. A struct is given this way as a variable argument, `va_arg` knows it.
+  ## The address of a copy. A struct is given this way as a variable argument, `va_arg` knows it. The 1 marks it.
   let t = u.plain(u.typeOf(v))
   let n = u.newLocal(0'i32, "argument", t, token)
   if u.scope >= 0'i32: u.blocks[int(u.scope)].hoisted.add n
-  result = u.add(AddressN, u.pointerTo(t), token, u.add(CompoundN, t, token, v, val = int64(n)))
+  result = u.add(AddressN, u.pointerTo(t), token, u.add(CompoundN, t, token, v, val = int64(n)), val = 1'i64)
 
 proc call*(u: CUnit; callee: NodeId; args: seq[NodeId]; token: int): NodeId =
   var f = u.value(callee)

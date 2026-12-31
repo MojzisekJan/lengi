@@ -1,0 +1,14 @@
+(.nif27)
+(stmts@,1,t.nim
+ (type :A.0. . (object . (fld :a.0 . (i 8)) (fld :a2.0 . (i 64))))
+ (type :B.0. . (object A.0. (fld :b.0 . (i 8)) (fld :b2.0 . (i 32))))
+ (type :C.0. . (object B.0. (fld :c.0 . (i 16))))
+ (proc@,1 :main.0. (params) (i 32) (pragmas (exportc "main"))
+  (stmts
+   (var :o.0 . C.0. .)
+   (asgn (dot o.0 b.0 1) 7)
+   (asgn (dot o.0 a.0 2) 5)
+   (if@,1 (elif (not (eq (dot (baseobj B.0. 1 o.0) b.0 0) 7)) (stmts (ret 11))))
+   (if@,2 (elif (not (eq (dot (baseobj B.0. 1 o.0) a.0 1) 5)) (stmts (ret 12))))
+   (var :zz.0 . (i 32) 0)
+   (ret@,3 (div (i 32) 1 zz.0)))))

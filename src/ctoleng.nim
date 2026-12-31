@@ -7,7 +7,7 @@
 import std / [tables, strutils]
 import "../compiler/src/lib" / nifcore
 import "../compiler/src/models" / tags
-import ctokens, cunit, cnodes, crecords, cparse, modules
+import ctokens, cunit, cnodes, crecords, cparse, modules, arglists
 
 type
   Out = object
@@ -343,9 +343,11 @@ proc writeAddress(o: var Out; x: Node) =
     o.writeExpr x.a
     o.close
   else:
+    if x.val != 0'i64: o.open ParTagId      # `argKind` in expressions.nim reads this
     o.open AddrTagId, int(x.token)
     o.writeExpr x.a
     o.close
+    if x.val != 0'i64: o.close
 
 proc isOpenEnded(u: CUnit; n: NodeId): bool =
   ## `n` is an array of at most one element at the end of a struct. Programs index it further, it stands for an array of
@@ -868,6 +870,15 @@ proc blockValue(o: var Out; n: NodeId): NodeId =
       u.nodes[int(x.b)].a = assignment
   o.writeBlock x.a
 
+proc argKind(u: CUnit; typ: TypeId): ArgKind =
+  ## What `va_arg` with this type reads.
+  case u.kindOf(typ)
+  of RecordC: StructArg
+  of PointerC: PointerArg
+  of FloatC: (if u.sizeOf(typ) == 8: FloatArg else: Float32Arg)
+  of IntC, BoolC: (if u.sizeOf(typ) == 8: LongArg elif u.sizeOf(typ) == 4: IntArg else: SmallArg)
+  else: AnyArg
+
 proc nextArgument(o: var Out; n: NodeId): NodeId =
   ## `va_arg`: the first field of the list is the address of the next argument, each has 8 bytes.
   let u = o.u
@@ -877,6 +888,7 @@ proc nextArgument(o: var Out; n: NodeId): NodeId =
   let place = u.deref(u.convert(list, u.pointerTo(CharPtrT), token), token)
   let at = o.hold(place)
   o.assign place, u.binary(Plus, at, u.numberNode(8'i64, IntT, token), token), token
+  o.exec u.helperCall("lengi_va_arg", cunit.VoidT, [at, u.numberNode(int64(ord(u.argKind(x.typ))), IntT, token)], token)
   let isRecord = u.kindOf(x.typ) == RecordC      # the argument is the address of a copy
   let held = if isRecord: u.pointerTo(x.typ) else: x.typ
   result = u.deref(u.convert(at, u.pointerTo(held), token), token)

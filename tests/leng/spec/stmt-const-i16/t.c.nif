@@ -1,0 +1,10 @@
+(.nif27)
+(stmts@,1,t.nim
+ (const :c.0. . (i 16) 32767)
+ (proc@,1 :main.0. (params) (i 32) (pragmas (exportc "main"))
+  (stmts
+   (if@,1 (elif (not (eq c.0. 32767)) (stmts (ret 11))))
+   (var :a.0 . (i 16) c.0.)
+   (if@,2 (elif (not (eq a.0 c.0.)) (stmts (ret 12))))
+   (var :zz.0 . (i 32) 0)
+   (ret@,3 (div (i 32) 1 zz.0)))))

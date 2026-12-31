@@ -1,0 +1,9 @@
+(.nif27)
+(stmts@,1,t.nim
+ (type :E.0. . (enum (u 8) (efld :a.0. 0) (efld :b.0. 1)))
+ (proc@,1 :main.0. (params) (i 32) (pragmas (exportc "main"))
+  (stmts
+   (var :x.0 . E.0. (conv E.0. 9u))
+   (if@,1 (elif (not (eq (conv (i 32) x.0) 9)) (stmts (ret 11))))
+   (var :zz.0 . (i 32) 0)
+   (ret@,2 (div (i 32) 1 zz.0)))))
