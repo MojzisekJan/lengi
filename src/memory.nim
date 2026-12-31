@@ -42,7 +42,7 @@
 ## ways do not reach it. The slow ones compare the access with the array and go on with the id of the object.
 
 import std / [syncio, sets, tables]
-import "values", addresses, copies, exclusive, parts, mapped
+import "values", addresses, copies, exclusive, parts, mapped, platform
 
 const
   PoolCells = 16
@@ -193,6 +193,7 @@ func `==`*(a, b: Site): bool {.borrow.}
 proc cCalloc(n, size: csize_t): Cells {.importc: "calloc", header: "<stdlib.h>".}
 proc cMalloc(size: csize_t): Cells {.importc: "malloc", header: "<stdlib.h>".}
 proc cFree(p: pointer) {.importc: "free", header: "<stdlib.h>".}
+proc cSysconf(name: int32): int {.importc: "sysconf", header: "<unistd.h>".}
 
 proc `=copy`(dest: var Pool; source: Pool) {.error.}
 
@@ -439,8 +440,18 @@ proc takeCells(p: var Pool; n: int): Cells =
   result = cast[Cells](addr p.page[PageCells - p.left])
   p.left -= n
 
+proc isBeyondHost(n, cellSize: int): bool =
+  ## A system may promise more memory than it has and kill lengi when it is used. Linux refuses such a size in most
+  ## settings, macOS never. A big block with few parts in use is fine, so the limit is 4 times the physical memory.
+  const Unasked = 1 shl 30   ## bytes, for these the system is not asked
+  if n <= Unasked div cellSize: return false
+  let pages = cSysconf(PageCountName)
+  let pageSize = cSysconf(PageSizeName)
+  result = pages > 0 and pageSize > 0 and n div (pageSize div cellSize) div 4 >= pages
+
 proc newBig(p: var Pool; n, cellSize: int): Cells =
   ## All zero. The kernel gives zero pages, so an untouched part of a big store costs nothing.
+  if isBeyondHost(n, cellSize): return nil
   let store = cast[BigPtr](cCalloc(csize_t(n + 1), csize_t(cellSize)))   # calloc finds an overflow
   if store == nil: return nil
   store.next = p.big

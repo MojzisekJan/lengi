@@ -50,6 +50,8 @@ when defined(macosx):
     BytesToRead* = 0x4004667f'u64
     CloseOnExec* = [0x20006602'u64, 0x20006601'u64]   ## the requests `FIONCLEX` and `FIOCLEX`
     ProcessorNames* = [57'i32, 58'i32]  ## of `sysconf`
+    PageCountName* = 200'i32            ## of `sysconf`: the pages of physical memory
+    PageSizeName* = 29'i32
 
     MonotonicClock* = 6'i32
 
@@ -166,6 +168,8 @@ else:
     BytesToRead* = 0x541B'u64
     CloseOnExec* = [0x5450'u64, 0x5451'u64]
     ProcessorNames* = [83'i32, 84'i32]
+    PageCountName* = 85'i32
+    PageSizeName* = 30'i32
 
     MonotonicClock* = 1'i32
 
